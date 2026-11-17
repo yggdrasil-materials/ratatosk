@@ -113,14 +113,38 @@ def test_completion_message(
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    ("file_path_fixture"),
+    (
+        "file_path_fixture",
+        "log_cycle1_charge",
+        "log_cycle1_discharge",
+        "log_half_cycles",
+    ),
     [
-        pytest.param("file_path_namimno2_xlsx", id="NaNiMNo2"),
-        pytest.param("file_path_mnc111_xlsx", id="MNC111"),
+        pytest.param(
+            "file_path_namimno2_xlsx",
+            "Cycle 1 (Charge): 0 mAh/g of 681 (0%)",
+            "Cycle 1 (Discharge): 0 mAh/g of 124 (0%)",
+            "14 half-cycle(s) passed more charge than the material can hold.",
+            id="NaNiMNo2",
+        ),
+        pytest.param(
+            "file_path_mnc111_xlsx",
+            "Cycle 1 (Charge): 0 mAh/g of 284 (0%)",
+            "Cycle 1 (Discharge): 0 mAh/g of 149 (0%)",
+            "19 half-cycle(s) passed more charge than the material can hold.",
+            id="MNC111",
+        ),
     ],
 )
 def test_analysis(
-    file_path_fixture: str, default_parameters: classes.Parameters, request, snapshot
+    file_path_fixture: str,
+    default_parameters: classes.Parameters,
+    log_cycle1_charge: str,
+    log_cycle1_discharge: str,
+    log_half_cycles: str,
+    request,
+    snapshot,
+    caplog,
 ) -> None:
     """Test for `analysis()` function."""
     filename = request.getfixturevalue(file_path_fixture)
@@ -129,3 +153,6 @@ def test_analysis(
     )
     assert results["cycle_integrity"].to_string() == snapshot
     assert results["early_terminations"].to_string() == snapshot
+    assert log_cycle1_charge in caplog.text
+    assert log_cycle1_discharge in caplog.text
+    assert log_half_cycles in caplog.text
