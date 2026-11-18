@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 from loguru import logger
 from scipy.signal import savgol_filter
@@ -100,7 +101,7 @@ _SHARP_IQR_FRACTION = 0.08  # IQR < 8% of range  -> two-phase plateau
 _MODERATE_IQR_FRACTION = 0.20  # IQR < 20% of range -> moderate
 
 
-def classify_dqdv_profile(df, filename: str):
+def classify_dqdv_profile(df: pd.DataFrame, filename: str) -> dict[str, str | float]:
     """
     Classify the electrochemical profile of a dataset to guide dQ/dV
     preprocessing.
@@ -266,7 +267,10 @@ def classify_dqdv_profile(df, filename: str):
     return out
 
 
-def auto_preprocess_params(profile, user_params=None):
+def auto_preprocess_params(
+    profile: dict[str, str | float],
+    user_params: dict[str, int | float | bool] | None = None,
+) -> dict[str, str | bool | float]:
     """
     Select preprocessing parameters based on voltage profile classification.
 
@@ -300,7 +304,7 @@ def auto_preprocess_params(profile, user_params=None):
 
     Parameters
     ----------
-    profile : dict
+    profile : dict[str, str | float]
         Output from classify_dqdv_profile().
     user_params : dict or None
         User-supplied parameters from Cell 3. Any value that is not 'auto'
@@ -308,7 +312,7 @@ def auto_preprocess_params(profile, user_params=None):
 
     Returns
     -------
-    params : dict
+    params : dict[str, str | bool | float]
         Complete preprocessing parameter set with keys:
         smoothing_window, polyorder, spike_removal, spike_window_size,
         spike_threshold_multiplier, auto_detected (bool), profile_class (str)
@@ -380,7 +384,9 @@ def auto_preprocess_params(profile, user_params=None):
 # --- Preprocessing functions (defined once, used everywhere) ---
 
 
-def remove_spikes(series, window_size=5, threshold_multiplier=3.0):
+def remove_spikes(
+    series: pd.Series, window_size: int = 5, threshold_multiplier: float = 3.0
+) -> tuple[pd.Series, int]:
     """
     Detect and replace spikes using rolling median and MAD.
 
@@ -432,7 +438,9 @@ def remove_spikes(series, window_size=5, threshold_multiplier=3.0):
     return despiked, n_spikes
 
 
-def smooth_dqdv(values, window_size, polyorder=3):
+def smooth_dqdv(
+    values: npt.NDArray, window_size: int | None, polyorder: int = 3
+) -> tuple[npt.NDArray, bool]:
     """
     Apply Savitzky-Golay smoothing to dQ/dV data.
 
@@ -441,7 +449,7 @@ def smooth_dqdv(values, window_size, polyorder=3):
 
     Parameters
     ----------
-    values : np.ndarray
+    values : npt.NDArray
         The dQ/dV values to smooth.
     window_size : int or None
         Savitzky-Golay window length. If None or <= 1, no smoothing applied.
@@ -450,7 +458,7 @@ def smooth_dqdv(values, window_size, polyorder=3):
 
     Returns
     -------
-    smoothed : np.ndarray
+    smoothed : npt.NDArray
         Smoothed values (or original if smoothing not applicable).
     was_smoothed : bool
         Whether smoothing was actually applied.
@@ -499,7 +507,7 @@ def smooth_dqdv(values, window_size, polyorder=3):
 REBIN_WEIGHTED = True
 
 
-def _record_dv(voltage):
+def _record_dv(voltage: npt.NDArray[np.float64]):
     """The voltage span each record stands for, by the mid-point rule."""
     v = np.asarray(voltage, float)
     if v.size < 2:
@@ -568,7 +576,9 @@ HISTOGRAM_BIN_MV = 1.0
 HISTOGRAM_BIN_BY_PROFILE = {"sharp": 1.0, "moderate": 2.0, "broad": 5.0}
 
 
-def histogram_bin_for_profile(profile, default=HISTOGRAM_BIN_MV):
+def histogram_bin_for_profile(
+    profile: dict[str, str | float], default: float = HISTOGRAM_BIN_MV
+) -> float:
     """Bin width in mV for a measured profile class. See the table above."""
     cls = profile.get("class") if isinstance(profile, dict) else profile
     return float(HISTOGRAM_BIN_BY_PROFILE.get(str(cls), default))
