@@ -310,6 +310,28 @@ class CounterElectrode(BaseModel):
     )
 
 
+class Charge(BaseModel):
+    """Class for type-checking the `Charge` options."""
+
+    model_config = ConfigDict(extra="forbid")
+    drawn: bool | None = Field(default=None, title="Whether the charge occurred.")
+    hi_first: float | None = Field(default=None, title="DESCRIPTION REQUIRED")
+    hi_last: float | None = Field(default=None, title="DESCRIPTION REQUIRED")
+    hi_spread_mv: float | None = Field(default=None, title="DESCRIPTION REQUIRED")
+    lo_first: float | None = Field(default=None, title="DESCRIPTION REQUIRED")
+    lo_last: float | None = Field(default=None, title="DESCRIPTION REQUIRED")
+    lo_spread_mv: float | None = Field(default=None, title="DESCRIPTION REQUIRED")
+    n: int | None = Field(default=None, title="Number of events.")
+
+
+class VoltageEnvelope(BaseModel):
+    """Class for type-checking the `VoltageEnvelope` options."""
+
+    model_config = ConfigDict(extra="forbid")
+    charge: Charge = Field(default_factory=Charge, title="Charge statistics.")
+    dicharge: Charge = Field(default_factory=Charge, title="Discharge statistics.")
+
+
 class Active(BaseModel):
     """Class for type-checking the `Active` options."""
 
@@ -607,10 +629,17 @@ class Dataset(BaseModel):
     active_loading_mg_cm2: float | None = Field(
         default=None, description="Active loading in milligrams/cm^2."
     )
-    barcode: str | None = Field(
-        default=None, description="Barcode derived from filename."
+    active_fraction: float | None = Field(default=None, title="Active fraction.")
+    active_material_mass_mg: float | None = Field(
+        default=None, title="Active material mass in mg"
     )
-    blend: list[float] = Field(default=[80.0, 10.0, 10.0], description="Blend.")
+    barcode: str | None = Field(default=None, title="Barcode derived from filename.")
+    battery_chemistry: str | None = Field(default=None, title="Battery chemistry.")
+    blend: list[float] = Field(
+        default_factory=lambda: [80.0, 10.0, 10.0], title="Blend."
+    )
+    cell_id: str | None = Field(default=None, title="Cell ID.")
+
     charge_current_a_from_file: float | None = Field(
         default=None, description="Charge current from file."
     )
@@ -620,6 +649,9 @@ class Dataset(BaseModel):
     composition: str | None = Field(default=None, description="Battery composition.")
     counter_electrode: CounterElectrode = Field(
         default_factory=CounterElectrode, description="Counter electrode."
+    )
+    voltage_envelope: VoltageEnvelope = Field(
+        default_factory=VoltageEnvelope, title="Voltage envelope."
     )
 
     # Add cleaning functions as private attributes
