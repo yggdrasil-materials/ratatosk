@@ -61,6 +61,8 @@ from loguru import logger
 
 from .compat import trapezoid
 
+from ratatosk import classes
+
 try:  # Cell 6 only
     import seaborn as sns
 except ImportError:  # pragma: no cover
@@ -964,6 +966,12 @@ def cycling_summary(
     """
     logger.info(rule("CYCLING PERFORMANCE"))
     # @ns-rse : For now we dump the model to dictionary, future refactoring should use the attributes directly but
+    # currently unclear what should be an attribute of Dataset and what should be an attribute of Parameters
+    params = (
+        user_parameters.model_dump()
+        if isinstance(user_parameters, classes.Parameters)
+        else user_parameters
+    )
 
     def _detect_incomplete_cycles(discharge_capacities, charge_capacities=None):
         """
@@ -1032,7 +1040,17 @@ def cycling_summary(
         dch_label = _discharge_label(params)
         chg_label = _charge_label(params)
 
-        print()
+        # composition = (
+        #     params.composition
+        #     if params["composition"] is not None
+        #     else params["electroylte"]["composition"]
+        # )
+        # charge_rate_c = params["charge_rate_c"]
+        # is_anode = params["anode_labels_swapped"]
+        # # @ns-rse : probably wrong but why would `dch_label = "Charge"` ever make sense?
+        # dch_label = "Discharge"
+        # chg_label = "Charge"
+
         print(heading(composition))
         if is_anode:
             print(
@@ -5083,7 +5101,9 @@ def describe_rate(params, protocol=None):
 # reference block that outlives formation) and the protocol is field
 # standard, so the tool reports the bound honestly rather than inventing a
 # point estimate.
-def annotate_rate_protocol(electrochemical_data, user_parameters, *, verbose=True):
+def annotate_rate_protocol(
+    electrochemical_data, user_parameters: Parameters, *, verbose=True
+):
     """
     Detect each dataset's rate protocol and store it on its parameters.
 
@@ -5093,6 +5113,13 @@ def annotate_rate_protocol(electrochemical_data, user_parameters, *, verbose=Tru
     records for its first step. Mutates and returns `user_parameters`.
     """
     any_var = False
+    # @ns-rse : For now we dump the model to dictionary, future refactoring should use the attributes directly but
+    # currently unclear what should be an attribute of Dataset and what should be an attribute of Parameters
+    user_parameters = (
+        user_parameters.model_dump()
+        if isinstance(user_parameters, classes.Parameters)
+        else user_parameters
+    )
     for name, df in (electrochemical_data or {}).items():
         params = (user_parameters or {}).get(name)
         if params is None:
@@ -5320,21 +5347,21 @@ def rate_recovery(
             f"settled reference-rate cycles and the range is an "
             f"estimate rather than a bound."
         )
-    return dict(
-        fade_pct_per_cycle=100.0 * (np.exp(b_share) - 1.0),
-        fade_se_pct=100.0 * se_b,
-        residual_sd_pct=100.0 * s,
-        n_fit=len(fit),
-        blocks_fitted=keys,
-        q_recovery_pct=float(100.0 * obs / pre["Discharge_mAh_g"].mean()),
-        observed=obs,
-        observed_cycle=xt,
-        anchors=anchors,
-        damage_bound_pct=(float(min(ratios)), float(max(ratios))),
-        anchor_in_formation=in_formation,
-        formation_end=formation_end_cycle,
-        note=note,
-    )
+    return {
+        "fade_pct_per_cycle": 100.0 * (np.exp(b_share) - 1.0),
+        "fade_se_pct": 100.0 * se_b,
+        "residual_sd_pct": 100.0 * s,
+        "n_fit": len(fit),
+        "blocks_fitted": keys,
+        "q_recovery_pct": float(100.0 * obs / pre["Discharge_mAh_g"].mean()),
+        "observed": obs,
+        "observed_cycle": xt,
+        "anchors": anchors,
+        "damage_bound_pct": (float(min(ratios)), float(max(ratios))),
+        "anchor_in_formation": in_formation,
+        "formation_end": formation_end_cycle,
+        "note": note,
+    }
 
 
 @_honours_verbose
