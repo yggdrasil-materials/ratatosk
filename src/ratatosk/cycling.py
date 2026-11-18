@@ -57,6 +57,7 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numpy as np
 import pandas as pd
+from loguru import logger
 
 from .compat import trapezoid
 
@@ -961,7 +962,8 @@ def cycling_summary(
     other cycling functions and IGNORED — this function builds the tables and
     returns them; it does not read them.
     """
-    print(rule("CYCLING PERFORMANCE"))
+    logger.info(rule("CYCLING PERFORMANCE"))
+    # @ns-rse : For now we dump the model to dictionary, future refactoring should use the attributes directly but
 
     def _detect_incomplete_cycles(discharge_capacities, charge_capacities=None):
         """
@@ -5107,7 +5109,7 @@ def annotate_rate_protocol(electrochemical_data, user_parameters, *, verbose=Tru
             continue
         if proto.get("is_variable"):
             any_var = True
-            print(
+            logger.info(
                 f"  {name}: {proto['n_blocks']} rate blocks, "
                 f"{proto['label']}"
                 + (
@@ -5116,7 +5118,7 @@ def annotate_rate_protocol(electrochemical_data, user_parameters, *, verbose=Tru
                     else ""
                 )
             )
-            print(
+            logger.info(
                 "      "
                 + "  ".join(
                     f"{b['label']}:{b['first_cycle']}-{b['last_cycle']}"
@@ -5124,18 +5126,18 @@ def annotate_rate_protocol(electrochemical_data, user_parameters, *, verbose=Tru
                 )
             )
             if proto.get("transition_cycles"):
-                print(
+                logger.info(
                     "      rate-transition cycle(s) not in any block: "
                     + ", ".join(str(c) for c in proto["transition_cycles"])
                 )
         elif proto.get("label"):
-            print(f"  {name}: single rate, {proto['label']}")
+            logger.info(f"  {name}: single rate, {proto['label']}")
     if any_var and verbose:
         # THE ONE SENTENCE THAT HAS TO BE SAID OUT LOUD. Capacity against
         # cycle number in a rate test is not a fade curve; most of its shape
         # is the rate schedule. Everything downstream that says "retention"
         # now scopes itself to one rate block, and this says why.
-        print(
+        logger.warning(
             "  Capacity varies with the RATE SCHEDULE in this run, not "
             "only with age — retention across rate blocks is not "
             "retention."
