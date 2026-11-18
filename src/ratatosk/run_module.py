@@ -24,6 +24,7 @@ from ratatosk import (
     analyse,
     classes,
     config,
+    cycling,
     io,
     quality,
     signal,
@@ -159,6 +160,8 @@ def analysis(
             " worksheet probably not a 'Neware' output file."
         )
         return (Path(filename).stem, 0)
+    # Now we have a Dataset object we add the configuration parameters to it.
+    dataset.parameters = config_parameters
     profile = signal.classify_dqdv_profile(df=dataset.df, filename=filename_stem)
     logger.info(f"[{filename_stem}] : dq/dv profile classified.")
     ###############################################################################
@@ -288,7 +291,7 @@ def analysis(
         logger.warning(f"[{filename_stem}] No half-cycles with capacity.")
         fit_limit = None
         in_progress = ()
-        early_stops = pd.DataFrame()
+        _early_stops = pd.DataFrame()
         not_measurements = ()
     last_cycle, last_cycle_reason = analyse.last_useful_cycle(
         capacities=capacities,
@@ -367,10 +370,10 @@ def analysis(
             "These are excluded from the fit and capacity tables but kept in every figure and listed in "
             f"{config_parameters.output_dir / filename_stem!s}_early_terminations.csv"
         )
-        # Save the cycle and state of skipped stages
-        _not_measurements = set(in_progress) | {
-            (int(row.cycle), str(row.step)) for row in early_stops.itertuples()
-        }
+    # Save the cycle and state of skipped stages
+    not_measurements = set(in_progress) | {
+        (int(row.cycle), str(row.step)) for row in early_terminations.itertuples()
+    }
 
     ###############################################################################
     ## Cycling Performance - Tables                                              ##
@@ -390,17 +393,37 @@ def analysis(
     # settings. For now we construct the necessary dictionaries but should update this to work with dataclasses (and
     # ultimately have the configuration parameters as an attribute to the Dataclass itself so the configuration is
     # linked to the data)
-    # Values used from user_parameter are...
-    #    rate_protocol
-    #    is_variable (which is copied to )
-    # user_parameters = {filename_stem: }
-    # cycling.annotate_rate_protocol(electrochemical_data={filename_stem: dataset.df})
+    cycling.annotate_rate_protocol(
+        electrochemical_data={filename_stem: dataset.df},
+        user_parameters=dataset.parameters,
+    )
+    # @ns-rse 2026-11-18 : We are fundamentally changing the way in which processing is undertaken so that it can be
+    # done in parallel. This means that the image being processed is _not_ aware of the other batteries/cells that are
+    # being processed and so `plots._get_display_name()` is in essence redundant, it seems to have a lot of functions to
+    # pullout sub sections of battery/cell etc. to make a unique name. For now we skip this step and defer to the end of
+    # processing
+
+    # For now we skip producing figures and tables and complete the processing.
+    # all_cycle_tables = cycling.cycling_summary(
+    #     electrochemical_data={filename_stem: dataset.df},
+    #     user_parameters=dataset.parameters,
+    #     in_progress=not_measurements,
+    #     save_location=dataset.parameters.output_dir,
+    #     verbose=dataset.parameters.cycling_verbose,
+    # )
+
     ###############################################################################
     ## Cycling Performance - Figures                                             ##
     ###############################################################################
+    # Deferred
 
     ###############################################################################
     ## Cycling Performance - Supplementary Figures                               ##
+    ###############################################################################
+    # Deferred
+
+    ###############################################################################
+    ## dQ/dV Calculations                                                        ##
     ###############################################################################
 
     # assert isinstance(config_parameters, classes.Parameters)
