@@ -82,6 +82,7 @@ dev = [
   { include-group = "docs" },
   { include-group = "notebooks" },
   { include-group = "tests" },
+  { include-group = "type_stubs" },
   "black>=26.5",
   "codespell>=2.4",
   "ipdb>=0.13",
