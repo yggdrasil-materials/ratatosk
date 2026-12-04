@@ -51,6 +51,7 @@ import re
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from loguru import logger
 
 # The final summary block prints display names. `_get_display_name` lives in
 # `plots` because every figure needs it; importing it here rather than keeping
@@ -1279,19 +1280,19 @@ def collect_parameters(
             if _proto.get("available") and _proto.get("blocks"):
                 _rate_meas = _proto["blocks"][0].get("c_rate")
             if _proto.get("is_variable"):
-                print(
+                logger.warning(
                     f"  {_S.VALUE}This cell was cycled at "
                     f"{_proto['n_blocks']} different rates "
                     f"({_proto['label']}){_S.RESET} — read from the "
                     f"recorded current, so you are not asked for one."
                 )
                 for _b in _proto["blocks"]:
-                    print(
+                    logger.warning(
                         f"      {_b['label']:>6}  cycles "
                         f"{_b['first_cycle']}-{_b['last_cycle']}"
                     )
                 if _proto.get("transition_cycles"):
-                    print(
+                    logger.warning(
                         "      rate-transition cycle(s) in no block: "
                         + ", ".join(str(c) for c in _proto["transition_cycles"])
                     )

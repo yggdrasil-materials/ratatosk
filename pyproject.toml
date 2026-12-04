@@ -77,11 +77,13 @@ notebooks = [
 ]
 type_stubs = [
   "pandas-stubs",
+  "types-pyyaml",
 ]
 dev = [
   { include-group = "docs" },
   { include-group = "notebooks" },
   { include-group = "tests" },
+  { include-group = "type_stubs" },
   "black>=26.5",
   "codespell>=2.4",
   "ipdb>=0.13",
@@ -91,7 +93,7 @@ dev = [
   "pylint>=4.0",
   "ruff>=0.16",
   "scipy-stubs>=1.18",
-  "ty>=0.0.82",
+  "ty>=1.1.0",
 ]
 
 
