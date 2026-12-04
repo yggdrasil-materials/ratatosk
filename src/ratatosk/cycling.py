@@ -59,9 +59,9 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
-from .compat import trapezoid
-
 from ratatosk import classes
+
+from .compat import trapezoid
 
 try:  # Cell 6 only
     import seaborn as sns
