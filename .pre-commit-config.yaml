@@ -46,15 +46,11 @@ repos:
       - id: ruff-format
         types_or: [python, pyi, jupyter, markdown, pyproject]
 
-  - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: "v2.4.1"
-    hooks:
-      - id: mypy
-        files: src|tests|noxfile.py
-        args: []
-        additional_dependencies:
-          - nox
-          - pytest
+  # - repo: https://github.com/astral-sh/ty-pre-commit
+  #   # ty version.
+  #   rev: v1.1.0
+  #   hooks:
+  #     - id: ty
 
   - repo: https://github.com/codespell-project/codespell
     rev: "v2.4.3"
@@ -127,6 +123,15 @@ repos:
         entry: python -m pylint
         language: system
         files: \.py$
+
+  - repo: local
+    hooks:
+      - id: ty
+        name: ty - Python type-checking
+        entry: ty check
+        language: system
+        types_or: [python, pyi]
+        always_run: false
 
   - repo: local
     hooks:

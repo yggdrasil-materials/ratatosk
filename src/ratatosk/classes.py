@@ -5,10 +5,12 @@ from __future__ import annotations
 from functools import partial
 from importlib.resources import files
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from pydantic_settings.sources import InitSettingsSource
 
 import numpy as np
 
@@ -18,7 +20,7 @@ import yaml
 
 # from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
-from pydantic_settings import (
+from pydantic_settings import (  # pylint: disable=ungrouped-imports
     BaseSettings,
     PydanticBaseSettingsSource,
     YamlConfigSettingsSource,
@@ -26,9 +28,8 @@ from pydantic_settings import (
 
 import ratatosk
 
-DEFAULT_CONFIG = files(ratatosk) / "default_config.yaml"
-DEFAULT_DATA_DICTIONARY = files(ratatosk) / "default_dictionary.yaml"
-
+DEFAULT_CONFIG = Path(str(files(ratatosk) / "default_config.yaml"))
+DEFAULT_DATA_DICTIONARY = Path(str(files(ratatosk) / "default_dictionary.yaml"))
 
 # pylint: disable=protected-access
 
@@ -69,7 +70,9 @@ class DefaultYamlSource(PydanticBaseSettingsSource):
     """
 
     def __init__(
-        self, settings_cls: type[BaseSettings], yaml_file: str = "default_config.yaml"
+        self,
+        settings_cls: type[BaseSettings],
+        yaml_file: str | Path = "default_config.yaml",
     ) -> None:
         """
         Initialise the class.
@@ -113,7 +116,7 @@ class DefaultYamlSource(PydanticBaseSettingsSource):
         dict[str, Any]
             Returns the contents of a YAML file as a dictionary.
         """
-        return load_default_yaml(self.yaml_file)
+        return load_default_yaml(str(self.yaml_file))
 
 
 class TerminalTrim(BaseModel):
@@ -523,9 +526,11 @@ class Parameters(BaseSettings):
         tuple[PydanticBaseSettingsSource, ...]
             Settings sources ordered from highest to lowest priority.
         """
-        custom_file = init_settings.init_kwargs.get("config_file")
+        custom_file = cast("InitSettingsSource", init_settings).init_kwargs.get(
+            "config_file"
+        )
         yaml_source = (
-            YamlConfigSettingsSource(settings_cls, yaml_file=custom_file)
+            YamlConfigSettingsSource(settings_cls, yaml_file=Path(custom_file))
             if custom_file is not None
             else DefaultYamlSource(settings_cls)
         )
@@ -543,7 +548,9 @@ class FileStructures(BaseSettings):
 
     # ns-rse 2026-11-06 : Set this to be a dataclass/BaseModel Neware as is done for Parameters which makes validating
     # values easy
-    neware: dict[str, Any] = Field(default=None, description="Neware data dictionary.")
+    neware: dict[str, Any] | None = Field(
+        default=None, description="Neware data dictionary."
+    )
     # Used to select the YAML source, not as an application setting.
     config_file: Path | None = Field(
         default=DEFAULT_DATA_DICTIONARY, description="Path to the configuration file."
@@ -579,9 +586,11 @@ class FileStructures(BaseSettings):
         tuple[PydanticBaseSettingsSource, ...]
             Settings sources ordered from highest to lowest priority.
         """
-        custom_file = init_settings.init_kwargs.get("config_file")
+        custom_file = cast("InitSettingsSource", init_settings).init_kwargs.get(
+            "config_file"
+        )
         yaml_source = (
-            YamlConfigSettingsSource(settings_cls, yaml_file=custom_file)
+            YamlConfigSettingsSource(settings_cls, yaml_file=Path(custom_file))
             if custom_file is not None
             else DefaultYamlSource(settings_cls, yaml_file=DEFAULT_DATA_DICTIONARY)
         )
@@ -653,7 +662,9 @@ class Dataset(BaseModel):
     voltage_envelope: VoltageEnvelope = Field(
         default_factory=VoltageEnvelope, title="Voltage envelope."
     )
-
+    parameters: Parameters = Field(
+        default_factory=Parameters, title="User specified parameters."
+    )
     # Add cleaning functions as private attributes
     _clean_fn: Callable = PrivateAttr()
     _half_cycles_fn: Callable = PrivateAttr()
@@ -664,6 +675,14 @@ class Dataset(BaseModel):
     _record_spacing_mv_fn: Callable = PrivateAttr()
 
     def model_post_init(self, context, /) -> None:  # noqa: ARG002
+        """
+        Setup partial functions for private attributes.
+
+        Parameters
+        ----------
+        context : Any
+            Context.
+        """
         self._clean_fn = partial(clean, self)
         self._half_cycles_fn = partial(half_cycles, self)
         self._extract_cycle_step_fn = partial(extract_cycle_step, self)
