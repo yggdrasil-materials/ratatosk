@@ -73,7 +73,7 @@ tests = [
 ]
 notebooks = [
   "jupyter>=1.1",
-  "marimo>=0.24",
+  "marimo>=0.26",
 ]
 type_stubs = [
   "pandas-stubs",
@@ -201,7 +201,7 @@ ignore = [
 
 [tool.pylint]
 py-version = "3.14"
-ignore-paths = [".*/_version.py"]
+ignore-paths = [".*/_version.py", "^notebooks/example_*.py$"]
 reports.output-format = "colorized"
 similarities.ignore-imports = "yes"
 messages_control.disable = [

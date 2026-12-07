@@ -11,6 +11,8 @@
 Validated electrochemical data-processing, analysis and integrity tool for
 battery research.
 
+For full documentation including how to install and use the software please refer the [website][ratatosk].
+
 <!-- prettier-ignore-start -->
 [actions-badge]:            https://github.com/yggdrasil-materials/ratatosk/actions/workflows/ci.yml/badge.svg
 [actions-link]:             https://github.com/yggdrasil-materials/ratatosk/actions
@@ -25,5 +27,5 @@ battery research.
 <!-- [rtd-link]:                 https://ratatosk.readthedocs.io/en/latest/?badge=latest -->
 [coverage-badge]:           https://codecov.io/github/yggdrasil-materials/ratatosk/branch/main/graph/badge.svg
 [coverage-link]:            https://codecov.io/github/yggdrasil-materials/ratatosk
-
+[ratatosk]:                  https://yggdrasil-materials.github.io/ratatosk/
 <!-- prettier-ignore-end -->
