@@ -6,9 +6,9 @@ cores: 2 # Number of cores to use when processing
 file_ext: xlsx # File extension of results to analyse
 # Remaining settings are listed in alphabetical order
 active:
-  fraction: 0.8
+  fraction: 0.8 # secondary
   loading_mg_cm2: 4.173396285520811
-  material_mass_mg: 4.72
+  material_mass_mg: 4.72 # essential
 anode_labels_swapped: false
 barcode: null
 battery_chemistry: null
