@@ -31,7 +31,7 @@ repos:
       - id: rst-inline-touching-normal
 
   - repo: https://github.com/rbubley/mirrors-prettier
-    rev: "v3.9.10"
+    rev: "v3.10.2"
     hooks:
       - id: prettier
         types_or: [yaml, markdown, html, css, scss, javascript, json]
@@ -39,7 +39,7 @@ repos:
         exclude: ^(tests/resources)/.*$
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: "v0.17.3"
+    rev: "v0.17.6"
     hooks:
       - id: ruff-check
         args: ["--fix"]
@@ -79,14 +79,14 @@ repos:
         additional_dependencies: ["validate-pyproject-schema-store[all]"]
 
   - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: "0.39.0"
+    rev: "0.40.0"
     hooks:
       - id: check-dependabot
       - id: check-github-workflows
       - id: check-readthedocs
 
   - repo: https://github.com/zizmorcore/zizmor-pre-commit
-    rev: "v1.31.1"
+    rev: "v1.33.1"
     hooks:
       - id: zizmor
 
@@ -99,7 +99,7 @@ repos:
         exclude: .pre-commit-config.yaml
 
   - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: v0.24.0
+    rev: v0.24.2
     hooks:
       - id: markdownlint-cli2
         args: ["--config .markdownlint-cli2.yaml"]
@@ -111,7 +111,7 @@ repos:
         exclude: ^noxfile.py$
 
   - repo: https://github.com/astral-sh/uv-pre-commit
-    rev: 0.13.6
+    rev: 0.13.13
     hooks:
       - id: uv-lock
 
