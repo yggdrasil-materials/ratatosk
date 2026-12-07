@@ -148,9 +148,7 @@ def test_analysis(
 ) -> None:
     """Test for `analysis()` function."""
     filename = request.getfixturevalue(file_path_fixture)
-    _, results = run_module.analysis(
-        filename=filename, config_parameters=default_parameters
-    )
+    _, results = run_module.analysis(filename=filename, parameters=default_parameters)
     assert results["cycle_integrity"].to_string() == snapshot
     assert results["early_terminations"].to_string() == snapshot
     assert log_cycle1_charge in caplog.text

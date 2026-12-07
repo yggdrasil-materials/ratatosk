@@ -11,11 +11,12 @@ import pytest
 from ruamel.yaml import YAML, YAMLError
 from ruamel.yaml.scanner import ScannerError
 
-from ratatosk import io
+from ratatosk import classes, io
 
 BASE_DIR = Path.cwd()
 RESOURCES = BASE_DIR / "tests" / "resources"
 CSV_DIR = RESOURCES / "csv"
+XLS_DIR = RESOURCES / "xls"
 
 GITHUB_WIN = os.getenv("GITHUB_ACTIONS") == "true" and sys.platform == "win32"
 
@@ -246,3 +247,23 @@ def test_read_neware(
     assert dataset.name == dataset_name
     assert dataset.df.shape == shape
     assert list(dataset.df.columns) == colnames
+
+
+@pytest.mark.parametrize(
+    ("filename", "df_rows"),
+    [
+        pytest.param(
+            XLS_DIR / "JQ-P3-NaNiMnO2-35_-2-4.2V-0.1C-A-20062025.xlsx",
+            82337,
+            id="neware NaNiMnO2",
+        ),
+        pytest.param(
+            XLS_DIR / "JQ_MNC111_3-4.5V_0.1C_B_08052026.xlsx", 7211, id="neware MNC"
+        ),
+    ],
+)
+def test_load_data(filename: Path, df_rows: int) -> None:
+    """Test for `io.load_data()`."""
+    dataset = io.load_data(filename=filename, parameters=classes.Parameters())
+    assert dataset.name == filename.stem
+    assert dataset.df.shape == (df_rows, 26)

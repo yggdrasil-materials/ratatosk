@@ -261,7 +261,7 @@ def _tidy_df(
     df: pd.DataFrame, step_column: str = "Step Type", filter_on: str = "Rest"
 ) -> pd.DataFrame:
     """
-    Tidys a ? dataframe.
+    Tidy a ? dataframe.
 
     What is it doing?
 
@@ -290,14 +290,24 @@ def _tidy_df(
     # return out.reset_index(drop=True)
 
 
-def _apply_electrode_convention(df, electrode_type):
+def _apply_electrode_convention(
+    df: pd.DataFrame, electrode_type: str
+) -> tuple[pd.DataFrame, bool]:
     """
     For a negative electrode, present the useful half-cycle as "Discharge".
 
-    Swaps the Step labels, the capacity columns and the sign of dQ/dV, exactly
-    as 1.8.x Cell 4 does, so that figures and tracked-peak tables stay
-    comparable across the versions. `Dataset.step_direction` is unaffected —
-    it reads the voltage.
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Dataframe of data.
+    electrode_type : str
+        Type of electrode.
+
+    Returns
+    -------
+    tuple[pd.DataFrame, bool]
+        Dataframe with step labels, capacity columns and sign of ``dq/dv`` swapped. ``step_direction`` is unaffected
+        since it reads the voltage.
     """
     if str(electrode_type).lower() != "negative":
         return df, False
@@ -449,6 +459,7 @@ def read_neware(
     electrode_type: str = "Positive",
     meta: str | None = None,
     columns: dict | None = None,
+    parameters: Parameters | None = None,
 ) -> Dataset:
     """
     Read one Neware data from  `.xlsx` export.
@@ -472,6 +483,8 @@ def read_neware(
         Something.
     columns : dict, optional
         Dictionary for renaming columns. If `None` a default is used.
+    parameters : Parameters, optional
+        An object of ``Parameters`` class to add to the returned ``Dataset``.
 
     Returns
     -------
@@ -516,7 +529,67 @@ def read_neware(
         labels_swapped=swapped,
         source_path=str(path),
         source_sha256=file_sha256(path),
+        parameters=parameters,
     )
+
+
+def load_data(filename: Path | str, parameters: Parameters) -> Dataset | None:
+    """
+    Load ``filename`` with given ``parameters`` and return a ``Dataset`` object.
+
+    Parameters
+    ----------
+    filename : Path | str
+        Path to file which is to be loaded.
+    parameters : Parameters
+        ``Parameters`` object for loading the file.
+
+    Returns
+    -------
+    Dataset | None
+        ``Dataset`` object with ``df`` and ``parameters`` attributes.
+
+    Raises
+    ------
+    FileExistsError
+        Raised if ``filename`` points to a non-existent file.
+    """
+    if Path(filename).exists():
+        # ns-rse 2026-10-15 - sometimes get full path, need to handle this variation
+        # logger.info(f"Found file : {filename.relative_to(Path().cwd())}")
+        sheets = read_xlsx(filename)
+        filename_stem = Path(filename).stem
+        logger.info(f"[{filename_stem}] : Loaded all worksheets.")
+    else:
+        error_msg = f"Unable to load {filename!s}"
+        raise FileExistsError(error_msg)
+    # Load possible file structures
+    file_structures = FileStructures()
+    if file_structures.neware["sheets"]["test_data"] in sheets:
+        metadata = extract_neware_metadata(
+            sheets=sheets,
+            filename=filename_stem,
+            sheet=file_structures.neware["sheets"]["metadata"],
+            metadata=None,
+        )
+        logger.info(f"[{filename_stem}] : Metadata loaded.")
+        dataset = read_neware(
+            sheets=sheets,
+            sheet=file_structures.neware["sheets"]["test_data"],
+            path=Path(filename),
+            name=filename_stem,
+            electrode_type="Positive",
+            meta=metadata,
+            columns=file_structures.neware["column_mapping"],
+            parameters=parameters,
+        )
+        logger.info(f"[{filename_stem}] : Data loaded.")
+        return dataset
+    logger.info(
+        f"[{filename_stem}] : Missing {file_structures.neware['sheets']['test_data']}"
+        " worksheet probably not a 'Neware' output file."
+    )
+    return None
 
 
 def _get_cell_value(df: pd.DataFrame, row: int, col: int) -> str | None:
