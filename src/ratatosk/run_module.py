@@ -98,7 +98,7 @@ def _parse_configuration(  # pylint: disable=used-before-assignment
 
 def analysis(
     filename: str | Path,
-    config_parameters: classes.Parameters,
+    parameters: classes.Parameters,
     file_structures: classes.FileStructures | None = None,
 ) -> tuple[str, dict[str, pd.DataFrame]]:
     """Analyse a single file.
@@ -107,7 +107,7 @@ def analysis(
     ----------
     filename : str | Path
         Filename of file to be processed.
-    config_parameters : classes.Parameters
+    parameters : classes.Parameters
         `Parameters` configuration object.
     file_structures : classes.FileStructures, optional
         `FileStructures` configuration object.
@@ -126,42 +126,10 @@ def analysis(
     ###############################################################################
     ## Load File                                                                 ##
     ###############################################################################
-    if Path(filename).exists():
-        # ns-rse 2026-10-15 - sometimes get full path, need to handle this variation
-        # logger.info(f"Found file : {filename.relative_to(Path().cwd())}")
-        sheets = io.read_xlsx(filename)
-        filename_stem = Path(filename).stem
-        logger.info(f"[{filename_stem}] : Loaded all worksheets.")
-    else:
-        error_msg = f"Unable to load {filename}"
-        raise FileExistsError(error_msg)
-    # If `record` is a sheet we are likely working with Neware files
-    if file_structures.neware["sheets"]["test_data"] in sheets:
-        metadata = io.extract_neware_metadata(
-            sheets=sheets,
-            filename=filename_stem,
-            sheet=file_structures.neware["sheets"]["metadata"],
-            metadata=None,
-        )
-        logger.info(f"[{filename_stem}] : Metadata loaded.")
-        dataset = io.read_neware(
-            sheets=sheets,
-            sheet=file_structures.neware["sheets"]["test_data"],
-            path=filename,
-            name=filename_stem,
-            electrode_type="Positive",
-            meta=metadata,
-            columns=file_structures.neware["column_mapping"],
-        )
-        logger.info(f"[{filename_stem}] : Test data loaded.")
-    else:
-        logger.info(
-            f"[{filename_stem}] : Missing {file_structures.neware['sheets']['test_data']}"
-            " worksheet probably not a 'Neware' output file."
-        )
-        return (Path(filename).stem, 0)
+    dataset = io.load_data(filename=filename, parameters=parameters)
+    filename_stem = dataset.name
     # Now we have a Dataset object we add the configuration parameters to it.
-    dataset.parameters = config_parameters
+    dataset.parameters = parameters
     profile = signal.classify_dqdv_profile(df=dataset.df, filename=filename_stem)
     logger.info(f"[{filename_stem}] : dq/dv profile classified.")
     ###############################################################################
@@ -233,14 +201,14 @@ def analysis(
     ###############################################################################
     ## Terminal Trim (Optional)                                                  ##
     ###############################################################################
-    if config_parameters.terminal_trim:
+    if parameters.terminal_trim:
         signal.trim_terminals(
             signal_reports,
-            terminal_trim_fixed_mv=config_parameters.terminal_trim.fixed_mv,
-            voltage_threshold=config_parameters.terminal_trim.band_mv,
+            terminal_trim_fixed_mv=parameters.terminal_trim.fixed_mv,
+            voltage_threshold=parameters.terminal_trim.band_mv,
         )
         logger.info(f"[{filename}] : Voltages trimmed.")
-    if config_parameters.dqdv.computation == "derivative":
+    if parameters.dqdv.computation == "derivative":
         # ns-rse 2026-10-27 : Needs work, crashes if items in the dictionary (which are all `Dataset`) are all missing
         # the `n.orientated` attribute, may be due to not running with 'derivative' in previous steps.
         n_orientated = {
@@ -274,11 +242,11 @@ def analysis(
         window=window,
         filename=filename_stem,
         verbose=True,
-        theoretical_mAh_g=config_parameters.theoretical_capacity.mah_g,
+        theoretical_mAh_g=parameters.theoretical_capacity.mah_g,
     )
     integrity_report.to_csv(
         # ns-rse 2026-10-27 - Why is this have `output/tests/resources/xls` checking its just ``
-        config_parameters.output_dir / f"{filename_stem}_cycle_integrity.csv",
+        parameters.output_dir / f"{filename_stem}_cycle_integrity.csv",
         index=False,
     )
 
@@ -295,10 +263,10 @@ def analysis(
         not_measurements = ()
     last_cycle, last_cycle_reason = analyse.last_useful_cycle(
         capacities=capacities,
-        fraction=config_parameters.dead_cell.capacity_fraction,
-        run=config_parameters.dead_cell.run,
+        fraction=parameters.dead_cell.capacity_fraction,
+        run=parameters.dead_cell.run,
     )
-    fit_limit = last_cycle if config_parameters.stop_fitting_at_death else None
+    fit_limit = last_cycle if parameters.stop_fitting_at_death else None
     max_charge_cycle = max(key for key, _ in capacities)
     if fit_limit:
         logger.warning(
@@ -308,7 +276,7 @@ def analysis(
     elif last_cycle:
         logger.warning(
             f"[{filename_stem}] : The cell died but the whole record will be fitted anyway. Reason for failure "
-            " ({config_parameters.stop_fitting_at_death=})...\n"
+            f" ({parameters.stop_fitting_at_death=})...\n"
             f"[{filename_stem}] :    {last_cycle_reason}"
         )
     else:
@@ -320,13 +288,13 @@ def analysis(
     ###############################################################################
     # ns-rse 2026-10-27 - do we need _another_ dataframe, should we not update the dataset.df attribute?
     termination_check = analyse.termination_check(
-        dataset=dataset, tol_mv=config_parameters.termination.tol_mv
+        dataset=dataset, tol_mv=parameters.termination.tol_mv
     )
     # Check and print output
     # ns-rse 2026-10-27 - do we need to do this? Writing to disk is a heavy overhead and should only be done _after_ all
     # analyses have been completed.
     in_progress, in_progress_why = analyse.half_cycles_in_progress(
-        dataset, tol_mv=config_parameters.termination.tol_mv, checked=termination_check
+        dataset, tol_mv=parameters.termination.tol_mv, checked=termination_check
     )
     if in_progress:
         logger.warning(
@@ -344,12 +312,12 @@ def analysis(
     ###############################################################################
     early_terminations = analyse.early_terminations(
         dataset=dataset,
-        tol_mv=config_parameters.termination.tol_mv,
+        tol_mv=parameters.termination.tol_mv,
         checked=termination_check,
     )
     if not early_terminations.empty:
         early_terminations.to_csv(
-            config_parameters.output_dir / f"{filename_stem}_early_terminations.csv",
+            parameters.output_dir / f"{filename_stem}_early_terminations.csv",
             index=False,
         )
         logger.warning(
@@ -368,7 +336,7 @@ def analysis(
             )
         logger.warning(
             "These are excluded from the fit and capacity tables but kept in every figure and listed in "
-            f"{config_parameters.output_dir / filename_stem!s}_early_terminations.csv"
+            f"{parameters.output_dir / filename_stem!s}_early_terminations.csv"
         )
     # Save the cycle and state of skipped stages
     not_measurements = set(in_progress) | {
@@ -453,7 +421,7 @@ def process(args: argparse.Namespace | None = None) -> None:  # pylint: disable=
     # this, if new file support is required it is a development issue.
     processing_function = partial(
         analysis,
-        config_parameters=config_parameters,
+        parameters=config_parameters,
         file_structures=classes.FileStructures(),
     )
     results = {}
