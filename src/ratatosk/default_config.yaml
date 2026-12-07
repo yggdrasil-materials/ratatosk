@@ -1,99 +1,171 @@
 # Ratatosk default configuration file
-base_dir: ./ # Base directory where code is being run
-output_dir: ./output # Where to save output to
-log_level: info # Verbosity used in logging
-cores: 2 # Number of cores to use when processing
-file_ext: xlsx # File extension of results to analyse
-# Remaining settings are listed in alphabetical order
+#
+# NRM 7th December 2026, for issue #82. Every key is tagged with one of five
+# labels, and the defects I found while doing it are noted inline.
+#
+#   essential  the analysis is wrong without it
+#   from file  the Neware export supplies it; a user overrides only to correct it
+#   derived    arithmetic on other keys - should be a computed property, not a key
+#   user       a genuine choice someone will want to make
+#   internal   my toggles; users will not know to change these, keep them off the CLI
+#
+# Three things to fix before this file goes any further:
+#
+# 1. The values here are one real cell (my NNM cell A). That is fine as an
+#    example and not fine as the package default: Parameters() with no
+#    config_file reads THIS file, so a run that omits a mass, an area or a
+#    capacity silently inherits cell A's. Ship nulls.
+# 2. electrode.type defaults to Positive and theoretical_capacity.mah_g to
+#    100.0. Those two have no defensible default, and Positive is the one that
+#    used to produce silent mirror-image figures on an anode.
+# 3. terminal_trim.run is true here and signal.TERMINAL_TRIM is False in the
+#    same repository. False is the correct one and the reasoning is written
+#    above the constant: automatic detection of the cut-off approach is
+#    unfinished, and the measured rule trims an arbitrary amount.
+
+base_dir: ./ # user
+output_dir: ./output # user
+log_level: info # user
+cores: 2 # user
+file_ext: xlsx # internal - only Neware xlsx is read today
+
 active:
-  fraction: 0.8 # secondary
-  loading_mg_cm2: 4.173396285520811
-  material_mass_mg: 4.72 # essential
-anode_labels_swapped: false
-barcode: null
-battery_chemistry: null
-blend: [80.0, 10.0, 10.0]
-cell_id: A
-charge_current_a_from_file: 8.18e-05
-charge_rate_c: 0.1741
-composition: null
+  fraction: 0.8 # derived - blend[0] / sum(blend)
+  loading_mg_cm2: 4.173396285520811 # derived - material_mass_mg / electrode.area_cm2
+  material_mass_mg:
+    4.72 # ESSENTIAL, from file (test sheet). One of only
+    # two numbers the operator actually types, and
+    # they type it into the cycler, not into us.
+anode_labels_swapped:
+  false # derived - electrode.type == negative. Must not be
+  # settable: if it disagrees with electrode.type the
+  # figures and CSV columns are mislabelled silently.
+barcode: null # from file
+battery_chemistry: null # derived - inferred from composition and electrolyte
+blend:
+  [80.0, 10.0, 10.0] # secondary - only feeds active.fraction, and we do
+  # not need it once we have the active mass
+cell_id: A # secondary - labels only
+charge_current_a_from_file: 8.18e-05 # from file (provenance; nothing reads it)
+charge_rate_c: 0.1741 # essential, from file - measured from the current
+composition:
+  null # ESSENTIAL - no default possible. Drives chemistry
+  # inference, the capacity library, working-ion
+  # naming and every title. Worth validating: it is
+  # free text today and 'asdfasd' passes.
 counter_electrode:
-  mass_mg: 97.61556693234206
-  measured: False
-  metal: Na
-  metal_source: assumed
-cycling_verbose: true # How much of the cycling is reported
+  mass_mg: 97.61556693234206 # derived when not weighed - geometry x metal density
+  measured: False # secondary
+  metal:
+    Na # secondary - sets the working-ion wording on a
+    # negative electrode
+  metal_source: assumed # from file / derived - says how metal was arrived at
+cycling_verbose: true # user
 dead_cell:
-  capacity_fraction: 0.02
-  run: 3
-discharge_current_a_from_file: null
+  capacity_fraction: 0.02 # internal
+  run: 3 # internal
+discharge_current_a_from_file: null # from file (provenance; nothing reads it)
 dqdv:
-  bin_mv: null # Voltage bin width  for the histogram in mV
-  computation: histogram # Differential method, valid values are 'histogram' or 'derivative'
-edge_exclusion_mv: 50.0
+  bin_mv: null # internal - 'auto' lets the measured profile decide
+  computation:
+    histogram # internal - histogram is the method; derivative is
+    # kept for comparison only
+edge_exclusion_mv: 50.0 # internal
 electrode:
-  area_cm2: 1.1309733552923256
-  diameter_mm: 12.0
-  type: Positive
+  area_cm2: 1.1309733552923256 # derived - pi * (diameter_mm / 20)^2
+  diameter_mm: 12.0 # secondary - only needed if loadings are wanted
+  type:
+    Positive # ESSENTIAL - no default. Sets the sign of dQ/dV and
+    # which half-cycle is called Discharge. Wrong value
+    # gives a plausible mirror image, not an error.
 electrolyte:
-  composition: null
-  volume_ul: 100.0
-fit_unresolved: true # Fit a dataset whose reference cycle says its peaks are not resolvable
+  composition: null # secondary - helps establish the working ion
+  volume_ul: 100.0 # secondary - recorded, not used
+fit_unresolved: true # internal
 figure:
-  colour_palette: viridis_r
-  file_format: png
-  height_in: 5.0 # Figure height in inches applied to every figure produced
-  histogram_bin_mv: null
-  histogram_smooth_bins: null
-  theme: viridis_r # Theme to plot figures with
-  width_in: 6.73 # Figure width in inches applied to every figure produced
-key_cycles: [1, 5, 10, 20, 30, 40, 50]
-max_cycle: null # Cap the analysis at the given cycle
+  colour_palette: viridis_r # user - moving to Crameri batlow at the next release
+  file_format: png # user
+  height_in: 5.0 # user
+  histogram_bin_mv:
+    null # internal - MISFILED. This is a preprocessing knob
+    # that signal.py reads to bin the charge, and it
+    # duplicates dqdv.bin_mv. One of the two should go.
+  histogram_smooth_bins: null # internal - same, belongs with dqdv
+  theme: viridis_r # user - duplicates colour_palette
+  width_in: 6.73 # user
+key_cycles: [1, 5, 10, 20, 30, 40, 50] # user
+max_cycle: null # user
 peak:
-  min_distance_mv: null
-  min_width_mvv: 5
-  prominence_fraction: 0.05
-polyorder: 3
-power_energy_analysis: true
-qc_cycle: 3 # Which cycle the preprocessing quality control figure shows raw against
-rebin_width_mv: auto
-reference_cycle: 2
-run_peak_fitting: true # Whether to fit the dQ/dV peaks
-second_smooth_window: auto
-separator_type: "SLS Select GF/6 glass microfibre (SLS4522)"
-shoulder_detection: true
-smoothing_window: auto
+  min_distance_mv: null # internal - 'auto' lets the profile decide
+  min_width_mvv: 5 # internal - typo, should be min_width_mv
+  prominence_fraction: 0.05 # internal
+polyorder: 3 # internal - derivative path only, inert by default
+power_energy_analysis: true # user
+qc_cycle: 3 # user
+rebin_width_mv: auto # internal - derivative path only, inert by default
+reference_cycle:
+  2 # user - a real judgement. Should be post-formation,
+  # and only the operator knows how long formation was.
+run_peak_fitting: true # user
+second_smooth_window: auto # internal - derivative path only, inert by default
+separator_type: "SLS Select GF/6 glass microfibre (SLS4522)" # secondary - labels only
+shoulder_detection: true # internal
+smoothing_window: auto # internal - derivative path only, inert by default
 spike:
-  removal: auto
-  threshold_multiplier: auto
-  window_size: 5
-stop_fitting_at_death: true # Stop fitting once the cell has stopped delivering charge
+  removal: auto # internal - derivative path only, inert by default
+  threshold_multiplier: auto # internal - derivative path only, inert by default
+  window_size: 5 # internal - derivative path only, inert by default
+stop_fitting_at_death: true # internal
 terminal_trim:
-  run: true # Whether to perform trimming of half-cycles
-  band_mv: 20.0 # ???
-  fixed_mv: 75.0 # ???
-  factor: 1.4 # ???
-  interior: [0.2, 0.8] # ???
-  max_fraction: 0.1 # ???
+  run:
+    false # internal - CHANGED FROM true. signal.TERMINAL_TRIM
+    # is False and that is deliberate: automatic
+    # detection of the cut-off approach is unfinished.
+    # Turn it on only with a fixed_mv you have looked at
+    # for your own protocol.
+  band_mv:
+    20.0 # internal - the width of the band at each end that
+    # is judged against the interior, rather than the
+    # single end point, which is too noisy to measure
+  fixed_mv:
+    75.0 # internal - when run is true, the fixed span trimmed
+    # off each half-cycle's terminating end (high for
+    # charge, low for discharge). Preferred over the
+    # measured rule.
+  factor:
+    1.4 # internal - how far above the interior median the
+    # band must stand to count as the cut-off approach.
+    # 1.4 is the only value that returns a bounded answer
+    # on both steps: below it the rule saturates at the
+    # cap, above it the discharge side goes to zero.
+  interior:
+    [0.2, 0.8] # internal - the middle fraction of the curve used as
+    # "the interior" that the ends are judged against
+  max_fraction:
+    0.1 # internal - the most of the window that may be
+    # removed at either end
 termination:
-  tol_mv: 20.0
-  tol_spreads: 5.0
-  reference_n: 10
-test_start_date: null
+  tol_mv: 20.0 # internal
+  tol_spreads: 5.0 # internal
+  reference_n: 10 # internal
+test_start_date: null # from file
 theoretical_capacity:
-  library_formula: null
-  mah: 0.4719999999999999
-  mah_g: 100.0
-  source: null
+  library_formula: null # derived - which library entry matched the composition
+  mah: 0.4719999999999999 # derived - mass_g * mah_g
+  mah_g:
+    100.0 # ESSENTIAL - no default. A property of the material;
+    # the file cannot know it. 100.0 here is a placeholder
+    # I typed in a test run.
+  source: null # derived - says whether mah_g was entered or looked up
 theoretical_charge:
-  current_ma: 0.08217519999999999
-  rate_mah_g: 17.41
-total_electrode_coating_mg: 5.8999999999999995
-total_loading_mg_cm2: 5.216745356901013
-tracking_tolerance_mv: 80.0
+  current_ma: 0.08217519999999999 # derived - charge_rate_c * theoretical_capacity.mah
+  rate_mah_g: 17.41 # derived - current_ma / mass_g
+total_electrode_coating_mg: 5.8999999999999995 # derived - material_mass_mg / active.fraction
+total_loading_mg_cm2: 5.216745356901013 # derived - coating_mg / electrode.area_cm2
+tracking_tolerance_mv: 80.0 # user - a real judgement, varies with peak spacing
 voltage:
-  limit_lower_v_from_file: 1.9
-  limit_upper_v_from_file: 4.3
-  lower_v: 2.0
-  upper_v: 4.2
-  window_source: "measured from data"
+  limit_lower_v_from_file: 1.9 # from file (provenance; nothing reads it)
+  limit_upper_v_from_file: 4.3 # from file (provenance; nothing reads it)
+  lower_v: 2.0 # essential, from file - measured from the data
+  upper_v: 4.2 # essential, from file - measured from the data
+  window_source: "measured from data" # derived - records which of the two was used
