@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from pydantic_settings import (  # pylint: disable=ungrouped-imports
     BaseSettings,
     PydanticBaseSettingsSource,
+    SettingsConfigDict,
     YamlConfigSettingsSource,
 )
 
@@ -30,6 +31,13 @@ import ratatosk
 
 DEFAULT_CONFIG = Path(str(files(ratatosk) / "default_config.yaml"))
 DEFAULT_DATA_DICTIONARY = Path(str(files(ratatosk) / "default_dictionary.yaml"))
+# We use a consistent ConfigDict across all classes
+MODEL_CONFIG = ConfigDict(
+    extra="forbid",
+    arbitrary_types_allowed=True,
+    validate_assignment=True,
+    str_strip_whitespace=True,
+)
 
 # pylint: disable=protected-access
 
@@ -122,7 +130,7 @@ class DefaultYamlSource(PydanticBaseSettingsSource):
 class TerminalTrim(BaseModel):
     """A class for type-checking the `terminal_trim` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     run: bool = Field(default=True, description="Whether to trim half-cycles.")
     fixed_mv: float = Field(default=75.0, description="Fixed mV to trim by.")
     factor: float = Field(default=1.4, description="???")
@@ -134,7 +142,7 @@ class TerminalTrim(BaseModel):
 class Termination(BaseModel):
     """Class for type-checking the `termination` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     tol_mv: float = Field(default=20.0, description="Tolerance for termination in mV.")
     tol_spreads: float = Field(
         default=5.0, description="Tolerance spread for termination."
@@ -147,7 +155,7 @@ class Termination(BaseModel):
 class DqDv(BaseModel):
     """Class for type-checking the `dqdv` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     computation: str = Field(
         default="histogram",
         description="Differential method, valid values are 'histogram' or 'derivative'",
@@ -161,7 +169,7 @@ class DqDv(BaseModel):
 class Figure(BaseModel):
     """Class for type-checking the `figure` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     # ns-rse 2026-10-29 Duplication of theme, choose one and use it
     colour_palette: str = Field(
         default="viridis_r",
@@ -197,7 +205,7 @@ class Figure(BaseModel):
 class DeadCell(BaseModel):
     """Class for type-checking the `DeadCell` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     capacity_fraction: float = Field(
         default=0.02, description="Dead cell capacity fraction."
     )
@@ -207,7 +215,7 @@ class DeadCell(BaseModel):
 class TheoreticalCapacity(BaseModel):
     """Class for type-checking the `TheoreticalCapacity` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     library_formula: str | None = Field(
         default=None, description="Theoretical capacity library formula."
     )
@@ -223,7 +231,7 @@ class TheoreticalCapacity(BaseModel):
 class TheoreticalCharge(BaseModel):
     """Class for type-checking the `TheoreticalCharge` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     current_ma: float | None = Field(
         default=None, description="Theoretical charge current in mA."
     )
@@ -235,7 +243,7 @@ class TheoreticalCharge(BaseModel):
 class Voltage(BaseModel):
     """Class for type-checking the `Voltage` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     limit_lower_v_from_file: float | None = Field(
         default=None, description="Lower voltage limit from data."
     )
@@ -252,7 +260,7 @@ class Voltage(BaseModel):
 class Spike(BaseModel):
     """Class for type-checking the `Spike` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     removal: str | None = Field(default="auto", description="Method of spike removal.")
     threshold_multiplier: str | float | None = Field(
         default="auto", description="Threshold multiplier for spike removal."
@@ -263,7 +271,7 @@ class Spike(BaseModel):
 class Peak(BaseModel):
     """Class for type-checking the `Peak` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     min_distance_mv: str | float | None = Field(
         default="auto", description="Minimum distance in mV."
     )
@@ -274,7 +282,7 @@ class Peak(BaseModel):
 class Electrolyte(BaseModel):
     """Class for type-checking the `Electrolyte` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     composition: str | None = Field(
         default=None, description="Electrolyte composition."
     )
@@ -284,7 +292,7 @@ class Electrolyte(BaseModel):
 class Electrode(BaseModel):
     """Class for type-checking the `Electrode` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     area_cm2: float | None = Field(default=None, description="Electrode area in cm2.")
     diameter_mm: float | None = Field(
         default=None, description="Electrode diameter in mm."
@@ -298,7 +306,7 @@ class Electrode(BaseModel):
 class CounterElectrode(BaseModel):
     """Class for type-checking the `CounterElectrode` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     mass_mg: float | None = Field(default=None, description="Mass in mg.")
     measured: bool | None = Field(
         default=None,
@@ -316,7 +324,7 @@ class CounterElectrode(BaseModel):
 class Charge(BaseModel):
     """Class for type-checking the `Charge` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     drawn: bool | None = Field(default=None, title="Whether the charge occurred.")
     hi_first: float | None = Field(default=None, title="DESCRIPTION REQUIRED")
     hi_last: float | None = Field(default=None, title="DESCRIPTION REQUIRED")
@@ -330,7 +338,7 @@ class Charge(BaseModel):
 class VoltageEnvelope(BaseModel):
     """Class for type-checking the `VoltageEnvelope` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     charge: Charge = Field(default_factory=Charge, title="Charge statistics.")
     dicharge: Charge = Field(default_factory=Charge, title="Discharge statistics.")
 
@@ -338,7 +346,7 @@ class VoltageEnvelope(BaseModel):
 class Active(BaseModel):
     """Class for type-checking the `Active` options."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = MODEL_CONFIG
     fraction: float = Field(default=0.8, description="Active fraction")
     loading_mg_cm2: float | None = Field(
         default=None, description="Active loading in mg/cm2."
@@ -351,15 +359,20 @@ class Active(BaseModel):
 class Parameters(BaseSettings):
     """Parameters for analysis."""
 
+    model_config = SettingsConfigDict(
+        extra="forbid",
+        arbitrary_types_allowed=True,
+        validate_assignment=True,
+        str_strip_whitespace=True,
+    )
+
     # Attributes are listed alphabetically to facilitate discovery, please maintain this when adding new attributes.
     active: Active = Field(
         default_factory=Active, description="Active configuration options."
     )
-
     anode_labels_swapped: bool = Field(
         default=False, description="Anode labels swapped."
     )
-
     base_dir: Path = Field(default=Path("./"), description="Base directory.")
     barcode: str | None = Field(
         default=None, description="Barcode (typically mirrors the filename)."
@@ -613,12 +626,7 @@ class Dataset(BaseModel):
     question.
     """
 
-    model_config = ConfigDict(
-        extra="forbid",
-        arbitrary_types_allowed=True,
-        validate_assignment=True,
-        str_strip_whitespace=True,
-    )
+    model_config = MODEL_CONFIG
     name: Path | str = Field(description="Filename data is derived from.")
     df: pd.DataFrame = Field(description="Dataframe of battery charge cycle data.")
     meta: dict = Field(
@@ -648,7 +656,6 @@ class Dataset(BaseModel):
         default_factory=lambda: [80.0, 10.0, 10.0], title="Blend."
     )
     cell_id: str | None = Field(default=None, title="Cell ID.")
-
     charge_current_a_from_file: float | None = Field(
         default=None, description="Charge current from file."
     )
@@ -662,8 +669,9 @@ class Dataset(BaseModel):
     voltage_envelope: VoltageEnvelope = Field(
         default_factory=VoltageEnvelope, title="Voltage envelope."
     )
-    parameters: Parameters = Field(
-        default_factory=Parameters, title="User specified parameters."
+    parameters: Parameters | None = Field(
+        default_factory=Parameters,
+        title="User specified parameters, if not specified defaults are loaded.",
     )
     # Add cleaning functions as private attributes
     _clean_fn: Callable = PrivateAttr()
