@@ -13,10 +13,11 @@ if TYPE_CHECKING:
     from pydantic_settings.sources import InitSettingsSource
 
 import numpy as np
-
-# import numpy.typing as npt
 import pandas as pd
 import yaml
+
+# import numpy.typing as npt
+from loguru import logger
 
 # from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -28,6 +29,7 @@ from pydantic_settings import (  # pylint: disable=ungrouped-imports
 )
 
 import ratatosk
+from ratatosk import io
 
 DEFAULT_CONFIG = Path(str(files(ratatosk) / "default_config.yaml"))
 DEFAULT_DATA_DICTIONARY = Path(str(files(ratatosk) / "default_dictionary.yaml"))
@@ -365,65 +367,21 @@ class Parameters(BaseSettings):
         validate_assignment=True,
         str_strip_whitespace=True,
     )
-
-    # Attributes are listed alphabetically to facilitate discovery, please maintain this when adding new attributes.
-    active: Active = Field(
-        default_factory=Active, description="Active configuration options."
-    )
-    anode_labels_swapped: bool = Field(
-        default=False, description="Anode labels swapped."
-    )
     base_dir: Path = Field(default=Path("./"), description="Base directory.")
-    barcode: str | None = Field(
-        default=None, description="Barcode (typically mirrors the filename)."
+    output_dir: Path = Field(
+        default=Path("./output/"),
+        description="Path to save the output to, default is './output/'.",
     )
-
-    battery_chemistry: str | None = Field(
-        default=None, description="Battery chemistry."
-    )
-    blend: list[float] = Field(default=[80.0, 10.0, 10.0], description="Blend.")
-    cell_id: str | None = Field(default=None, description="Cell ID.")
-    charge_current_a_from_file: float | None = Field(
-        default=None, description="Charge current A from file."
-    )
-    charge_rate_c: float | None = Field(
-        default=None, description="Charge rate current."
-    )
-
-    composition: str | None = Field(default=None, description="Composition.")
-    counter_electrode: CounterElectrode = Field(
-        default_factory=CounterElectrode,
-        description="Counter electrode configuration options.",
-    )
+    log_level: str = Field(default="info", description="Log level")
     cores: int = Field(
         default=2, description="Cores to run optimisation on in parallel."
     )
-    cycling_verbose: bool = Field(
-        default=True, description="How much of the cycling is reported."
-    )
-    dead_cell: DeadCell = Field(
-        default_factory=DeadCell, description="Dead cell configuration options."
-    )
-    discharge_current_a_from_file: float | None = Field(
-        default=None, description="Discharge current A from file."
-    )
-    dqdv: DqDv = Field(default_factory=DqDv, description="dq/dv configuration options.")
     file_ext: str = Field(
         default="xlsx", description="File extension of battery monitoring results."
     )
-    edge_exclusion_mv: float | None = Field(
-        default=50, description="Edge exclusion in mV."
-    )
-
-    electrode: Electrode = Field(
-        default_factory=Electrode, description="Electrode attributes."
-    )
-    electrolyte: Electrolyte = Field(
-        default_factory=Electrolyte, description="Electrolyte composition."
-    )
-    fit_unresolved: bool = Field(
-        default=True,
-        description="Fit a dataset whose reference cycle says its peaks are not resolvable.",
+    composition: str | None = Field(default=None, description="Battery composition.")
+    cycling_verbose: bool = Field(
+        default=True, description="How much of the cycling is reported."
     )
     figure: Figure = Field(
         default_factory=Figure, description="Figure plotting options."
@@ -432,17 +390,10 @@ class Parameters(BaseSettings):
         default=[1, 5, 10, 20, 30, 40, 50],
         description="Key cycles to summarise and plot.",
     )
-    log_level: str = Field(default="info", description="Log level")
-    output_dir: Path = Field(
-        default=Path("./output/"),
-        description="Path to save the output to, default is './output/'.",
-    )
     max_cycle: int | None = Field(
         default=None,
         description="Cap the analysis at the given cycle, default is 'None' which includes all cycles.",
     )
-    peak: Peak = Field(default_factory=Peak, description="Peak fitting options.")
-    polyorder: int = Field(default=3, description="Polyorder.")
     power_energy_analysis: bool = Field(
         default=True, description="Whether to run power energy analysis."
     )
@@ -450,60 +401,12 @@ class Parameters(BaseSettings):
         default=3,
         description="Which cycle the preprocessing quality control figure shows raw against.",
     )
-    rebin_width_mv: str | int | None = Field(
-        default="auto", description="Rebin width, either 'auto' or an integer."
-    )
     reference_cycle: int = Field(default=2, description="Reference cycle.")
     run_peak_fitting: bool = Field(
         default=True, description="Whether to fit the dQ/dV peaks."
     )
-    second_smooth_window: str | int | None = Field(
-        default="auto",
-        description="Second order smoothing window, either 'auto' or an integer.",
-    )
-    separator_type: str | None = Field(default=None, description="Separator type.")
-    shoulder_detection: bool = Field(
-        default=True, description="Whether to enable shoulder detection."
-    )
-    smoothing_window: str | int | None = Field(
-        default="auto", description="Smoothing window, either 'auto' or an integer."
-    )
-    spike: Spike = Field(
-        default_factory=Spike, description="Spike configuration options."
-    )
-    stop_fitting_at_death: bool = Field(
-        default=True,
-        description="Stop fitting once the cell has stopped delivering charge.",
-    )
-    terminal_trim: TerminalTrim = Field(
-        default_factory=TerminalTrim,
-        description="Terminal trimming configuration options.",
-    )
-    termination: Termination = Field(
-        default_factory=Termination, description="Termination configuration options."
-    )
-    test_start_date: str | None = Field(default=None, description="Test start date")
-
-    theoretical_capacity: TheoreticalCapacity = Field(
-        default_factory=TheoreticalCapacity,
-        description="Theoretical capacity configuration options.",
-    )
-    theoretical_charge: TheoreticalCharge = Field(
-        default_factory=TheoreticalCharge,
-        description="Theoretical charge configuration options.",
-    )
-    total_electrode_coating_mg: float | None = Field(
-        default=None, description="Total electrode coating in mg"
-    )
-    total_loading_mg_cm2: float | None = Field(
-        default=None, description="Total loading in mg/cm2"
-    )
-
     tracking_tolerance_mv: float = Field(
         default=80.0, description="Tracking tolerance in mV."
-    )
-    voltage: Voltage = Field(
-        default_factory=Voltage, description="Voltage configuration options."
     )
 
     # Used to select the YAML source, not as an application setting.
@@ -563,6 +466,13 @@ class FileStructures(BaseSettings):
     # values easy
     neware: dict[str, Any] | None = Field(
         default=None, description="Neware data dictionary."
+    )
+    specific_capacity_library: dict[str, dict[str, float | str | list[str]]] | None = (
+        Field(
+            default=None,
+            title="Specific capacity library",
+            description="Derived from Ratatosks `default_dictionary.yaml`.",
+        )
     )
     # Used to select the YAML source, not as an application setting.
     config_file: Path | None = Field(
@@ -629,6 +539,9 @@ class Dataset(BaseModel):
     model_config = MODEL_CONFIG
     name: Path | str = Field(description="Filename data is derived from.")
     df: pd.DataFrame = Field(description="Dataframe of battery charge cycle data.")
+    clean_df: pd.DataFrame | None = Field(
+        default=None, description="Cleaned dataframe of battery charge cycle data."
+    )
     meta: dict = Field(
         default={}, description="Metadata on the battery charging cycle."
     )
@@ -639,16 +552,12 @@ class Dataset(BaseModel):
     labels_swapped: bool = Field(
         default=False, description="Whether electrode labels have been swapped or not."
     )
-    source_path: str | Path = Field(description="Path to the original file.")
+    source_path: Path = Field(description="Path to the original file.")
     source_sha256: str = Field(
         default="", description="SHA256 checksum of the original file."
     )
-    active_loading_mg_cm2: float | None = Field(
-        default=None, description="Active loading in milligrams/cm^2."
-    )
-    active_fraction: float | None = Field(default=None, title="Active fraction.")
-    active_material_mass_mg: float | None = Field(
-        default=None, title="Active material mass in mg"
+    active: Active | None = Field(
+        default=None, title="Active parameters", description="FIXME"
     )
     barcode: str | None = Field(default=None, title="Barcode derived from filename.")
     battery_chemistry: str | None = Field(default=None, title="Battery chemistry.")
@@ -662,10 +571,79 @@ class Dataset(BaseModel):
     charge_rate_c: float | None = Field(
         default=None, description="Charge rate current."
     )
-    composition: str | None = Field(default=None, description="Battery composition.")
+    composition: str | None = Field(
+        default=None, description="Battery composition."
+    )  # FIXME - This comes from `Parameters`
     counter_electrode: CounterElectrode = Field(
         default_factory=CounterElectrode, description="Counter electrode."
     )
+    dead_cell: DeadCell = Field(
+        default_factory=DeadCell, description="Dead cell configuration options."
+    )
+    discharge_current_a_from_file: float | None = Field(
+        default=None, description="Discharge current A from file."
+    )
+    dqdv: DqDv = Field(default_factory=DqDv, description="dq/dv configuration options.")
+    edge_exclusion_mv: float | None = Field(
+        default=50, description="Edge exclusion in mV."
+    )
+    electrode: Electrode | None = Field(
+        default_factory=Electrode, title="Electrode data.", description="FIXME"
+    )
+    electrolyte: Electrolyte = Field(
+        default_factory=Electrolyte, description="Electrolyte composition."
+    )
+    fit_unresolved: bool = Field(
+        default=True,
+        description="Fit a dataset whose reference cycle says its peaks are not resolvable.",
+    )
+    peak: Peak = Field(default_factory=Peak, description="Peak fitting options.")
+    polyorder: int = Field(default=3, description="Polyorder.")
+    rebin_width_mv: str | int | None = Field(
+        default="auto", description="Rebin width, either 'auto' or an integer."
+    )
+    second_smooth_window: str | int | None = Field(
+        default="auto",
+        description="Second order smoothing window, either 'auto' or an integer.",
+    )
+    separator_type: str | None = Field(default=None, description="Separator type.")
+    shoulder_detection: bool = Field(
+        default=True, description="Whether to enable shoulder detection."
+    )
+    smoothing_window: str | int | None = Field(
+        default="auto", description="Smoothing window, either 'auto' or an integer."
+    )
+    spike: Spike = Field(
+        default_factory=Spike, description="Spike configuration options."
+    )
+    stop_fitting_at_death: bool = Field(
+        default=True,
+        description="Stop fitting once the cell has stopped delivering charge.",
+    )
+    terminal_trim: TerminalTrim = Field(
+        default_factory=TerminalTrim,
+        description="Terminal trimming configuration options.",
+    )
+    termination: Termination = Field(
+        default_factory=Termination, description="Termination configuration options."
+    )
+    test_start_date: str | None = Field(default=None, description="Test start date")
+
+    theoretical_capacity: TheoreticalCapacity = Field(
+        default_factory=TheoreticalCapacity,
+        description="Theoretical capacity configuration options.",
+    )
+    theoretical_charge: TheoreticalCharge = Field(
+        default_factory=TheoreticalCharge,
+        description="Theoretical charge configuration options.",
+    )
+    total_electrode_coating_mg: float | None = Field(
+        default=None, description="Total electrode coating in mg"
+    )
+    total_loading_mg_cm2: float | None = Field(
+        default=None, description="Total loading in mg/cm2"
+    )
+
     voltage_envelope: VoltageEnvelope = Field(
         default_factory=VoltageEnvelope, title="Voltage envelope."
     )
@@ -686,6 +664,10 @@ class Dataset(BaseModel):
         """
         Setup partial functions for private attributes.
 
+        Attributes that are derived from the data set or input file itself are now calculated. This works by using the
+        `partial()` function to assign the cleaning functions to `PrivateAttr()` (private attributes) and passing the
+        class it`self` as an argument so the function returned is the required value.
+
         Parameters
         ----------
         context : Any
@@ -698,6 +680,8 @@ class Dataset(BaseModel):
         self._step_direction_fn = partial(step_direction, self)
         self._capacity_fn = partial(capacity, self)
         self._record_spacing_mv_fn = partial(record_spacing_mv, self)
+        self.source_sha256 = io.file_sha256(self.source_path)
+        self.clean_df = clean(self)
 
     _required_cols = ("Voltage", "Cycle", "Step", "dQ/dV")
 
@@ -722,6 +706,7 @@ def clean(ds: Dataset) -> pd.DataFrame:
         cols = [c for c in ds._required_cols if c in ds.df.columns]
         cached = ds.df.dropna(subset=cols)
         ds.__dict__["_clean_cache"] = cached
+    logger.debug(f"[{ds.source_path.stem}] Dataset cleaned.")
     return cached
 
 
@@ -743,6 +728,8 @@ def half_cycles(ds: Dataset) -> dict[tuple[int, str], pd.DataFrame]:
     """
     cached = ds.__dict__.get("_half_cycle_cache")
     if cached is None:
+        # ns-rse 2026-12-14 -We shouldn't need to run `ds._clean_fn()` on subsets as we know we have the columns that we
+        # require from the initial cleaning, doing it again is unnecessary.
         f = ds._clean_fn()
         if not {"Cycle", "Step"} <= set(f.columns):
             cached = {}
@@ -752,6 +739,8 @@ def half_cycles(ds: Dataset) -> dict[tuple[int, str], pd.DataFrame]:
                 for (c, s), d in f.groupby(["Cycle", "Step"], sort=True)
             }
         ds.__dict__["_half_cycle_cache"] = cached
+        logger.debug("WHY ARE WE HERE AGAIN?")
+    logger.debug("GREAT WE AREN'T GOING LOOPY")
     return cached
 
 
@@ -924,3 +913,15 @@ def record_spacing_mv(ds: Dataset, step: str | None = None) -> dict[str, float]:
         "min_mV": float(all_non_zero.min()),
         "duplicate_fraction": zeros / total if total else float("nan"),
     }
+
+
+def theoretical_capacity(ds: Dataset) -> None:
+    """
+    Derive the theoretical capacity attributes.
+
+    Parameters
+    ----------
+    ds : Dataset
+        Dataset to analyze.
+    """
+    ds.mah = ds.mass_
