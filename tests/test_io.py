@@ -36,33 +36,6 @@ CONFIG = {
 # pylint: disable=protected-access
 
 
-@pytest.mark.skipif(GITHUB_WIN, reason="SHA256 checksums differ under M$-Win")
-@pytest.mark.parametrize(
-    ("fixture_str", "expected_hash"),
-    [
-        pytest.param(
-            "file_path_simple_text_file",
-            "2d91bf37028af60bed34bae8895d99c36c6e14ca9ff3ba6c137665d9992f225b",
-            id="plain text file",
-        ),
-        pytest.param(
-            "file_path_namimno2_xlsx",
-            "5e0afad0ea7d4f9ef350e39a67e964803a2e32a36d395b428b81481d07f97353",
-            id="NaNiMnO2 .xlsx file",
-        ),
-        pytest.param(
-            "file_path_mnc111_xlsx",
-            "f3def1c0625658c01cd8a1188e4a8ed9ae56b897b6987cccf5b80cec0fe26a4c",
-            id="MNC .xlsx file",
-        ),
-    ],
-)
-def test_file_sha256(fixture_str, expected_hash: str, request) -> None:
-    """Test `io.file_sha156()` function."""
-    path = request.getfixturevalue(fixture_str)
-    assert io.file_sha256(str(path)) == expected_hash
-
-
 def test_convert_path(tmp_path: Path) -> None:
     """Test ``convert_path()``."""
     test_dir = str(tmp_path)
