@@ -143,7 +143,7 @@ class TerminalTrim(BaseModel):
     """A class for type-checking the `terminal_trim` options."""
 
     model_config = MODEL_CONFIG
-    run: bool = Field(default=True, description="Whether to trim half-cycles.")
+    run: bool = Field(default=False, description="Whether to trim half-cycles.")
     fixed_mv: float = Field(default=75.0, description="Fixed mV to trim by.")
     factor: float = Field(default=1.4, description="???")
     max_fraction: float = Field(default=0.1, description="???")
@@ -231,13 +231,9 @@ class TheoreticalCapacity(BaseModel):
     library_formula: str | None = Field(
         default=None, description="Theoretical capacity library formula."
     )
-    # ns-rse 2026-12-14 : Value set for now so that tests are consistent, correct test snapshots when we derive these
-    # from data and set these to `None` as default
-    mah: float | None = Field(
-        default=0.4719999999999999, description="Theoretical capacity in mAh."
-    )
+    mah: float | None = Field(default=None, description="Theoretical capacity in mAh.")
     mah_g: float | None = Field(
-        default=100.0, description="Theoretical capacity in mAh/g."
+        default=None, description="Theoretical capacity in mAh/g."
     )
     source: str | None = Field(
         default=None, description="Source of theoretical capacity."
@@ -311,7 +307,10 @@ class Electrode(BaseModel):
     model_config = MODEL_CONFIG
     area_cm2: float | None = Field(default=None, description="Electrode area in cm2.")
     diameter_mm: float | None = Field(
-        default=None, description="Electrode diameter in mm."
+        default=16.0, description="Electrode diameter in mm."
+    )
+    thickness_mm: float | None = Field(
+        default=0.5, description="Electrode diameter in mm."
     )
     type: str | None = Field(
         default="Positive",
@@ -434,6 +433,17 @@ class Parameters(BaseSettings):
         default=True, description="Whether to fit the dQ/dV peaks."
     )
     separator_type: str | None = Field(default=None, description="Separator type.")
+    termination: Termination = Field(
+        default_factory=Termination, description="Termination configuration options."
+    )
+    theoretical_capacity: TheoreticalCapacity = Field(
+        default_factory=TheoreticalCapacity,
+        description="Theoretical capacity configuration options.",
+    )
+    theoretical_charge: TheoreticalCharge = Field(
+        default_factory=TheoreticalCharge,
+        description="Theoretical charge configuration options.",
+    )
     tracking_tolerance_mv: float = Field(
         default=80.0, description="Tracking tolerance in mV."
     )
@@ -599,7 +609,7 @@ class Dataset(BaseModel):
     """
 
     model_config = MODEL_CONFIG
-    name: Path | str = Field(description="Filename data is derived from.")
+    name: Path = Field(description="Filename data is derived from.")
     df: pd.DataFrame = Field(description="Dataframe of battery charge cycle data.")
     clean_df: pd.DataFrame | None = Field(
         default=None, description="Cleaned dataframe of battery charge cycle data."
@@ -671,9 +681,6 @@ class Dataset(BaseModel):
         default_factory=TerminalTrim,
         description="Terminal trimming configuration options.",
     )
-    termination: Termination = Field(
-        default_factory=Termination, description="Termination configuration options."
-    )
     test_start_date: str | None = Field(default=None, description="Test start date")
 
     theoretical_capacity: TheoreticalCapacity = Field(
@@ -729,9 +736,45 @@ class Dataset(BaseModel):
         self._record_spacing_mv_fn = partial(record_spacing_mv, self)
         self.source_sha256 = file_sha256(self.source_path)
         self.clean_df = clean(self)
-        self.composition = is_composition_valid(composition=self.parameters.composition)
+        logger.info(f"[{self.name.stem}] Dataset cleaned.")
+        self.theoretical_capacity = self.parameters.theoretical_capacity
+        self.theoretical_charge = self.parameters.theoretical_charge
 
     _required_cols = ("Voltage", "Cycle", "Step", "dQ/dV")
+
+    @field_validator("composition")
+    @classmethod
+    def check_composition(cls, composition: str | None) -> str | None:
+        """
+        Validate the composition.
+
+        This is used in preference over the `Field(..., pattern=ELEMENTS)` parameter as it allows a more explicit
+        message that the composition is invalid. Using `Field(..., pattern=ELEMENTS)` would require anchoring the regex
+        (encapsulating in `^...$`) and would simply read `Strings should match pattern...` which users may find
+        confusing.
+
+        Parameters
+        ----------
+        composition : str, optional
+            Composition to be checked.
+
+        Returns
+        -------
+        str | None
+            Returns the `composition` if it is a valid combination of periodic elements or `None`.
+
+        Raises
+        ------
+        ValueError
+            If the `composition` is not made of valid periodic elements.
+        """
+        if composition is None:
+            error_msg = f"Composition is missing : {composition!r}"
+            raise ValueError(error_msg)
+        if not is_composition_valid(composition):
+            error_msg = f"Invalid composition : {composition!r}"
+            raise ValueError(error_msg)
+        return composition
 
 
 def clean(ds: Dataset) -> pd.DataFrame:
@@ -754,7 +797,6 @@ def clean(ds: Dataset) -> pd.DataFrame:
         cols = [c for c in ds._required_cols if c in ds.df.columns]
         cached = ds.df.dropna(subset=cols)
         ds.__dict__["_clean_cache"] = cached
-    logger.debug(f"[{ds.source_path.stem}] Dataset cleaned.")
     return cached
 
 
@@ -787,8 +829,6 @@ def half_cycles(ds: Dataset) -> dict[tuple[int, str], pd.DataFrame]:
                 for (c, s), d in f.groupby(["Cycle", "Step"], sort=True)
             }
         ds.__dict__["_half_cycle_cache"] = cached
-        logger.debug("WHY ARE WE HERE AGAIN?")
-    logger.debug("GREAT WE AREN'T GOING LOOPY")
     return cached
 
 
@@ -1010,7 +1050,10 @@ def is_composition_valid(composition: str | None) -> bool:
     """
     if composition:
         return ELEMENTS.fullmatch(composition) is not None
-    raise ValueError("Can not check an empty value.")
+    error_msg = (
+        "Can not check an empty composition value, you *must* specify the composition."
+    )
+    raise ValueError(error_msg)
 
 
 # def theoretical_capacity(ds: Dataset) -> None:

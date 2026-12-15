@@ -156,7 +156,7 @@ def analysis(
     ###############################################################################
     signal_reports = {}
     window = signal.voltage_window(dataset)
-    for cycle_step in dataset._half_cycle_keys_fn():
+    for cycle_step in dataset._half_cycle_keys_fn():  # pylint: disable=protected-access
         signal_reports[cycle_step] = signal.half_cycle_report(
             dataset=dataset,
             cycle=cycle_step[0],
@@ -182,7 +182,7 @@ def analysis(
             if cycle_step[1].lower().startswith("c")
             else "Discharce_Capacity"
         )
-        half_cycle_df = dataset._extract_cycle_step_fn(
+        half_cycle_df = dataset._extract_cycle_step_fn(  # pylint: disable=protected-access
             cycle=cycle_step[0], step=cycle_step[1]
         )
         if capacity not in half_cycle_df.columns:
@@ -288,13 +288,13 @@ def analysis(
     ###############################################################################
     # ns-rse 2026-10-27 - do we need _another_ dataframe, should we not update the dataset.df attribute?
     termination_check = analyse.termination_check(
-        dataset=dataset, tol_mv=dataset.termination.tol_mv
+        dataset=dataset, tol_mv=dataset.parameters.termination.tol_mv
     )
     # Check and print output
     # ns-rse 2026-10-27 - do we need to do this? Writing to disk is a heavy overhead and should only be done _after_ all
     # analyses have been completed.
     in_progress, in_progress_why = analyse.half_cycles_in_progress(
-        dataset, tol_mv=dataset.termination.tol_mv, checked=termination_check
+        dataset, tol_mv=dataset.parameters.termination.tol_mv, checked=termination_check
     )
     if in_progress:
         logger.warning(
@@ -312,7 +312,7 @@ def analysis(
     ###############################################################################
     early_terminations = analyse.early_terminations(
         dataset=dataset,
-        tol_mv=dataset.termination.tol_mv,
+        tol_mv=dataset.parameters.termination.tol_mv,
         checked=termination_check,
     )
     if not early_terminations.empty:

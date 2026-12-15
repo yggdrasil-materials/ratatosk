@@ -142,18 +142,22 @@ def test_Electroylte(composition: str | None, volume_ul: float) -> None:
 
 
 @pytest.mark.parametrize(
-    ("area_cm2", "diameter_mm", "electrode_type"),
+    ("area_cm2", "diameter_mm", "thickness_mm", "electrode_type"),
     [
-        pytest.param(None, None, "Positive", id="default"),
+        pytest.param(None, 16.0, 0.5, "Positive", id="default"),
     ],
 )
 def test_Electrode(
-    area_cm2: float | None, diameter_mm: float | None, electrode_type: str
+    area_cm2: float | None,
+    diameter_mm: float | None,
+    thickness_mm: float | None,
+    electrode_type: str,
 ) -> None:
     """Test for `Electrode()`."""
     electrode = classes.Electrode()
     assert electrode.area_cm2 == area_cm2
     assert electrode.diameter_mm == diameter_mm
+    assert electrode.thickness_mm == thickness_mm
     assert electrode.type == electrode_type
 
 
@@ -375,6 +379,7 @@ def make_dataset(
         source_path=CSV_DIR / "test.csv",
         df=pd.DataFrame(rows),
         labels_swapped=labels_swapped,
+        composition="NaMn",
     )
 
 
@@ -431,9 +436,7 @@ def test_clean(
     expected_voltages: list[float],
 ) -> None:
     ds = make_dataset(rows)
-
     result = classes.clean(ds)
-
     assert result["Voltage"].tolist() == expected_voltages
 
 
@@ -714,5 +717,8 @@ def test_is_composition_valid(composition: str, expected: bool) -> None:
 )
 def test_is_composition_valid_value_error(composition: str) -> None:
     """Test for `is_string_valid_elements()`."""
-    with pytest.raises(ValueError, match=r"Can not check an empty value\."):
+    with pytest.raises(
+        ValueError,
+        match=r"Can not check an empty composition value, you \*must\* specify the composition\.",
+    ):
         classes.is_composition_valid(composition)

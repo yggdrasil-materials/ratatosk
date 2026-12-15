@@ -48,7 +48,10 @@ def neware_record_df() -> pd.DataFrame:
 @pytest.fixture
 def default_parameters() -> classes.Parameters:
     """The default configuration parameters."""
-    return classes.Parameters()
+    parameters = classes.Parameters()
+    parameters.theoretical_capacity.mah = 0.4719999999999999
+    parameters.theoretical_capacity.mah_g = 100.0
+    return parameters
 
 
 @pytest.fixture

@@ -26,6 +26,13 @@ qc_cycle: 3 # Which cycle the preprocessing quality control figure shows raw aga
 reference_cycle: 2
 run_peak_fitting: true # Whether to fit the dQ/dV peaks
 separator_type: null
+theoretical_capacity:
+  mah: null
+  mah_g: null
+  source: null
+theoretical_charge:
+  current_ma: null
+  rate_mah_g: null
 tracking_tolerance_mv: 80.0
 # Figure plotting options
 figure:
