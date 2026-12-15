@@ -6,13 +6,26 @@ cores: 2 # Number of cores to use when processing
 file_ext: xlsx # File extension of results to analyse
 # Remaining settings are listed in alphabetical order
 composition: null
+counter_electrode:
+  mass_mg: null
+  measured: null
+  metal: null
+  metal_source: assumed
 cycling_verbose: true # How much of the cycling is reported
+electrode:
+  area_cm2: null
+  diameter_mm: null
+  type: Positive
+electrolyte:
+  composition: null
+  volume_ul: 100
 key_cycles: [1, 5, 10, 20, 30, 40, 50]
 max_cycle: null # Cap the analysis at the given cycle
 power_energy_analysis: true
 qc_cycle: 3 # Which cycle the preprocessing quality control figure shows raw against
 reference_cycle: 2
 run_peak_fitting: true # Whether to fit the dQ/dV peaks
+separator_type: null
 tracking_tolerance_mv: 80.0
 # Figure plotting options
 figure:

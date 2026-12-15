@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from functools import partial
 from importlib.resources import files
 from pathlib import Path
@@ -21,7 +22,7 @@ import yaml
 from loguru import logger
 
 # from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 from pydantic_settings import (  # pylint: disable=ungrouped-imports
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -31,7 +32,7 @@ from pydantic_settings import (  # pylint: disable=ungrouped-imports
 
 import ratatosk
 
-# from ratatosk import io
+# pylint: disable=too-many-lines
 
 DEFAULT_CONFIG = Path(str(files(ratatosk) / "default_config.yaml"))
 DEFAULT_DATA_DICTIONARY = Path(str(files(ratatosk) / "default_dictionary.yaml"))
@@ -41,6 +42,13 @@ MODEL_CONFIG = ConfigDict(
     arbitrary_types_allowed=True,
     validate_assignment=True,
     str_strip_whitespace=True,
+)
+
+# Regular expression which matches one or two letter symbols used in composition
+ELEMENTS = re.compile(
+    r"(?:A[cglmrstu]|B[aehikr]?|C[adeflmnorsu]?|D[bsy]|E[rsu]|F[elmr]?|G[ade]"
+    r"|H[efgos]?|I[nr]?|Kr?|L[airuv]|M[cdgnot]|N[abdehiop]?|O[gs]?|P[abdmortu]?"
+    r"|R[abefghnu]|S[bcegimnr]?|T[abcehilms]|U|V|W|Xe|Yb?|Z[nr])+"
 )
 
 # pylint: disable=protected-access
@@ -321,7 +329,9 @@ class CounterElectrode(BaseModel):
         description="Whether the Counter Electrode features were measured.",
     )
     metal: str | None = Field(
-        default=None, description="Metal type of counter electrode."
+        default=None,
+        description="Metal type of counter electrode.",
+        pattern=r"Li|Na",
     )
     metal_source: str | None = Field(
         default="assumed",
@@ -385,9 +395,21 @@ class Parameters(BaseSettings):
     file_ext: str = Field(
         default="xlsx", description="File extension of battery monitoring results."
     )
+    blend: list[float] = Field(
+        default_factory=lambda: [80.0, 10.0, 10.0], title="Blend."
+    )
     composition: str | None = Field(default=None, description="Battery composition.")
+    counter_electrode: CounterElectrode = Field(
+        default_factory=CounterElectrode, description="Counter electrode."
+    )
     cycling_verbose: bool = Field(
         default=True, description="How much of the cycling is reported."
+    )
+    electrode: Electrode | None = Field(
+        default_factory=Electrode, title="Electrode data.", description="FIXME"
+    )
+    electrolyte: Electrolyte = Field(
+        default_factory=Electrolyte, description="Electrolyte composition."
     )
     figure: Figure = Field(
         default_factory=Figure, description="Figure plotting options."
@@ -411,12 +433,46 @@ class Parameters(BaseSettings):
     run_peak_fitting: bool = Field(
         default=True, description="Whether to fit the dQ/dV peaks."
     )
+    separator_type: str | None = Field(default=None, description="Separator type.")
     tracking_tolerance_mv: float = Field(
         default=80.0, description="Tracking tolerance in mV."
     )
 
     # Used to select the YAML source, not as an application setting.
     config_file: Path | None = Field(default=None, exclude=True)
+
+    @field_validator("composition")
+    @classmethod
+    def check_composition(cls, composition: str | None) -> str | None:
+        """
+        Validate the composition.
+
+        This is used in preference over the `Field(..., pattern=ELEMENTS)` parameter as it allows a more explicit
+        message that the composition is invalid. Using `Field(..., pattern=ELEMENTS)` would require anchoring the regex
+        (encapsulating in `^...$`) and would simply read `Strings should match pattern...` which users may find
+        confusing.
+
+        Parameters
+        ----------
+        composition : str, optional
+            Composition to be checked.
+
+        Returns
+        -------
+        str | None
+            Returns the `composition` if it is a valid combination of periodic elements or `None`.
+
+        Raises
+        ------
+        ValueError
+            If the `composition` is not made of valid periodic elements.
+        """
+        if composition is None:
+            return composition
+        if not is_composition_valid(composition):
+            error_msg = f"Invalid composition: {composition!r}"
+            raise ValueError(error_msg)
+        return composition
 
     @classmethod
     def settings_customise_sources(
@@ -567,9 +623,6 @@ class Dataset(BaseModel):
     )
     barcode: str | None = Field(default=None, title="Barcode derived from filename.")
     battery_chemistry: str | None = Field(default=None, title="Battery chemistry.")
-    blend: list[float] = Field(
-        default_factory=lambda: [80.0, 10.0, 10.0], title="Blend."
-    )
     cell_id: str | None = Field(default=None, title="Cell ID.")
     charge_current_a_from_file: float | None = Field(
         default=None, description="Charge current from file."
@@ -577,12 +630,7 @@ class Dataset(BaseModel):
     charge_rate_c: float | None = Field(
         default=None, description="Charge rate current."
     )
-    composition: str | None = Field(
-        default=None, description="Battery composition."
-    )  # FIXME - This comes from `Parameters`
-    counter_electrode: CounterElectrode = Field(
-        default_factory=CounterElectrode, description="Counter electrode."
-    )
+    composition: str | None = Field(default=None, description="Battery composition.")
     dead_cell: DeadCell = Field(
         default_factory=DeadCell, description="Dead cell configuration options."
     )
@@ -592,12 +640,6 @@ class Dataset(BaseModel):
     dqdv: DqDv = Field(default_factory=DqDv, description="dq/dv configuration options.")
     edge_exclusion_mv: float | None = Field(
         default=50, description="Edge exclusion in mV."
-    )
-    electrode: Electrode | None = Field(
-        default_factory=Electrode, title="Electrode data.", description="FIXME"
-    )
-    electrolyte: Electrolyte = Field(
-        default_factory=Electrolyte, description="Electrolyte composition."
     )
     fit_unresolved: bool = Field(
         default=True,
@@ -612,7 +654,6 @@ class Dataset(BaseModel):
         default="auto",
         description="Second order smoothing window, either 'auto' or an integer.",
     )
-    separator_type: str | None = Field(default=None, description="Separator type.")
     shoulder_detection: bool = Field(
         default=True, description="Whether to enable shoulder detection."
     )
@@ -688,6 +729,7 @@ class Dataset(BaseModel):
         self._record_spacing_mv_fn = partial(record_spacing_mv, self)
         self.source_sha256 = file_sha256(self.source_path)
         self.clean_df = clean(self)
+        self.composition = is_composition_valid(composition=self.parameters.composition)
 
     _required_cols = ("Voltage", "Cycle", "Step", "dQ/dV")
 
@@ -941,6 +983,34 @@ def file_sha256(path: str | Path, block: int = 1 << 20) -> str:
         for chunk in iter(lambda: fh.read(block), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def is_composition_valid(composition: str | None) -> bool:
+    """Check if a composition consists of valid elements.
+
+    Parameters
+    ----------
+    composition : str
+        The composition string to be checked.
+
+    Returns
+    -------
+    bool
+        Logical indicator of whether the composition is a valid combination of the 118 periodic elements.
+
+    Examples
+    --------
+    >>> from ratatosk.classes import is_element_string
+    >>>
+    >>> composition = "NaMnO"
+    >>> is_element_string(composition)
+    >>>
+    >>> lots_of_compositions = ["NaMnO", "BeOCa", "CHO", "XaRgX"]
+    >>> [is_element_string(composition) for composition in lots_of_compositions]
+    """
+    if composition:
+        return ELEMENTS.fullmatch(composition) is not None
+    raise ValueError("Can not check an empty value.")
 
 
 # def theoretical_capacity(ds: Dataset) -> None:

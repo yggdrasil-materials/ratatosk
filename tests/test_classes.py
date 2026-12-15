@@ -685,3 +685,34 @@ def test_file_sha256(fixture_str, expected_hash: str, request) -> None:
     """Test `io.file_sha156()` function."""
     path = request.getfixturevalue(fixture_str)
     assert classes.file_sha256(str(path)) == expected_hash
+
+
+@pytest.mark.parametrize(
+    ("composition", "expected"),
+    [
+        pytest.param("NaMnO", True, id="NaMnO"),
+        pytest.param("NaCl", True, id="NaCl"),
+        pytest.param("LiHO", True, id="LiHO"),
+        pytest.param("AuAgTi", True, id="AuAgTi"),
+        pytest.param("ZpIt", False, id="ZpIt"),
+        pytest.param("asdfasd", False, id="asdfasd"),
+        pytest.param("H0", False, id="H0"),
+        pytest.param("12345", False, id="12345"),
+    ],
+)
+def test_is_composition_valid(composition: str, expected: bool) -> None:
+    """Test for `is_string_valid_elements()`."""
+    assert classes.is_composition_valid(composition) == expected
+
+
+@pytest.mark.parametrize(
+    ("composition"),
+    [
+        pytest.param("", id="empty string"),
+        pytest.param(None, id="None"),
+    ],
+)
+def test_is_composition_valid_value_error(composition: str) -> None:
+    """Test for `is_string_valid_elements()`."""
+    with pytest.raises(ValueError, match=r"Can not check an empty value\."):
+        classes.is_composition_valid(composition)
