@@ -48,7 +48,7 @@ MODEL_CONFIG = ConfigDict(
 ELEMENTS = re.compile(
     r"(?:A[cglmrstu]|B[aehikr]?|C[adeflmnorsu]?|D[bsy]|E[rsu]|F[elmr]?|G[ade]"
     r"|H[efgos]?|I[nr]?|Kr?|L[airuv]|M[cdgnot]|N[abdehiop]?|O[gs]?|P[abdmortu]?"
-    r"|R[abefghnu]|S[bcegimnr]?|T[abcehilms]|U|V|W|Xe|Yb?|Z[nr])+"
+    r"|R[abefghnu]|S[bcegimnr]?|T[abcehilms]|U|V|W|Xe|Yb?|Z[nr])(?![a-z])"
 )
 
 # pylint: disable=protected-access
@@ -736,7 +736,7 @@ class Dataset(BaseModel):
         self._record_spacing_mv_fn = partial(record_spacing_mv, self)
         self.source_sha256 = file_sha256(self.source_path)
         self.clean_df = clean(self)
-        logger.info(f"[{self.name.stem}] Dataset cleaned.")
+        logger.info(f"[{self.name}] Dataset cleaned.")
         self.theoretical_capacity = self.parameters.theoretical_capacity
         self.theoretical_charge = self.parameters.theoretical_charge
 
@@ -1049,7 +1049,7 @@ def is_composition_valid(composition: str | None) -> bool:
     >>> [is_element_string(composition) for composition in lots_of_compositions]
     """
     if composition:
-        return ELEMENTS.fullmatch(composition) is not None
+        return ELEMENTS.search(composition) is not None
     error_msg = (
         "Can not check an empty composition value, you *must* specify the composition."
     )

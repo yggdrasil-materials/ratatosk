@@ -495,7 +495,7 @@ def read_neware(
     log_msg = (
         f"      {len(df):,} records, {n_cyc} cycles [anode: labels swapped]"
         if swapped
-        else ""
+        else "Anodes were not swapped."
     )
     logger.info(log_msg)
     return Dataset(
