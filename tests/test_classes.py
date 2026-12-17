@@ -19,7 +19,7 @@ RESOURCES = BASE_DIR / "tests" / "resources"
 CSV_DIR = RESOURCES / "csv"
 YAML = RESOURCES / "yaml"
 
-# pylint: disable=no-member,invalid-name
+# pylint: disable=no-member,invalid-name,protected-access
 
 
 @pytest.mark.parametrize(
@@ -142,39 +142,56 @@ def test_Electroylte(composition: str | None, volume_ul: float) -> None:
 
 
 @pytest.mark.parametrize(
-    ("area_cm2", "diameter_mm", "thickness_mm", "electrode_type"),
+    ("area_cm2", "diameter_mm", "electrode_type"),
     [
-        pytest.param(None, 16.0, 0.5, "Positive", id="default"),
+        pytest.param(None, 12.0, "Positive", id="default"),
     ],
 )
 def test_Electrode(
     area_cm2: float | None,
     diameter_mm: float | None,
-    thickness_mm: float | None,
     electrode_type: str,
 ) -> None:
     """Test for `Electrode()`."""
     electrode = classes.Electrode()
     assert electrode.area_cm2 == area_cm2
     assert electrode.diameter_mm == diameter_mm
-    assert electrode.thickness_mm == thickness_mm
     assert electrode.type == electrode_type
 
 
 @pytest.mark.parametrize(
-    ("mass_mg", "measured", "metal", "metal_source"),
+    (
+        "mass_mg",
+        "measured",
+        "metal",
+        "metal_source",
+        "metal_density",
+        "diameter_mm",
+        "thickness_mm",
+    ),
     [
         pytest.param(
             None,
             None,
             None,
+            None,
+            "12.0",
+            "0.5",
             "assumed",
             id="default",
             marks=pytest.mark.skip(reason="Attributes not present 2026-11-16"),
         )
     ],
 )
-def test_CounterElectrode(mass_mg, measured, metal, metal_source) -> None:
+def test_CounterElectrode(
+    mass_mg: float | None,
+    measured: bool | None,
+    metal: str | None,
+    metal_source: str | None,
+    metal_density: float | None,
+    diameter_mm: float | None,
+    thickness_mm: float | None,
+) -> None:
     """Test for `CounterElectrode()`."""
     counter_electrode = classes.CounterElectrode()
     print(f"\n{dir(counter_electrode)=}\n")
@@ -182,7 +199,10 @@ def test_CounterElectrode(mass_mg, measured, metal, metal_source) -> None:
     assert counter_electrode.mass_mg == mass_mg
     assert counter_electrode.measured == measured
     assert counter_electrode.metal == metal
+    assert counter_electrode.metal_density == metal_density
     assert counter_electrode.metal_source == metal_source
+    assert counter_electrode.diameter_mm == diameter_mm
+    assert counter_electrode.thickness_mm == thickness_mm
 
 
 @pytest.mark.parametrize(
@@ -367,22 +387,8 @@ def test_data_dictionary_neware(
     assert data_dictionary.neware["sheets"] == neware_sheets
 
 
-# Test the cleaning functions, we setup two helper functions used in constructing parameters as input
-def make_dataset(
-    rows: list[dict[str, object]],
-    *,
-    labels_swapped: bool = False,
-) -> classes.Dataset:
-    """Build a minimal Dataset for tests."""
-    return classes.Dataset(
-        name="test.csv",
-        source_path=CSV_DIR / "test.csv",
-        df=pd.DataFrame(rows),
-        labels_swapped=labels_swapped,
-        composition="NaMn",
-    )
-
-
+# Test the cleaning functions. `make_rows()` is a plain helper (not a fixture) because it is used inside
+# `pytest.mark.parametrize`, which is evaluated at collection time. `make_dataset` is a fixture in `conftest.py`.
 def make_rows(
     *,
     cycle: int = 1,
@@ -417,15 +423,17 @@ def make_rows(
 
 
 @pytest.mark.parametrize(
-    ("rows", "expected_voltages"),
+    ("rows", "required_cols", "expected_voltages"),
     [
         pytest.param(
             make_rows(voltages=[3.0, 3.1]),
+            ("Voltage", "Cycle", "Step", "dQ/dV"),
             [3.0, 3.1],
             id="keeps-rows-with-required-values",
         ),
         pytest.param(
-            make_rows(voltages=[3.0, 3.1]) + [{**make_rows()[0], "Voltage": np.nan}],
+            [*make_rows(voltages=[3.0, 3.1]), {**make_rows()[0], "Voltage": np.nan}],
+            ("Voltage", "Cycle", "Step", "dQ/dV"),
             [3.0, 3.1],
             id="drops-row-with-missing-required-value",
         ),
@@ -433,10 +441,10 @@ def make_rows(
 )
 def test_clean(
     rows: list[dict[str, object]],
+    required_cols: set[str],
     expected_voltages: list[float],
 ) -> None:
-    ds = make_dataset(rows)
-    result = classes.clean(ds)
+    result = classes.clean(df=pd.DataFrame(rows), required_cols=required_cols)
     assert result["Voltage"].tolist() == expected_voltages
 
 
@@ -453,92 +461,98 @@ def test_clean(
             [(1, "Charge"), (2, "Charge")],
             id="sorts-groups-by-cycle",
         ),
+        pytest.param([], [], id="no-cycle-step-columns"),
     ],
 )
 def test_half_cycles(
     rows: list[dict[str, object]],
     expected_keys: list[tuple[int, str]],
 ) -> None:
-    ds = make_dataset(rows)
-
-    result = classes.half_cycles(ds)
-
+    """Test the `classes.half_cycles()` function."""
+    result = classes.half_cycles(pd.DataFrame(rows))
     assert list(result) == expected_keys
 
 
+def test_half_cycles_preserves_acquisition_order() -> None:
+    """Rows within a half-cycle keep their original order, they are not sorted by voltage."""
+    result = classes.half_cycles(pd.DataFrame(make_rows(voltages=[3.3, 3.1, 3.2])))
+    assert result[(1, "Charge")]["Voltage"].tolist() == [3.3, 3.1, 3.2]
+
+
 @pytest.mark.parametrize(
-    ("cycle", "step", "expected_voltages"),
+    ("cycle", "step", "columns", "expected_voltages", "expected_columns"),
     [
-        pytest.param(1, "Charge", [3.0, 3.1], id="returns-existing-half-cycle"),
-        pytest.param(9, "Charge", [], id="missing-cycle-returns-empty-frame"),
-        pytest.param(1, "Rest", [], id="missing-step-returns-empty-frame"),
+        pytest.param(
+            1, "Charge", None, [3.0, 3.1], None, id="returns-existing-half-cycle"
+        ),
+        pytest.param(
+            9,
+            "Charge",
+            None,
+            [],
+            list(make_rows()[0]),
+            id="missing-cycle-uses-first-half-cycle-columns",
+        ),
+        pytest.param(
+            1,
+            "Rest",
+            ["Voltage", "Step"],
+            [],
+            ["Voltage", "Step"],
+            id="missing-step-uses-given-columns",
+        ),
     ],
 )
 def test_extract_cycle_step(
     cycle: int,
     step: str,
+    columns: list[str] | None,
     expected_voltages: list[float],
+    expected_columns: list[str] | None,
 ) -> None:
     """Test `classes.extract_cycle_step()` function."""
-    ds = make_dataset(make_rows())
-
-    result = classes.extract_cycle_step(ds, cycle, step)
-
+    half_cycles = classes.half_cycles(pd.DataFrame(make_rows()))
+    result = classes.extract_cycle_step(half_cycles, cycle, step, columns=columns)
     assert result["Voltage"].tolist() == expected_voltages
-    if not expected_voltages:
-        assert list(result.columns) == list(ds._clean_fn().columns)  # pylint: disable=protected-access
+    if expected_columns is not None:
+        assert list(result.columns) == expected_columns
+
+
+def test_extract_cycle_step_empty_mapping() -> None:
+    """An empty mapping with no `columns` returns an empty dataframe."""
+    result = classes.extract_cycle_step({}, 1, "Charge")
+    assert result.empty
 
 
 @pytest.mark.parametrize(
-    ("rows", "expected_keys"),
+    ("half_cycles", "expected_keys"),
     [
         pytest.param(
-            make_rows(cycle=1, step="Charge") + make_rows(cycle=2, step="Discharge"),
+            {(1, "Charge"): pd.DataFrame(), (2, "Discharge"): pd.DataFrame()},
             [(1, "Charge"), (2, "Discharge")],
             id="returns-cycle-step-pairs",
         ),
-        pytest.param([], [], id="empty-dataframe-has-no-half-cycle-keys"),
+        pytest.param({}, [], id="empty-mapping-has-no-keys"),
     ],
 )
 def test_half_cycle_keys(
-    rows: list[dict[str, object]],
+    half_cycles: dict[tuple[int, str], pd.DataFrame],
     expected_keys: list[tuple[int, str]],
 ) -> None:
-    ds = make_dataset(rows)
-
-    assert classes.half_cycle_keys(ds) == expected_keys
+    """Test the `classes.half_cycle_keys()` function."""
+    assert classes.half_cycle_keys(half_cycles) == expected_keys
 
 
 @pytest.mark.parametrize(
     ("voltages", "step", "labels_swapped", "expected"),
     [
+        pytest.param([3.0, 3.2], "Charge", False, 1.0, id="measured-rising-voltage"),
+        pytest.param([3.2, 3.0], "Charge", False, -1.0, id="measured-falling-voltage"),
         pytest.param(
-            [3.0, 3.2],
-            "Charge",
-            False,
-            1.0,
-            id="measured-rising-voltage",
+            [3.0, 3.0], "Charge", False, 1.0, id="constant-voltage-uses-charge-label"
         ),
         pytest.param(
-            [3.2, 3.0],
-            "Charge",
-            False,
-            -1.0,
-            id="measured-falling-voltage",
-        ),
-        pytest.param(
-            [3.0, 3.0],
-            "Charge",
-            False,
-            1.0,
-            id="constant-voltage-uses-charge-label",
-        ),
-        pytest.param(
-            [3.0, 3.0],
-            "Charge",
-            True,
-            -1.0,
-            id="constant-voltage-charge-label-swapped",
+            [3.0, 3.0], "Charge", True, -1.0, id="constant-voltage-charge-label-swapped"
         ),
         pytest.param(
             [3.0, 3.0],
@@ -547,6 +561,14 @@ def test_half_cycle_keys(
             -1.0,
             id="constant-voltage-uses-discharge-label",
         ),
+        pytest.param(
+            [3.0, np.nan, 3.0],
+            "Discharge",
+            True,
+            1.0,
+            id="nan-ignored-discharge-label-swapped",
+        ),
+        pytest.param([], "Charge", False, 1.0, id="empty-half-cycle-uses-label"),
     ],
 )
 def test_step_direction(
@@ -555,12 +577,25 @@ def test_step_direction(
     labels_swapped: bool,
     expected: float,
 ) -> None:
-    ds = make_dataset(
-        make_rows(step=step, voltages=voltages),
-        labels_swapped=labels_swapped,
-    )
+    """Test the `classes.step_direction()` function."""
+    df = pd.DataFrame({"Voltage": voltages})
+    assert classes.step_direction(df, step, labels_swapped=labels_swapped) == expected
 
-    assert classes.step_direction(ds, 1, step) == expected
+
+def test_dataset_wrappers(make_dataset) -> None:
+    """The `Dataset` private wrappers delegate to the dataframe-based functions."""
+    rows = make_rows(cycle=1, step="Charge", voltages=[3.0, 3.2]) + make_rows(
+        cycle=1, step="Discharge", voltages=[3.2, 3.0]
+    )
+    ds = make_dataset(rows)
+    assert ds._half_cycle_keys_fn() == [(1, "Charge"), (1, "Discharge")]
+    assert ds._extract_cycle_step_fn(1, "Charge")["Voltage"].tolist() == [3.0, 3.2]
+    assert list(ds._extract_cycle_step_fn(9, "Charge").columns) == list(
+        ds.clean_df.columns
+    )
+    assert ds._step_direction_fn(1, "Discharge") == -1.0
+    assert ds._capacity_fn(1, "Charge") == pytest.approx(1.0)
+    assert np.isnan(ds._record_spacing_mv_fn()["median_mV"])
 
 
 @pytest.mark.parametrize(
@@ -586,7 +621,13 @@ def test_step_direction(
             [0.0],
             float("nan"),
             id="fewer-than-two-capacity-values",
-            marks=pytest.mark.skip(reason="Indexing fails on single capacity."),
+        ),
+        pytest.param(
+            "Charge",
+            [0.5, np.nan],
+            [0.0, 0.0],
+            float("nan"),
+            id="nan-capacity-ignored",
         ),
     ],
 )
@@ -597,19 +638,28 @@ def test_capacity(
     expected: float,
 ) -> None:
     """Test the `classes.capacity()` function."""
-    rows = make_rows(
-        step=step,
-        charge_capacities=charge_capacities,
-        discharge_capacities=discharge_capacities,
+    df = pd.DataFrame(
+        make_rows(
+            step=step,
+            voltages=[3.0 + 0.1 * i for i in range(len(charge_capacities))],
+            charge_capacities=charge_capacities,
+            discharge_capacities=discharge_capacities,
+        )
     )
-    ds = make_dataset(rows)
 
-    result = classes.capacity(ds, 1, step)
+    result = classes.capacity(df, step)
 
     if np.isnan(expected):
         assert np.isnan(result)
     else:
         assert result == pytest.approx(expected)
+
+
+def test_capacity_missing_column() -> None:
+    """A half-cycle without the capacity column returns `nan`."""
+    assert np.isnan(
+        classes.capacity(pd.DataFrame({"Voltage": [3.0, 3.1]}), "Discharge")
+    )
 
 
 @pytest.mark.parametrize(
@@ -639,6 +689,14 @@ def test_capacity(
             float("nan"),
             id="skips-half-cycle-with-fewer-than-50-records",
         ),
+        pytest.param(
+            make_rows(step="Discharge", voltages=[3.0 + i * 0.001 for i in range(50)]),
+            "Charge",
+            float("nan"),
+            float("nan"),
+            float("nan"),
+            id="step-filter-excludes-other-steps",
+        ),
     ],
 )
 def test_record_spacing_mv(
@@ -649,9 +707,9 @@ def test_record_spacing_mv(
     expected_duplicates: float,
 ) -> None:
     """Test the `classes.record_spacing_mv()` function."""
-    ds = make_dataset(rows)
+    half_cycles = classes.half_cycles(pd.DataFrame(rows))
 
-    result = classes.record_spacing_mv(ds, step)
+    result = classes.record_spacing_mv(half_cycles, step)
 
     if np.isnan(expected_median):
         assert np.isnan(result["median_mV"])

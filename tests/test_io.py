@@ -217,7 +217,7 @@ def test_read_neware(
     sheets = {"record": request.getfixturevalue(fixture_str)}
     dataset = io.read_neware(sheets=sheets, sheet="record", path=path)
     assert dataset.source_sha256 == source_sha256
-    assert dataset.name == dataset_name
+    assert dataset.name == Path(dataset_name)
     assert dataset.df.shape == shape
     assert list(dataset.df.columns) == colnames
 
@@ -238,5 +238,5 @@ def test_read_neware(
 def test_load_data(filename: Path, df_rows: int) -> None:
     """Test for `io.load_data()`."""
     dataset = io.load_data(filename=filename, parameters=classes.Parameters())
-    assert dataset.name == filename.stem
+    assert str(dataset.name) == filename.stem
     assert dataset.df.shape == (df_rows, 26)

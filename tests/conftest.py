@@ -1,6 +1,7 @@
 """Fixtures for the test suite."""
 
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -8,6 +9,8 @@ import pytest
 
 from ratatosk import classes
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
 BASE_DIR = Path.cwd()
 RESOURCES = BASE_DIR / "tests" / "resources"
 CSV_DIR = RESOURCES / "csv"
@@ -62,3 +65,43 @@ def dummy_df() -> pd.DataFrame:
             "b_column": [None, "", np.nan, "three", 2.0, 1],
         }
     )
+
+
+DEFAULT_META: dict[str, Any] = {
+    "active_material_mass_mg": 4.72,
+    "voltage_lower_V": 2.0,
+    "voltage_upper_V": 4.2,
+    "cycle_count": 1,
+}
+
+
+@pytest.fixture
+def make_dataset(tmp_path: Path) -> Callable[..., classes.Dataset]:
+    """
+    Return a factory that builds a real `Dataset` from a list of row dicts.
+
+    The rows are written to a CSV in `tmp_path` so `source_path` exists and `file_sha256()` works without needing a
+    checked-in resource file. Any extra keyword arguments are passed on to `Dataset`.
+    """
+
+    def _make_dataset(
+        rows: list[dict[str, object]] | None = None,
+        *,
+        labels_swapped: bool = False,
+        meta: dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> classes.Dataset:
+        df = pd.DataFrame(rows or [])
+        source_path = tmp_path / "test.csv"
+        df.to_csv(source_path, index=False)
+        return classes.Dataset(
+            name=source_path.name,
+            source_path=source_path,
+            df=df,
+            labels_swapped=labels_swapped,
+            meta={**DEFAULT_META, **(meta or {})},
+            composition=kwargs.pop("composition", "NaMn"),
+            **kwargs,
+        )
+
+    return _make_dataset

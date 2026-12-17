@@ -1838,8 +1838,7 @@ def voltage_window(
     window of 2.0472-4.2017, and the reference processed_dqdv.csv spans
     2.0472-4.2013.
     """
-    clean = dataset._clean_fn()
-    v = pd.to_numeric(clean["Voltage"], errors="coerce")
+    v = pd.to_numeric(dataset.clean_df["Voltage"], errors="coerce")
     lo, hi = float(v.min()), float(v.max())
     trim = voltage_trim_mV / 1000.0
     if lo + trim >= hi - trim:  # 1.8.7 falls back to a 10 mV trim

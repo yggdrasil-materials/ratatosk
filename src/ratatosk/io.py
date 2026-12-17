@@ -498,6 +498,7 @@ def read_neware(
         else "Anodes were not swapped."
     )
     logger.info(log_msg)
+    parameters = Parameters() if parameters is None else parameters
     return Dataset(
         name=name,
         df=df.reset_index(drop=True),
