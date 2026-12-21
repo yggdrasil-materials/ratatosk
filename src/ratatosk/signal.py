@@ -37,7 +37,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -46,6 +46,9 @@ from loguru import logger
 from scipy.signal import savgol_filter
 
 from .compat import trapezoid
+
+if TYPE_CHECKING:
+    from .classes import Dataset
 
 __all__ = [
     "CV_CURRENT_FRACTION",
@@ -2284,21 +2287,39 @@ def apply_terminal_trim(
 
 
 def voltage_window(
-    dataset, voltage_trim_mV=50, required=("Voltage", "Cycle", "Step", "dQ/dV")
-):
+    dataset: Dataset,
+    voltage_trim_mV: float = 50,  # pylint: disable=invalid-name
+) -> tuple[float, float]:
     """
-    The trimmed voltage window, computed ONCE PER DATASET.
+    Calculate the trimmed voltage window, ONCE PER DATASET.
 
-    This is not a detail. 1.8.7 takes the min and max over the whole cleaned
-    frame and trims 50 mV from each end, then clips every half-cycle to that
-    one window. Computing it per half-cycle instead — the obvious-looking
-    thing — trims 50 mV off each half-cycle's own extremes and silently
-    removes real data from every one of them.
+    This is not a detail. 1.8.7 takes the min and max over the whole cleaned frame and trims 50 mV from each end, then
+    clips every half-cycle to that one window. Computing it per half-cycle instead — the obvious-looking thing — trims
+    50 mV off each half-cycle's own extremes and silently removes real data from every one of them.
 
-    Verified against the 1.8.7 output: P3 cell A spans 1.9972-4.2517, giving a
-    window of 2.0472-4.2017, and the reference processed_dqdv.csv spans
-    2.0472-4.2013.
+    Verified against the 1.8.7 output: P3 cell A spans 1.9972-4.2517, giving a window of 2.0472-4.2017, and the
+    reference processed_dqdv.csv spans 2.0472-4.2013.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset; its ``clean_df`` ``Voltage`` column is read.
+    voltage_trim_mV : float
+        Trim in mV off each end. If that would leave no window, 1.8.7's 10 mV is used instead.
+
+    Returns
+    -------
+    tuple[float, float]
+        ``(low, high)`` voltage window.
+
+    Raises
+    ------
+    ValueError
+        If the dataset has no cleaned frame.
     """
+    if dataset.clean_df is None:
+        msg = f"{dataset.name}: no cleaned data to take a voltage window from."
+        raise ValueError(msg)
     v = pd.to_numeric(dataset.clean_df["Voltage"], errors="coerce")
     lo, hi = float(v.min()), float(v.max())
     trim = voltage_trim_mV / 1000.0

@@ -5,13 +5,17 @@
 from __future__ import annotations
 
 import dataclasses
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import pytest
 from scipy.signal import savgol_filter
 
-from ratatosk import signal
+from ratatosk import classes, signal
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def _profile_frame(voltages: dict[tuple[int, str], np.ndarray]) -> pd.DataFrame:
@@ -1346,3 +1350,67 @@ def test_apply_terminal_trim_unchanged(low: float, high: float, empty: bool) -> 
         else _curve(1, "Charge")
     )
     assert signal.apply_terminal_trim(sig, low, high) is sig
+
+
+def _half_cycle_rows(
+    cycle: int, step: str, voltage: np.ndarray, capacity: np.ndarray | None = None
+) -> list[dict[str, object]]:
+    """
+    Build the record rows of one half-cycle for ``make_dataset``.
+
+    Parameters
+    ----------
+    cycle : int
+        Cycle number.
+    step : str
+        ``Charge`` or ``Discharge``.
+    voltage : np.ndarray
+        Voltage of each record.
+    capacity : np.ndarray | None
+        Capacity of each record; rising evenly to 100 mAh/g if None.
+
+    Returns
+    -------
+    list[dict[str, object]]
+        One dict per record.
+    """
+    q = np.linspace(0.0, 100.0, voltage.size) if capacity is None else capacity
+    q_col = "Charge_Capacity" if step == "Charge" else "Discharge_Capacity"
+    other = "Discharge_Capacity" if step == "Charge" else "Charge_Capacity"
+    return [
+        {
+            "Cycle": cycle,
+            "Step": step,
+            "Voltage": float(v),
+            q_col: float(c),
+            other: 0.0,
+            "dQ/dV": 100.0 if step == "Charge" else -100.0,
+            "Current(A)": 0.001 if step == "Charge" else -0.001,
+        }
+        for v, c in zip(voltage, q, strict=True)
+    ]
+
+
+def test_voltage_window(make_dataset: Callable[..., classes.Dataset]) -> None:
+    dataset = make_dataset(_half_cycle_rows(1, "Charge", np.linspace(3.0, 4.0, 30)))
+    assert signal.voltage_window(dataset) == pytest.approx((3.05, 3.95))
+    assert signal.voltage_window(dataset, voltage_trim_mV=100) == pytest.approx(
+        (3.1, 3.9)
+    )
+
+
+def test_voltage_window_narrow_falls_back(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    """A window that the trim would close up is trimmed by 10 mV instead."""
+    dataset = make_dataset(_half_cycle_rows(1, "Charge", np.linspace(3.0, 3.08, 30)))
+    assert signal.voltage_window(dataset) == pytest.approx((3.01, 3.07))
+
+
+def test_voltage_window_no_clean_frame(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    dataset = make_dataset(_half_cycle_rows(1, "Charge", np.linspace(3.0, 4.0, 30)))
+    dataset.clean_df = None
+    with pytest.raises(ValueError, match="no cleaned data"):
+        signal.voltage_window(dataset)
