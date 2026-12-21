@@ -240,3 +240,11 @@ def test_analysis_fitted(
     assert written == [
         f"{suffix}.csv" for suffix in sorted(results) if suffix != "early_terminations"
     ]
+
+
+def test_parse_configuration_without_arguments(tmp_path: Path, monkeypatch) -> None:
+    """With no arguments at all the packaged defaults are loaded."""
+    monkeypatch.chdir(tmp_path)
+    parameters = run_module._parse_configuration()  # pylint: disable=protected-access
+    assert parameters.run_peak_fitting
+    assert (tmp_path / "output").is_dir()

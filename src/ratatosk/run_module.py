@@ -77,24 +77,26 @@ def _parse_configuration(
 
     Returns
     -------
-    dict[str, Any]
-        Returns the dictionary of configuration options, updated with missing values from default and command line
-        options taking precedence.
+    classes.Parameters
+        The configuration, the defaults updated with the configuration file and command line options taking
+        precedence.
     """
     # Parse command line options, load config (or default) and update with command line options
-    if args.config_file is None:  # type: ignore[union-attr]
-        default_config = get_data(package="ratatosk", resource="default_config.yaml")
-        yaml = YAML(typ="safe")
-        default_config = yaml.load(default_config)
+    config_file = args.config_file if args is not None else None
+    yaml = YAML(typ="safe")
+    if config_file is None:
+        default_config = yaml.load(
+            get_data(package="ratatosk", resource="default_config.yaml")
+        )
     else:
-        logger.info(f"Loading configuration from : {args.config_file!s}")  # type: ignore[union-attr]
-        with args.config_file.open(encoding="utf-8") as conf:  # type: ignore[union-attr]
-            yaml = YAML(typ="safe")
+        logger.info(f"Loading configuration from : {config_file!s}")
+        with config_file.open(encoding="utf-8") as conf:
             default_config = yaml.load(conf)
     _config = config.reconcile_config_args(args=args, default_config=default_config)
     # Set logging level
     _set_logging(log_level=_config["log_level"].upper())
     # Create base output directory
+    _config["output_dir"] = Path(_config["output_dir"])
     _config["output_dir"].mkdir(parents=True, exist_ok=True)
     _log_setup(_config=_config)
     return classes.Parameters(**_config)
