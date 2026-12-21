@@ -29,12 +29,13 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from ratatosk import signal
-
+    from ratatosk.classes import Dataset
 
 __all__ = [
     "KEYS_BY_DQDV_METHOD",
     "PREPROCESS_DEFAULTS",
     "PreprocessResult",
+    "operator_overrides",
 ]
 
 PREPROCESS_DEFAULTS: dict[str, object] = {
@@ -124,3 +125,40 @@ def _explicit(values: Mapping[str, object]) -> dict[str, object]:
             continue
         out[key] = value
     return out
+
+
+def operator_overrides(dataset: Dataset) -> dict[str, object]:
+    """
+    Collect the preprocessing knobs the operator set explicitly for this dataset.
+
+    The derivative knobs are read from the dataset (``smoothing_window``, ``polyorder``, ``spike``, ``rebin_width_mv``
+    and ``second_smooth_window``); the histogram knobs from its parameters' ``figure`` section.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset.
+
+    Returns
+    -------
+    dict[str, object]
+        The overrides to merge over `signal.auto_preprocess_params`, keyed as in ``PREPROCESS_DEFAULTS``.
+    """
+    figure = dataset.parameters.figure if dataset.parameters is not None else None
+    return _explicit(
+        {
+            "smoothing_window": dataset.smoothing_window,
+            "polyorder": dataset.polyorder,
+            "spike_removal": dataset.spike.removal,
+            "spike_window_size": dataset.spike.window_size,
+            "spike_threshold_multiplier": dataset.spike.threshold_multiplier,
+            "rebin_width_mV": dataset.rebin_width_mv,
+            "second_smooth_window": dataset.second_smooth_window,
+            "histogram_bin_mV": (
+                figure.histogram_bin_mv if figure is not None else None
+            ),
+            "histogram_smooth_bins": (
+                figure.histogram_smooth_bins if figure is not None else None
+            ),
+        }
+    )

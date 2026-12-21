@@ -105,3 +105,33 @@ def _cell(
 )
 def test_explicit(values: dict[str, object], expected: dict[str, object]) -> None:
     assert preprocess._explicit(values) == expected
+
+
+def test_operator_overrides_none(make_dataset: Callable[..., classes.Dataset]) -> None:
+    assert not preprocess.operator_overrides(_cell(make_dataset))
+
+
+def test_operator_overrides(make_dataset: Callable[..., classes.Dataset]) -> None:
+    parameters = classes.Parameters()
+    parameters.figure.histogram_bin_mv = 3.0
+    parameters.figure.histogram_smooth_bins = 2
+    dataset = _cell(
+        make_dataset,
+        smoothing_window=7,
+        polyorder=2,
+        rebin_width_mv=4,
+        second_smooth_window=9,
+        spike=classes.Spike(removal="off", threshold_multiplier=4.0, window_size=7),
+        parameters=parameters,
+    )
+    assert preprocess.operator_overrides(dataset) == {
+        "smoothing_window": 7,
+        "polyorder": 2,
+        "spike_removal": "off",
+        "spike_window_size": 7,
+        "spike_threshold_multiplier": 4.0,
+        "rebin_width_mV": 4,
+        "second_smooth_window": 9,
+        "histogram_bin_mV": 3.0,
+        "histogram_smooth_bins": 2,
+    }
