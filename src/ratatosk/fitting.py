@@ -87,10 +87,10 @@ __all__ = [
     "FitResult",
     "FitSpec",
     "ShapeCalibration",
-    "_describe_band_set",
     "band_regions",
     "build_model",
     "calibrate_shape",
+    "describe_band_set",
     "evaluate",
     "fit_half_cycle",
     "fit_many",
@@ -673,7 +673,7 @@ def band_regions(
     return out
 
 
-def _describe_band_set(bs: BandSet | None) -> list[str]:
+def describe_band_set(bs: BandSet | None) -> list[str]:
     """
     Lay out the dataset's band regions to be read.
 

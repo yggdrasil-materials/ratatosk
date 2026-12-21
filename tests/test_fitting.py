@@ -167,7 +167,7 @@ def _region(centre: float, occupancy: float = 1.0) -> fitting.BandRegion:
 
 
 def test_describe_band_set() -> None:
-    lines = fitting._describe_band_set(
+    lines = fitting.describe_band_set(
         {"Discharge": [], "Charge": [_region(3.95, 0.5), _region(4.2) | {"n_cells": 2}]}
     )
     assert len(lines) == 3
@@ -177,7 +177,7 @@ def test_describe_band_set() -> None:
         "seen in 100% of sampled half-cycles across 2 cell(s)"
     )
     assert lines[2].endswith("the peaks account for this curve")
-    assert not fitting._describe_band_set(None)
+    assert not fitting.describe_band_set(None)
 
 
 def test_reconcile_band_sets_unchanged() -> None:
