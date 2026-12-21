@@ -971,37 +971,53 @@ TRUNCATION_SIGMAS = 2.0
 TRUNCATION_CENTRE_STDERR_RATIO = 0.10
 
 
-def _anomalous_half_cycles(P, integrity):
+def _anomalous_half_cycles(
+    components: pd.DataFrame, integrity: pd.DataFrame | None
+) -> pd.Series:
     """
-    Per-component: was this component's half-cycle banded ANOMALOUS?
+    Mark, per component, whether its half-cycle was banded ANOMALOUS.
 
-    `integrity` is `cell_integrity`'s table — one row per half-cycle, with
-    `cycle`, `step` and `band`. Absent (a cycling-only run, or an older
-    caller) it returns all-False rather than raising: a flag that cannot be
-    evaluated must not silently condemn everything, and the column has to
-    exist either way so nothing downstream has to ask whether this build
-    recorded it.
+    ANOMALOUS only, not ``suspect``. The band ladder is deliberate: ``suspect`` means something was seen and could not
+    be explained, ``ANOMALOUS`` means the half-cycle passed more charge than the material can hold or lost charge to
+    nothing. The first is a caveat; only the second says the curve is not a measurement of the material.
 
-    ANOMALOUS ONLY, not `suspect`. The band ladder is deliberate: `suspect`
-    means something was seen and could not be explained, `ANOMALOUS` means the
-    half-cycle passed more charge than the material can hold or lost charge to
-    nothing. The first is a caveat; only the second says the curve is not a
-    measurement of the material.
+    Parameters
+    ----------
+    components : pd.DataFrame
+        Fitted components, with ``cycle`` and ``step``.
+    integrity : pd.DataFrame | None
+        ``cell_integrity``'s table, one row per half-cycle, with ``cycle``, ``step`` and ``band``.
+
+    Returns
+    -------
+    pd.Series
+        True for components in an ANOMALOUS half-cycle. All False when ``integrity`` is absent, empty or lacks those
+        columns (a cycling-only run, or an older caller): a flag that cannot be evaluated must not silently condemn
+        everything, and the column has to exist either way so nothing downstream has to ask whether this build
+        recorded it.
     """
-    _false = pd.Series(False, index=P.index)
-    if integrity is None or getattr(integrity, "empty", True):
-        return _false
-    if not {"cycle", "step", "band"} <= set(integrity.columns):
-        return _false
+    none_bad = pd.Series(False, index=components.index)
+    if (
+        integrity is None
+        or integrity.empty
+        or not {"cycle", "step", "band"} <= set(integrity.columns)
+    ):
+        return none_bad
     bad = {
         (int(c), str(s))
-        for c, s, b in zip(integrity["cycle"], integrity["step"], integrity["band"])
+        for c, s, b in zip(
+            integrity["cycle"], integrity["step"], integrity["band"], strict=True
+        )
         if str(b) == "ANOMALOUS" and pd.notna(c)
     }
     if not bad:
-        return _false
+        return none_bad
     return pd.Series(
-        [(int(c), str(s)) in bad for c, s in zip(P["cycle"], P["step"])], index=P.index
+        [
+            (int(c), str(s)) in bad
+            for c, s in zip(components["cycle"], components["step"], strict=True)
+        ],
+        index=components.index,
     )
 
 

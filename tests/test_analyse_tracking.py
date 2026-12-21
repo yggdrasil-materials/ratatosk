@@ -227,3 +227,28 @@ def test_attribution_basis() -> None:
     area, cycle = analyse._attribution_basis(tracked.iloc[0:0], 2)
     assert np.isnan(area)
     assert cycle is None
+
+
+def test_anomalous_half_cycles() -> None:
+    components = pd.DataFrame(
+        {"cycle": [1, 1, 2], "step": ["Charge", "Discharge", "Charge"]}
+    )
+    integrity = pd.DataFrame(
+        {
+            "cycle": [1, 1, 2, np.nan],
+            "step": ["Charge", "Discharge", "Charge", "Charge"],
+            "band": ["ANOMALOUS", "suspect", "ok", "ANOMALOUS"],
+        }
+    )
+    assert analyse._anomalous_half_cycles(components, integrity).tolist() == [
+        True,
+        False,
+        False,
+    ]
+    for missing in (
+        None,
+        pd.DataFrame(),
+        integrity.drop(columns="band"),
+        integrity.assign(band="ok"),
+    ):
+        assert not analyse._anomalous_half_cycles(components, missing).any()
