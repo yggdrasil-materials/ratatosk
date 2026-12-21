@@ -1,0 +1,126 @@
+"""
+The preprocessing stage: one dataset's records to a dQ/dV curve per half-cycle.
+
+This is the notebook's Cell 4 (Q, V, I, t -> dQ/dV) acting on a `Dataset`. `run` classifies the dataset's profile,
+chooses the preprocessing parameters from it and the operator's overrides, builds every half-cycle's curve on one
+dataset-wide voltage window, measures how well each curve reconstructs the voltage, and (only when asked) trims the
+cut-off approach.
+
+Notes
+-----
+The preprocessing is chosen from the SHAPE of each dataset's own dQ/dV. The profile class is the only decision this
+stage makes, and it sets the smoothing, the bin width, and downstream the baseline degree and the sigma bounds.
+
+WHICH KNOBS APPLY DEPENDS ON THE PATH. The histogram reads ``histogram_bin_mV`` and ``histogram_smooth_bins``; the
+derivative reads the Savitzky-Golay, spike-removal and rebin knobs. An override for the path that is not running
+changes nothing, so it is reported as ignored rather than echoed back as though it had been applied.
+
+The reconstruction is measured BEFORE any terminal trim, as the notebook does: a derivative is reversible, so the
+cumulative integral of dQ/dV against V should reproduce the (Q, V) curve it came from, and that is the objective test of
+a dQ/dV computation.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from ratatosk import signal
+
+
+__all__ = [
+    "KEYS_BY_DQDV_METHOD",
+    "PREPROCESS_DEFAULTS",
+    "PreprocessResult",
+]
+
+PREPROCESS_DEFAULTS: dict[str, object] = {
+    "smoothing_window": "auto",
+    "polyorder": 3,
+    "spike_removal": "auto",
+    "spike_window_size": 5,
+    "spike_threshold_multiplier": "auto",
+    "rebin_width_mV": "auto",
+    "second_smooth_window": "auto",
+    "histogram_bin_mV": "auto",
+    "histogram_smooth_bins": "auto",
+}
+"""
+The value each preprocessing knob takes when nobody asked for anything.
+
+A knob equal to its default was not set by the operator, so it is not an override; ``"auto"`` means "let the profile
+decide". These are the notebook's ``params.ANALYSIS_DEFAULTS`` for the preprocessing keys.
+"""
+
+KEYS_BY_DQDV_METHOD: dict[str, tuple[str, ...]] = {
+    "derivative": (
+        "smoothing_window",
+        "polyorder",
+        "spike_removal",
+        "spike_window_size",
+        "spike_threshold_multiplier",
+        "rebin_width_mV",
+        "second_smooth_window",
+    ),
+    "histogram": ("histogram_bin_mV", "histogram_smooth_bins"),
+}
+"""Which dQ/dV path reads each preprocessing knob."""
+
+
+@dataclass
+class PreprocessResult:
+    """
+    Everything the preprocessing stage produced for one dataset.
+
+    Attributes
+    ----------
+    profile : signal.DqDvProfile
+        The measured profile classification.
+    params : signal.PreprocessParams
+        The parameters every half-cycle was processed with.
+    overrides_ignored : dict[str, object]
+        Operator overrides that belong to the dQ/dV path that did not run.
+    window : tuple[float, float]
+        The dataset-wide voltage window every curve was computed on.
+    signals : dict[tuple[int, str], signal.HalfCycleSignal]
+        Each half-cycle's curve and measurements, keyed by ``(cycle, step)``, after any terminal trim.
+    reconstruction : list[dict[str, float]]
+        How well each half-cycle's curve reconstructs its voltage curve, from `quality.voltage_reconstruction`, measured
+        before any terminal trim.
+    trims : dict[str, tuple[float, float]]
+        The ``(low, high)`` span in V trimmed off each step; empty when no trim was applied.
+    """
+
+    profile: signal.DqDvProfile
+    params: signal.PreprocessParams
+    overrides_ignored: dict[str, object]
+    window: tuple[float, float]
+    signals: dict[tuple[int, str], signal.HalfCycleSignal]
+    reconstruction: list[dict[str, float]] = field(default_factory=list)
+    trims: dict[str, tuple[float, float]] = field(default_factory=dict)
+
+
+def _explicit(values: Mapping[str, object]) -> dict[str, object]:
+    """
+    Keep only the knobs the operator actually set.
+
+    Parameters
+    ----------
+    values : Mapping[str, object]
+        Knob values keyed by the names in ``PREPROCESS_DEFAULTS``.
+
+    Returns
+    -------
+    dict[str, object]
+        The values that are neither None, ``"auto"`` nor equal to their default.
+    """
+    out: dict[str, object] = {}
+    for key, default in PREPROCESS_DEFAULTS.items():
+        value = values.get(key, default)
+        if value is None or str(value).lower() == "auto" or value == default:
+            continue
+        out[key] = value
+    return out
