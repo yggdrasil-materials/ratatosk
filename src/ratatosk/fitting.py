@@ -3869,11 +3869,18 @@ def measure_worker_cost_mb(*, force: bool = False) -> float | None:
     return mb
 
 
-def _available_memory_mb():
-    """Free memory right now, in MB, or None if it cannot be read."""
+def _available_memory_mb() -> float | None:
+    """
+    Read the memory free right now.
+
+    Returns
+    -------
+    float | None
+        Free memory in MB, or None if the operating system will not say.
+    """
     try:
         return psutil.virtual_memory().available / (1024.0**2)
-    except Exception:
+    except OSError, psutil.Error:
         return None
 
 

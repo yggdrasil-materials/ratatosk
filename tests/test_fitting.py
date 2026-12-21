@@ -1231,3 +1231,24 @@ def test_measure_worker_cost_mb_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     assert fitting.measure_worker_cost_mb(force=True) == 150.0
     monkeypatch.setattr(fitting, "WORKER_PROBE", False)
     assert fitting.measure_worker_cost_mb(force=True) is None
+
+
+def test_available_memory_mb(monkeypatch: pytest.MonkeyPatch) -> None:
+    free = fitting._available_memory_mb()
+    assert free is not None
+    assert free > 0
+
+    def _refuse() -> None:
+        """
+        Refuse, as a sandbox without /proc does.
+
+        Raises
+        ------
+        OSError
+            Always.
+        """
+        message = "no /proc/meminfo"
+        raise OSError(message)
+
+    monkeypatch.setattr(fitting.psutil, "virtual_memory", _refuse)
+    assert fitting._available_memory_mb() is None
