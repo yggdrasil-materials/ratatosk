@@ -1610,26 +1610,55 @@ def parameters_frame(  # pylint: disable=too-many-arguments,too-many-locals,too-
 
 
 @dataclass
-class Tracking:
-    """Peak histories for one dataset, and what became of each peak."""
+class Tracking:  # pylint: disable=too-many-instance-attributes
+    """
+    Peak histories for one dataset, and what became of each peak.
+
+    Attributes
+    ----------
+    name : str
+        The dataset.
+    tracked_df : pd.DataFrame
+        The component table with each component's ``tracked_peak_id``.
+    summary : dict[str, dict[str, Any]]
+        One entry per tracked peak, keyed ``"{step}_peak{id}"``: its reference voltage, tracking rate, drift,
+        retention and flags.
+    reference_peaks : dict[str, pd.DataFrame]
+        The reference cycle's peaks per step.
+    reference_cycle : int
+        The cycle tracked against.
+    ghost_peaks : set[tuple[str, int]]
+        ``(step, id)`` of peaks whose reference area is about zero, so retention is not reported.
+    tolerance_mV : float
+        The matching window.
+    capacity_retention_pct : float
+        The cell's own discharge-capacity retention, once ``flag_area_growth`` has been given it. NaN until then, and
+        NaN is not 100%.
+    integral_fidelity : dict[str, float]
+        Median ``quality.integral_fidelity`` per step, once ``flag_low_fidelity`` has been given it. See
+        ``INTEGRAL_FIDELITY_FLOOR``.
+    """
 
     name: str
     tracked_df: pd.DataFrame = field(default_factory=pd.DataFrame)
-    summary: dict = field(default_factory=dict)
-    reference_peaks: dict = field(default_factory=dict)
+    summary: dict[str, dict[str, Any]] = field(default_factory=dict)
+    reference_peaks: dict[str, pd.DataFrame] = field(default_factory=dict)
     reference_cycle: int = 0
-    ghost_peaks: set = field(default_factory=set)
-    tolerance_mV: float = TRACKING_TOLERANCE_MV
-    # The cell's own discharge-capacity retention, once `flag_area_growth` has
-    # been given it. NaN until then, and NaN is not 100%.
+    ghost_peaks: set[tuple[str, int]] = field(default_factory=set)
+    tolerance_mV: float = TRACKING_TOLERANCE_MV  # pylint: disable=invalid-name
     capacity_retention_pct: float = float("nan")
-    # Median `quality.integral_fidelity` per step, once `flag_low_fidelity`
-    # has been given it. See INTEGRAL_FIDELITY_FLOOR.
-    integral_fidelity: dict = field(default_factory=dict)
+    integral_fidelity: dict[str, float] = field(default_factory=dict)
 
     @property
-    def cell_discontinuity(self):
-        """Primary, non-ghost peaks that failed after being established."""
+    def cell_discontinuity(self) -> int:
+        """
+        Count the primary, non-ghost peaks that failed after being established.
+
+        Returns
+        -------
+        int
+            How many.
+        """
         return sum(
             1
             for s in self.summary.values()
@@ -1639,7 +1668,15 @@ class Tracking:
         )
 
     @property
-    def transient_losses(self):
+    def transient_losses(self) -> int:
+        """
+        Count the primary, non-ghost peaks with a discontinuity that is not a failure (never established).
+
+        Returns
+        -------
+        int
+            How many.
+        """
         return sum(
             1
             for s in self.summary.values()
@@ -1649,25 +1686,35 @@ class Tracking:
             and not s["discontinuity_is_failure"]
         )
 
-    def summary_text(self):
-        L = [
+    def summary_text(self) -> str:  # pylint: disable=too-many-branches
+        """
+        Describe the tracking: its reference, any caution, and a line per peak.
+
+        Returns
+        -------
+        str
+            The text, one line per row.
+        """
+        lines = [
             entry(
                 "tracking against",
                 f"cycle {self.reference_cycle}",
-                f"±{self.tolerance_mV:.0f} mV per cycle, position carried forward"
-                if TRACK_AGAINST_PREVIOUS_CYCLE
-                else f"±{self.tolerance_mV:.0f} mV of the reference",
+                (
+                    f"±{self.tolerance_mV:.0f} mV per cycle, position carried forward"
+                    if TRACK_AGAINST_PREVIOUS_CYCLE
+                    else f"±{self.tolerance_mV:.0f} mV of the reference"
+                ),
             )
         ]
         if self.ghost_peaks:
-            L.append(
+            lines.append(
                 "  ghost peaks (reference area ~ 0, retention not "
                 "reported): "
                 + ", ".join(f"{s} peak {p}" for s, p in sorted(self.ghost_peaks))
             )
         _far = [s for s in self.summary.values() if s.get("drift_exceeds_tolerance")]
         if _far:
-            L.append(
+            lines.append(
                 verdict(
                     "caution",
                     f"{len(_far)} peak(s) jumped further "
@@ -1675,7 +1722,7 @@ class Tracking:
                     f"±{self.tolerance_mV:.0f} mV matching window",
                 )
             )
-            L.append(
+            lines.append(
                 bullet(
                     "A feature does not move that far between "
                     "consecutive cycles, so on either side of that "
@@ -1687,7 +1734,7 @@ class Tracking:
             )
         for _st, _f in sorted(self.integral_fidelity.items()):
             if _f < INTEGRAL_FIDELITY_FLOOR:
-                L.append(
+                lines.append(
                     f"  *** {_st}: the dQ/dV curve accounts for only "
                     f"{100 * _f:.0f}% of the delivered capacity. Peak "
                     f"AREAS on this step are not capacities and their "
@@ -1695,7 +1742,7 @@ class Tracking:
                     f"drift are unaffected. ***"
                 )
             elif _f > INTEGRAL_FIDELITY_CEILING:
-                L.append(
+                lines.append(
                     f"  *** {_st}: the dQ/dV curve carries "
                     f"{100 * _f:.0f}% of the delivered capacity — more "
                     f"charge than the cell passed. Peak AREAS on this "
@@ -1704,12 +1751,12 @@ class Tracking:
                 )
         if np.isfinite(self.capacity_retention_pct):
             _bound = self.capacity_retention_pct + AREA_GROWTH_HEADROOM_PCT
-            L.append(
+            lines.append(
                 f"  capacity retention "
                 f"{self.capacity_retention_pct:.0f}% — a peak above "
                 f"{_bound:.0f}% area retention is flagged, not deleted"
             )
-        L.append(
+        lines.append(
             f"  {'step':<10}{'ref V':>8}{'tracked':>9}{'rate':>7}"
             f"{'drift':>10}{'retention':>11}  note"
         )
@@ -1759,12 +1806,12 @@ class Tracking:
                 if not np.isfinite(s["area_retention_pct"])
                 else f"{s['area_retention_pct']:6.0f}%"
             )
-            L.append(
+            lines.append(
                 f"  {s['step']:<10}{s['reference_voltage']:>8.3f}"
                 f"{s['tracked']:>9}{s['tracking_rate']:>7.0%}"
                 f"{drift:>8} mV{ret:>11}  {'; '.join(note)}"
             )
-        return "\n".join(L)
+        return "\n".join(lines)
 
 
 def _assign_components(

@@ -346,3 +346,102 @@ def test_parameters_frame() -> None:
     ).all()
 
     assert analyse.parameters_frame([], detection).empty
+
+
+def _peak(**overrides: object) -> dict[str, object]:
+    """
+    Build one tracked peak's summary.
+
+    Parameters
+    ----------
+    **overrides : object
+        Fields to change.
+
+    Returns
+    -------
+    dict[str, object]
+        The summary entry.
+    """
+    entry: dict[str, object] = {
+        "step": "Charge",
+        "reference_voltage": 3.75,
+        "tracked": 9,
+        "tracking_rate": 0.9,
+        "voltage_drift_mV": 12.0,
+        "area_retention_pct": 80.0,
+        "is_shoulder": False,
+        "is_truncated": False,
+        "is_ghost": False,
+        "discontinuity_events": 0,
+        "discontinuity_is_failure": False,
+    }
+    entry.update(overrides)
+    return entry
+
+
+def test_tracking_counts() -> None:
+    tracking = analyse.Tracking(
+        name="cell",
+        summary={
+            "a": _peak(discontinuity_events=1, discontinuity_is_failure=True),
+            "b": _peak(discontinuity_events=2),
+            "c": _peak(
+                discontinuity_events=1, discontinuity_is_failure=True, is_shoulder=True
+            ),
+            "d": _peak(discontinuity_events=1, is_ghost=True),
+        },
+    )
+    assert tracking.cell_discontinuity == 1
+    assert tracking.transient_losses == 1
+    assert np.isnan(tracking.capacity_retention_pct)
+
+
+def test_tracking_summary_text() -> None:
+    tracking = analyse.Tracking(
+        name="cell",
+        reference_cycle=2,
+        summary={
+            "Charge_peak1": _peak(
+                is_shoulder=True,
+                drift_exceeds_tolerance=True,
+                max_centre_step_mV=40.0,
+                area_retention_trustworthy=False,
+                area_exceeds_capacity=True,
+                area_growth_excess_pct=12.0,
+                discontinuity_events=1,
+                voltage_drift_mV_per_cycle=0.5,
+                voltage_drift_first_cycle=2,
+                voltage_drift_last_cycle=10,
+            ),
+            "Charge_peak2": _peak(
+                voltage_drift_mV=np.nan,
+                area_retention_pct=np.nan,
+                is_ghost=True,
+                is_truncated=True,
+            ),
+        },
+        ghost_peaks={("Charge", 2)},
+        capacity_retention_pct=90.0,
+        integral_fidelity={"Charge": 0.5, "Discharge": 1.5},
+    )
+    text = tracking.summary_text()
+    assert "cycle 2" in text
+    assert "ghost peaks" in text
+    assert "1 peak(s) jumped" in text
+    assert "Charge: the dQ/dV curve accounts for only 50%" in text
+    assert "Discharge: the dQ/dV curve carries 150%" in text
+    assert "capacity retention 90%" in text
+    for note in (
+        "shoulder",
+        "JUMPED 40 mV",
+        "AREA NOT A CAPACITY",
+        "AREA > CAPACITY by 12 pts",
+        "1 discontinuity",
+        "transient",
+        "+0.50 mV/cycle over c2-10",
+        "truncated",
+        "ghost",
+    ):
+        assert note in text
+    assert "—" in text.splitlines()[-1]
+    assert "Charge_peak" not in text
