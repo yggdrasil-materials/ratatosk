@@ -1019,3 +1019,48 @@ def test_runs_z() -> None:
 )
 def test_runs_z_unmeasurable(resid: list[float]) -> None:
     assert np.isnan(fitting._runs_z(resid))
+
+
+def test_fit_quality() -> None:
+    data = np.array([0.0, 1.0, 4.0, 1.0, 0.0])
+    baseline = np.zeros(5)
+    short = fitting.fit_quality(data, 0.5 * data, baseline)
+    assert short["height_ratio"] == 0.5
+    assert short["overshoot"] == 0.0
+    assert short["max_residual_frac"] == 0.5
+    assert np.isnan(short["residual_runs_z"])
+    tall = fitting.fit_quality(
+        data, data + np.array([0.0, 0.0, 2.0, 0.0, -1.0]), baseline
+    )
+    assert tall["height_ratio"] == 1.5
+    assert tall["overshoot"] == 0.5
+
+
+@pytest.mark.parametrize(
+    ("data", "total"),
+    [
+        pytest.param([1.0, 2.0], [1.0, 2.0], id="too short"),
+        pytest.param([1.0, 2.0, 3.0], [1.0, 2.0], id="mismatched"),
+    ],
+)
+def test_fit_quality_unmeasurable(data: list[float], total: list[float]) -> None:
+    quality = fitting.fit_quality(data, total, np.zeros(len(total)))
+    assert np.isnan(
+        [
+            quality[name]
+            for name in (
+                "height_ratio",
+                "overshoot",
+                "max_residual_frac",
+                "residual_runs_z",
+            )
+        ]
+    ).all()
+
+
+def test_fit_quality_flat_data() -> None:
+    """A curve with no amplitude has no overshoot or residual fraction to speak of."""
+    quality = fitting.fit_quality(np.ones(5), np.ones(5), np.zeros(5))
+    assert quality["height_ratio"] == 1.0
+    assert np.isnan(quality["overshoot"])
+    assert np.isnan(quality["max_residual_frac"])

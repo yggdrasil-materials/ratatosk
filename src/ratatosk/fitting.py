@@ -79,6 +79,7 @@ __all__ = [
     "BandSet",
     "ExcessRegion",
     "FitJob",
+    "FitQuality",
     "FitResult",
     "FitSpec",
     "ShapeCalibration",
@@ -3485,7 +3486,7 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
     # THE FOUR NUMBERS R2 HIDES. Computed here because this is the only place
     # the composite and the baseline both exist; costs one pass each.
     _q = (
-        fit_quality(v, y, peak_total + baseline, baseline)
+        fit_quality(y, peak_total + baseline, baseline)
         if FIT_QUALITY
         else {
             "height_ratio": np.nan,
@@ -3599,25 +3600,59 @@ def _runs_z(resid: npt.ArrayLike) -> float:
     return float((runs - mu) / np.sqrt(var)) if var > 0 else np.nan
 
 
-def fit_quality(voltage, dqdv, total, baseline):
+class FitQuality(TypedDict):
     """
-    Four numbers about the fit that R2 cannot carry.
+    Four numbers about a fit that R2 cannot carry; each is NaN rather than absent when it cannot be computed.
 
-    `total` is the composite (peaks + baseline) and `baseline` the baseline
-    alone, both evaluated on `voltage`. Returns a dict; every entry is NaN
-    rather than absent when it cannot be computed, so the columns are always
-    the same shape.
+    Attributes
+    ----------
+    height_ratio : float
+        Height of the fit above its baseline over the data's: below one is a fit that is SHORT (what a width floor
+        looks like), above one a fit that is TALL (an undetermined peak/background split).
+    overshoot : float
+        How far the composite goes outside the data's own range, as a fraction of the data's amplitude.
+    max_residual_frac : float
+        The largest residual, as a fraction of the data's amplitude.
+    residual_runs_z : float
+        `_runs_z` of the residual: large and negative is systematic misfit rather than scatter.
     """
-    v = np.asarray(voltage, float)
+
+    height_ratio: float
+    overshoot: float
+    max_residual_frac: float
+    residual_runs_z: float
+
+
+def fit_quality(
+    dqdv: npt.ArrayLike, total: npt.ArrayLike, baseline: npt.ArrayLike
+) -> FitQuality:
+    """
+    Measure four things about the fit that R2 cannot carry.
+
+    Parameters
+    ----------
+    dqdv : npt.ArrayLike
+        The data.
+    total : npt.ArrayLike
+        The composite, peaks and baseline, on the same grid.
+    baseline : npt.ArrayLike
+        The baseline alone, on the same grid.
+
+    Returns
+    -------
+    FitQuality
+        The height ratio, overshoot, largest residual and residual runs score; all NaN for fewer than three points or
+        a composite that does not match the data.
+    """
     y = np.asarray(dqdv, float)
     t = np.asarray(total, float)
     b = np.asarray(baseline, float)
-    out = dict(
-        height_ratio=np.nan,
-        overshoot=np.nan,
-        max_residual_frac=np.nan,
-        residual_runs_z=np.nan,
-    )
+    out: FitQuality = {
+        "height_ratio": np.nan,
+        "overshoot": np.nan,
+        "max_residual_frac": np.nan,
+        "residual_runs_z": np.nan,
+    }
     if y.size < 3 or t.size != y.size:
         return out
     amp = float(y.max() - y.min())
