@@ -759,44 +759,60 @@ def _voltage_to_samples(
     return max(1, round((span_mV / 1000.0) / avg_step)) if avg_step > 0 else 1
 
 
-def _ensure_curve_maximum(peaks_df, voltage, signal, *, min_distance_mV):
+def _ensure_curve_maximum(
+    peaks_df: pd.DataFrame | None,
+    voltage: npt.ArrayLike | None,
+    signal: npt.ArrayLike | None,
+    *,
+    min_distance_mV: float,  # pylint: disable=invalid-name
+) -> pd.DataFrame | None:
     """
-    The tallest point of a half-cycle's dQ/dV is a peak. Make sure it is in.
+    Make sure the tallest point of a half-cycle's dQ/dV is in the peak table.
 
-    `find_peaks` gates on WIDTH, and on a sharp two-phase material the real
-    feature can fail that gate: LTO's delithiation peak is 22,505 tall and
-    about 5 mV wide against a 5 mV minimum, so it was rejected outright. The
-    second-derivative pass then picked up an inflection 3 mV away, a third
-    the height, and THAT was reported as the dataset's discharge feature —
-    fitted, tracked, and (being flagged a shoulder) excluded from every
-    replicate statistic.
+    ``find_peaks`` gates on WIDTH, and on a sharp two-phase material the real feature can fail that gate: LTO's
+    delithiation peak is 22,505 tall and about 5 mV wide against a 5 mV minimum, so it was rejected outright. The
+    second-derivative pass then picked up an inflection 3 mV away, a third the height, and THAT was reported as the
+    dataset's discharge feature — fitted, tracked, and (being flagged a shoulder) excluded from every replicate
+    statistic.
 
-    1.9.0.18 tried to fix this by promoting any shoulder that was the tallest
-    row IN THE PEAK TABLE. That was wrong twice over. A lone shoulder is
-    trivially the tallest row in a one-row table, so it was always promoted;
-    and it promoted the INFLECTION rather than finding the peak beside it, so
-    the reported feature was still the wrong one — now mislabelled primary,
-    with a prominence of 0, and admitted to the statistics it had rightly
-    been excluded from. scipy said so 32 times per run
-    (`PeakPropertyWarning: some peaks have a prominence of 0`) and the run
-    carried on regardless.
+    1.9.0.18 tried to fix this by promoting any shoulder that was the tallest row IN THE PEAK TABLE. That was wrong twice
+    over. A lone shoulder is trivially the tallest row in a one-row table, so it was always promoted; and it promoted the
+    INFLECTION rather than finding the peak beside it, so the reported feature was still the wrong one — now mislabelled
+    primary, with a prominence of 0, and admitted to the statistics it had rightly been excluded from.
 
-    The rule here is the one that is true by construction: whatever else a
-    half-cycle contains, the global maximum of |dQ/dV| is a feature of it.
-    If no detected peak sits within `min_distance_mV` of that maximum, it is
-    added, as a primary, with its prominence MEASURED. Nothing is relabelled
-    and no threshold is loosened, so the charge side — where lowering the
-    width gate admitted two and three peaks per cycle — is untouched.
+    The rule here is the one that is true by construction: whatever else a half-cycle contains, the global maximum of
+    |dQ/dV| is a feature of it. If no detected peak sits within ``min_distance_mV`` of that maximum, it is added, as a
+    primary, with its prominence MEASURED. If the peak that does sit there is labelled a shoulder while the maximum is a
+    true local maximum, it is moved onto the maximum and relabelled primary. Nothing else is relabelled and no threshold
+    is loosened.
+
+    Parameters
+    ----------
+    peaks_df : pd.DataFrame | None
+        The detected peaks, with at least ``voltage`` and ``is_shoulder`` columns when not empty.
+    voltage : npt.ArrayLike | None
+        The voltage grid, in volts.
+    signal : npt.ArrayLike | None
+        |dQ/dV| on that grid.
+    min_distance_mV : float
+        A detected peak this close to the maximum already represents it.
+
+    Returns
+    -------
+    pd.DataFrame | None
+        The peak table, with the maximum added or its representative corrected; ``peaks_df`` itself where nothing
+        changes, including where the maximum is at an edge (a truncation, not a peak) or is not a local maximum.
     """
-    if voltage is None or signal is None or len(signal) < 3:
+    if voltage is None or signal is None:
         return peaks_df
     y = np.asarray(signal, float)
-    if not np.isfinite(y).any():
+    v = np.asarray(voltage, float)
+    if y.size < 3 or not np.isfinite(y).any():
         return peaks_df
     i = int(np.nanargmax(y))
-    if i == 0 or i == len(y) - 1:
+    if i in {0, len(y) - 1}:
         return peaks_df  # an edge is a truncation, not a peak
-    v_max = float(voltage[i])
+    v_max = float(v[i])
     if peaks_df is not None and not peaks_df.empty:
         near = (peaks_df["voltage"] - v_max).abs() < min_distance_mV / 1000.0
         if bool(near.any()):
@@ -805,8 +821,6 @@ def _ensure_curve_maximum(peaks_df, voltage, signal, *, min_distance_mV):
             # thing that is wrong, so correct it — measured, not assumed.
             j = peaks_df.index[near][0]
             if bool(peaks_df.loc[j, "is_shoulder"]):
-                from scipy.signal import peak_prominences
-
                 prom = float(peak_prominences(y, [i])[0][0])
                 if prom > 0:
                     peaks_df = peaks_df.copy()
@@ -823,8 +837,6 @@ def _ensure_curve_maximum(peaks_df, voltage, signal, *, min_distance_mV):
                     if "prominence_estimated" in peaks_df.columns:
                         peaks_df.loc[j, "prominence_estimated"] = False
             return peaks_df
-
-    from scipy.signal import peak_prominences
 
     prom = float(peak_prominences(y, [i])[0][0])
     if prom <= 0:

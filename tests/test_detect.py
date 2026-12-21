@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from ratatosk import detect
@@ -141,3 +142,135 @@ def test_voltage_to_samples(
     span_mv: float, voltage: list[float], expected: int
 ) -> None:
     assert detect._voltage_to_samples(span_mv, voltage) == expected
+
+
+def _gaussians(voltage: np.ndarray, *peaks: tuple[float, float, float]) -> np.ndarray:
+    """
+    Sum Gaussian peaks on a voltage grid.
+
+    Parameters
+    ----------
+    voltage : np.ndarray
+        The grid, in volts.
+    *peaks : tuple[float, float, float]
+        Centre (V), height and sigma (V) of each peak.
+
+    Returns
+    -------
+    np.ndarray
+        The curve.
+    """
+    curve = np.zeros_like(voltage)
+    for centre, height, sigma in peaks:
+        curve += height * np.exp(-0.5 * ((voltage - centre) / sigma) ** 2)
+    return curve
+
+
+def _peak_table(*rows: dict[str, float | bool]) -> pd.DataFrame:
+    """
+    Build a peak table with the columns detection produces.
+
+    Parameters
+    ----------
+    *rows : dict[str, float | bool]
+        Values for each row; missing columns default to a primary peak of zero size.
+
+    Returns
+    -------
+    pd.DataFrame
+        The table, numbered from 1.
+    """
+    base = {
+        "voltage": 0.0,
+        "height": 0.0,
+        "prominence": 0.0,
+        "is_shoulder": False,
+        "peak_index": 0,
+    }
+    table = pd.DataFrame([base | row for row in rows])
+    table["peak_id"] = range(1, len(table) + 1)
+    return table
+
+
+VOLTAGE = np.linspace(3.0, 4.0, 1001)
+
+
+def test_ensure_curve_maximum_adds_missing_peak() -> None:
+    signal = _gaussians(VOLTAGE, (3.5, 10.0, 0.02), (3.8, 2.0, 0.02))
+    peaks = _peak_table(
+        {"voltage": 3.8, "height": 2.0, "prominence": 2.0, "peak_index": 800}
+    )
+    out = detect._ensure_curve_maximum(peaks, VOLTAGE, signal, min_distance_mV=30.0)
+    assert out is not None
+    assert out["voltage"].tolist() == pytest.approx([3.5, 3.8])
+    # Numbered in the order found, before sorting by voltage; deduplication renumbers.
+    assert out["peak_id"].tolist() == [2, 1]
+    added = out.iloc[0]
+    assert added["peak_index"] == 500
+    assert added["prominence"] == pytest.approx(10.0, rel=1e-3)
+    assert not added["is_shoulder"]
+
+
+def test_ensure_curve_maximum_into_empty_table() -> None:
+    signal = _gaussians(VOLTAGE, (3.5, 10.0, 0.02))
+    out = detect._ensure_curve_maximum(
+        pd.DataFrame(), VOLTAGE, signal, min_distance_mV=30.0
+    )
+    assert out is not None
+    assert len(out) == 1
+    assert out.loc[0, "voltage"] == pytest.approx(3.5)
+    assert (
+        detect._ensure_curve_maximum(None, VOLTAGE, signal, min_distance_mV=30.0)
+        is not None
+    )
+
+
+def test_ensure_curve_maximum_already_present() -> None:
+    signal = _gaussians(VOLTAGE, (3.5, 10.0, 0.02))
+    peaks = _peak_table(
+        {"voltage": 3.51, "height": 9.0, "prominence": 9.0, "peak_index": 510}
+    )
+    assert (
+        detect._ensure_curve_maximum(peaks, VOLTAGE, signal, min_distance_mV=30.0)
+        is peaks
+    )
+
+
+def test_ensure_curve_maximum_corrects_shoulder() -> None:
+    """A shoulder standing for the maximum is moved onto it and relabelled primary."""
+    signal = _gaussians(VOLTAGE, (3.5, 10.0, 0.02))
+    peaks = _peak_table(
+        {
+            "voltage": 3.497,
+            "height": 3.0,
+            "prominence": 0.0,
+            "is_shoulder": True,
+            "peak_index": 497,
+        }
+    )
+    peaks["prominence_estimated"] = True
+    out = detect._ensure_curve_maximum(peaks, VOLTAGE, signal, min_distance_mV=30.0)
+    assert out is not None
+    row = out.iloc[0]
+    assert row["voltage"] == pytest.approx(3.5)
+    assert row["peak_index"] == 500
+    assert not row["is_shoulder"]
+    assert not row["prominence_estimated"]
+    assert peaks.loc[0, "is_shoulder"]
+
+
+@pytest.mark.parametrize(
+    "signal",
+    [
+        pytest.param(np.linspace(0.0, 1.0, 1001), id="maximum at edge"),
+        pytest.param(np.full(1001, np.nan), id="all NaN"),
+        pytest.param(np.ones(2), id="too short"),
+        pytest.param(None, id="no signal"),
+    ],
+)
+def test_ensure_curve_maximum_unchanged(signal: np.ndarray | None) -> None:
+    peaks = _peak_table({"voltage": 3.2})
+    assert (
+        detect._ensure_curve_maximum(peaks, VOLTAGE, signal, min_distance_mV=30.0)
+        is peaks
+    )
