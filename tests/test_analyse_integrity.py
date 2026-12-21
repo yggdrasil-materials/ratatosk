@@ -768,3 +768,63 @@ def test_termination_check_too_few_peers(
     table = analyse.termination_check(make_dataset(_cycling_rows(n_cycles=2)))
     assert table["v_limit"].isna().all()
     assert table["reached"].all()
+
+
+def test_half_cycles_in_progress_caught(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    dataset = make_dataset(
+        _cycling_rows(ends={(4, "Discharge"): 3.6}, records={(4, "Discharge"): 10})
+    )
+    keys, reason = analyse.half_cycles_in_progress(dataset)
+    assert keys == {(4, "Discharge")}
+    assert reason.startswith(
+        "cycle 4 Discharge ended at 3.6000 V, 600 mV short of the 3.0000 V cut-off"
+    )
+    assert "after 47% of a normal half-cycle's duration" in reason
+
+
+def test_half_cycles_in_progress_finished(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    keys, reason = analyse.half_cycles_in_progress(make_dataset(_cycling_rows()))
+    assert keys == set()
+    assert reason.endswith("so nothing was caught mid-flight")
+
+
+def test_half_cycles_in_progress_stopped_not_caught(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    """The last half-cycle stopped short after a normal duration: a fault, not a snapshot."""
+    keys, reason = analyse.half_cycles_in_progress(
+        make_dataset(_cycling_rows(ends={(4, "Discharge"): 3.6}))
+    )
+    assert keys == set()
+    assert (
+        "terminated early, not on voltage. It is treated as a finished half-cycle"
+        in reason
+    )
+
+
+def test_half_cycles_in_progress_no_reference(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    rows = _cycling_rows(
+        n_cycles=2, ends={(2, "Discharge"): 3.6}, records={(2, "Discharge"): 10}
+    )
+    checked = analyse.termination_check(make_dataset(rows))
+    checked.loc[checked.index[-1], "reached"] = False
+    assert analyse.half_cycles_in_progress(make_dataset(rows), checked=checked) == (
+        set(),
+        "too few half-cycles to establish the cut-off voltage",
+    )
+
+
+def test_half_cycles_in_progress_empty(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    dataset = make_dataset(_cycling_rows())
+    assert analyse.half_cycles_in_progress(dataset, checked=pd.DataFrame()) == (
+        set(),
+        "no half-cycles to judge",
+    )

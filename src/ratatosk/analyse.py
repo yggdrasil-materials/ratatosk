@@ -4047,42 +4047,46 @@ def termination_check(  # pylint: disable=too-many-locals
     return table.drop(columns=["order"])
 
 
-def half_cycles_in_progress(dataset, *, tol_mv=None, checked=None):
+def half_cycles_in_progress(
+    dataset: Dataset,
+    *,
+    tol_mv: float | None = None,
+    checked: pd.DataFrame | None = None,
+) -> tuple[set[tuple[int, str]], str]:
     """
-    The half-cycle an export was written during, if there is one.
+    Find the half-cycle an export was written during, if there is one.
 
-    Returns `(keys, reason)` where `keys` is a set of `(cycle, step)` — at
-    most one, because only the last half-cycle in the file can still be
-    running.
+    A cycler export is routinely taken while the cell is CYCLING, so its final half-cycle is usually unfinished. That is
+    a snapshot of a running experiment, not a measurement: its curve is truncated, so fitting it invents a peak set that
+    changes with every re-export of the same cell, and its capacity is not the capacity of anything.
 
-    A cycler export is routinely taken while the cell is CYCLING, so its
-    final half-cycle is usually unfinished. That is a snapshot of a running
-    experiment, not a measurement: its curve is truncated, so fitting it
-    invents a peak set that changes with every re-export of the same cell,
-    and its capacity is not the capacity of anything.
+    The granularity is the HALF-CYCLE: the other half of the same cycle may have finished and is a perfectly good
+    measurement. Like `last_useful_cycle` this limits the FIT and not the plots.
 
-    The granularity is the HALF-CYCLE. On the LTO triplicate, cell B's export
-    was written during cycle 11's delithiation; the lithiation half of that
-    same cycle had already run to 1.2000 V and is a perfectly good
-    measurement. Dropping the whole cycle would throw it away.
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset.
+    tol_mv : float | None
+        Passed to `termination_check` when ``checked`` is None.
+    checked : pd.DataFrame | None
+        This dataset's `termination_check` frame, if already computed.
 
-    Like `last_useful_cycle` this limits the FIT and not the plots — the
-    partial curve still belongs in the heatmaps and the waterfall, because
-    seeing where the run has got to is the point.
+    Returns
+    -------
+    keys : set[tuple[int, str]]
+        The ``(cycle, step)`` caught mid-flight — at most one, because only the last half-cycle in the file can still be
+        running.
+    reason : str
+        Why, in a sentence.
     """
-    # `checked` is a frame this dataset's `termination_check` already
-    # produced. Cell 5 asks two questions of it — what was caught in flight,
-    # and what stopped early without being caught — and used to recompute the
-    # whole thing for each: 10.6 s a time on P3 cell A, 21 s per dataset, for
-    # one identical answer.
-    T = termination_check(dataset, tol_mv=tol_mv) if checked is None else checked
-    if T.empty:
+    table = termination_check(dataset, tol_mv=tol_mv) if checked is None else checked
+    if table.empty:
         return set(), "no half-cycles to judge"
-    last = T[T["is_last"]]
+    last = table[table["is_last"]]
     if last.empty or bool(last["reached"].iloc[0]):
         return set(), (
-            "the last half-cycle in the file reached its cut-off, "
-            "so nothing was caught mid-flight"
+            "the last half-cycle in the file reached its cut-off, so nothing was caught mid-flight"
         )
     r = last.iloc[0]
     if not np.isfinite(r["short_mV"]):
