@@ -3943,9 +3943,8 @@ def termination_check(  # pylint: disable=too-many-locals
         ``end_reason``, ``is_last``, ``v_limit``, ``short_mV``, ``duration_frac``, ``reached`` and
         ``termination_class``. Empty if there are no half-cycles.
     """
-    # Dataset exposes its per half-cycle accessors only as private bound functions.
     # pylint: disable=protected-access
-    keys = sorted(dataset._half_cycle_keys_fn())
+    keys = sorted(dataset.half_cycle_keys())
     rows = []
     for order, key in enumerate(keys):
         half_cycle = dataset._extract_cycle_step_fn(*key)

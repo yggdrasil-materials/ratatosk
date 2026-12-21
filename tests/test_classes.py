@@ -588,7 +588,7 @@ def test_dataset_wrappers(make_dataset) -> None:
         cycle=1, step="Discharge", voltages=[3.2, 3.0]
     )
     ds = make_dataset(rows)
-    assert ds._half_cycle_keys_fn() == [(1, "Charge"), (1, "Discharge")]
+    assert ds.half_cycle_keys() == [(1, "Charge"), (1, "Discharge")]
     assert ds._extract_cycle_step_fn(1, "Charge")["Voltage"].tolist() == [3.0, 3.2]
     assert list(ds._extract_cycle_step_fn(9, "Charge").columns) == list(
         ds.clean_df.columns

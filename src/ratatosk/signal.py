@@ -2677,7 +2677,6 @@ def half_cycle_report(  # pylint: disable=too-many-arguments
     """
     if window is None:
         window = voltage_window(dataset, voltage_trim_mV)
-    # Dataset exposes its per half-cycle accessors only as private bound functions.
     # pylint: disable=protected-access
     df = dataset._extract_cycle_step_fn(cycle, step)
     direction = dataset._step_direction_fn(cycle, step)

@@ -744,12 +744,11 @@ class Dataset(BaseModel):
     _clean_fn: Callable = PrivateAttr()
     _half_cycles_fn: Callable = PrivateAttr()
     _extract_cycle_step_fn: Callable = PrivateAttr()
-    _half_cycle_keys_fn: Callable = PrivateAttr()
     _step_direction_fn: Callable = PrivateAttr()
     _capacity_fn: Callable = PrivateAttr()
     _record_spacing_mv_fn: Callable = PrivateAttr()
-    _half_cycle_cache: dict[tuple[int, str], pd.DataFrame] | None = PrivateAttr(
-        default=None
+    _half_cycle_cache: dict[tuple[int, str], pd.DataFrame] = PrivateAttr(
+        default_factory=dict
     )
 
     _required_cols = ("Voltage", "Cycle", "Step", "dQ/dV")
@@ -776,7 +775,6 @@ class Dataset(BaseModel):
         self._extract_cycle_step_fn = lambda cycle, step: extract_cycle_step(
             self._half_cycle_cache, cycle, step, columns=self.clean_df.columns
         )
-        self._half_cycle_keys_fn = lambda: half_cycle_keys(self._half_cycle_cache)
         self._step_direction_fn = lambda cycle, step: step_direction(
             self._extract_cycle_step_fn(cycle, step), step, self.labels_swapped
         )
@@ -793,6 +791,17 @@ class Dataset(BaseModel):
         self.voltage.limit_lower_v_from_file = self.meta.get("voltage_lower_V")
         self.voltage.limit_upper_v_from_file = self.meta.get("voltage_upper_V")
         self.cycle_count = self.meta.get("cycle_count")
+
+    def half_cycle_keys(self) -> list[tuple[int, str]]:
+        """
+        List the half-cycles in the dataset.
+
+        Returns
+        -------
+        list[tuple[int, str]]
+            ``(cycle, step)`` of every half-cycle, from `half_cycle_keys`.
+        """
+        return half_cycle_keys(self._half_cycle_cache)
 
     @field_validator("composition")
     @classmethod

@@ -127,6 +127,9 @@ def analysis(
     ## Load File                                                                 ##
     ###############################################################################
     dataset = io.load_data(filename=filename, parameters=parameters)
+    if dataset is None:
+        msg = f"{filename!s} has no Neware record worksheet, so there is nothing to analyse."
+        raise ValueError(msg)
     filename_stem = dataset.name
     # Now we have a Dataset object we add the configuration parameters to it.
     dataset.parameters = parameters
@@ -156,7 +159,7 @@ def analysis(
     ###############################################################################
     signal_reports = {}
     window = signal.voltage_window(dataset)
-    for cycle_step in dataset._half_cycle_keys_fn():  # pylint: disable=protected-access
+    for cycle_step in dataset.half_cycle_keys():
         signal_reports[cycle_step] = signal.half_cycle_report(
             dataset=dataset,
             cycle=cycle_step[0],
