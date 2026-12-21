@@ -361,3 +361,26 @@ def test_rpv_area1_flat_top() -> None:
 
 def test_rpv_area1_sigma_floor() -> None:
     assert np.isfinite(fitting._rpv_area1(np.array([0.1]), 0.0, 0.0, 0.5)).all()
+
+
+@pytest.mark.parametrize("width", [0.0, 0.2])
+def test_rect_pseudo_voigt(width: float) -> None:
+    """Scaled by the amplitude and moved to the centre."""
+    x = np.linspace(3.0, 4.0, 101)
+    band = fitting.rect_pseudo_voigt(
+        x, amplitude=3.0, center=3.5, width=width, sigma=0.02, fraction=0.3
+    )
+    np.testing.assert_array_equal(
+        band, 3.0 * fitting._rpv_area1(x - 3.5, width, 0.02, 0.3)
+    )
+    assert band.argmax() == 50 or width > 0
+
+
+def test_rect_pseudo_voigt_is_lmfit_pseudo_voigt() -> None:
+    model = fitting._LMModel(fitting.rect_pseudo_voigt)
+    assert model.param_names == ["amplitude", "center", "width", "sigma", "fraction"]
+    x = np.linspace(3.0, 4.0, 101)
+    expected = pvoigt(x, 2.0, 3.5, 0.02, 0.4)
+    assert fitting.rect_pseudo_voigt(x, 2.0, 3.5, 0.0, 0.02, 0.4) == pytest.approx(
+        expected, rel=1e-9
+    )

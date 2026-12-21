@@ -1566,38 +1566,49 @@ SIGMA_BOUND_PROXIMITY_COMPLEMENT = 0.95
 # sigma = 20 mV gives a 534 mV plateau; and the shape is smooth through the
 # w = 0 branch, so the optimiser sees no step.
 def rect_pseudo_voigt(
-    x, amplitude=1.0, center=0.0, width=0.0, sigma=0.01, fraction=0.5
-):
-    """Unit-area pseudo-Voigt smeared over a rectangle of width `width`."""
-    sigma = max(float(sigma), 1e-9)
-    w = float(width)
-    xc = np.asarray(x, float) - float(center)
-    # THE GAUSSIAN'S OWN WIDTH. A pseudo-Voigt is a Lorentzian and a Gaussian
-    # of the SAME full width at half maximum, which for the Gaussian means
-    # sigma_g = sigma / sqrt(2 ln 2) — that is what lmfit's PseudoVoigtModel
-    # uses and what makes `fwhm = 2 * sigma` true.
-    #
-    # This function used `sigma` directly in the Gaussian until 1.9.0.51, so
-    # its w -> 0 limit was NOT the pseudo-Voigt: 15% different in shape at
-    # eta = 0 and 17.7% wider at half maximum, while `_derived` went on
-    # reporting `fwhm = 2 * sigma`. Every width and height published from a
-    # band-model fit — that is, every NNM and NMC component — was computed
-    # for a curve of a different width from the one that was drawn, and
-    # `evaluate` compounded it by rebuilding narrow components through
-    # lmfit's model and wide ones through this one. Both are now the same
-    # shape, verified against PseudoVoigtModel to machine precision at w = 0.
-    sg = sigma / _SIGMA_G_FACTOR
-    if w <= _BAND_WIDTH_NEGLIGIBLE:
-        g = np.exp(-(xc**2) / (2 * sg**2)) / (sg * np.sqrt(2 * np.pi))
-        l = sigma / np.pi / (xc**2 + sigma**2)
-    else:
-        a = (xc + w / 2.0) / (sg * np.sqrt(2))
-        b = (xc - w / 2.0) / (sg * np.sqrt(2))
-        g = (erf(a) - erf(b)) / (2.0 * w)
-        l = (np.arctan((xc + w / 2.0) / sigma) - np.arctan((xc - w / 2.0) / sigma)) / (
-            np.pi * w
-        )
-    return float(amplitude) * ((1.0 - float(fraction)) * g + float(fraction) * l)
+    x: npt.ArrayLike,
+    amplitude: float = 1.0,
+    center: float = 0.0,
+    width: float = 0.0,
+    sigma: float = 0.01,
+    fraction: float = 0.5,
+) -> npt.NDArray[np.float64]:
+    """
+    Evaluate a pseudo-Voigt smeared over a rectangle of width ``width``: a band.
+
+    The argument names are lmfit's parameter names for the model built on this function, so they are not
+    snake-case-tidied.
+
+    THE GAUSSIAN'S OWN WIDTH. A pseudo-Voigt is a Lorentzian and a Gaussian of the SAME full width at half maximum,
+    which for the Gaussian means sigma_g = sigma / sqrt(2 ln 2) — that is what lmfit's PseudoVoigtModel uses and what
+    makes ``fwhm = 2 * sigma`` true. This function used ``sigma`` directly in the Gaussian until 1.9.0.51, so its
+    w -> 0 limit was NOT the pseudo-Voigt: every width and height published from a band-model fit was computed for a
+    curve of a different width from the one that was drawn. Both are now the same shape, verified against
+    PseudoVoigtModel to machine precision at w = 0.
+
+    Parameters
+    ----------
+    x : npt.ArrayLike
+        Voltage, in volts.
+    amplitude : float
+        Area.
+    center : float
+        Centre, in volts.
+    width : float
+        Width of the rectangle, in volts; at or below ``_BAND_WIDTH_NEGLIGIBLE`` the bare pseudo-Voigt.
+    sigma : float
+        Half-width at half maximum of the pseudo-Voigt, in volts.
+    fraction : float
+        Lorentzian fraction.
+
+    Returns
+    -------
+    npt.NDArray[np.float64]
+        The band on ``x``.
+    """
+    return float(amplitude) * _rpv_area1(
+        np.asarray(x, float) - float(center), width, sigma, fraction
+    )
 
 
 def _rpv_area1(
