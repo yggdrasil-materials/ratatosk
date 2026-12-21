@@ -812,19 +812,26 @@ def reconcile_band_sets(
     return band_sets
 
 
-def band_ceiling_volts(spec, voltage):
+def band_ceiling_volts(spec: FitSpec, voltage: npt.ArrayLike) -> float:
     """
-    The widest band this half-cycle may contain, in volts.
+    Resolve the widest band this half-cycle may contain, in volts.
 
-    `spec.band_ceiling` is a FRACTION OF THE HALF-CYCLE'S OWN VOLTAGE SPAN,
-    not a width — one number cannot mean the same thing on a 1.3 V window and
-    a 2.1 V one. See `quality.MECHANISM_MODEL` for the measurement that
-    settled the fraction, and `_band_ceilings` for the per-component array
-    this feeds.
+    ``spec.band_ceiling`` is a FRACTION OF THE HALF-CYCLE'S OWN VOLTAGE SPAN, not a width — one number cannot mean the
+    same thing on a 1.3 V window and a 2.1 V one. See ``quality.MECHANISM_MODEL`` for the measurement that settled the
+    fraction, and `_band_ceilings` for the per-component array this feeds.
 
-    Returns 0.0 where the mechanism permits no band, or where the half-cycle
-    carries too little voltage to define a span — in both cases every
-    component stays a bare pseudo-Voigt.
+    Parameters
+    ----------
+    spec : FitSpec
+        The half-cycle's specification.
+    voltage : npt.ArrayLike
+        Its voltage grid, in volts; non-finite values are ignored.
+
+    Returns
+    -------
+    float
+        The ceiling in volts; 0.0 where the mechanism permits no band, or where the half-cycle carries too little
+        voltage to define a span — in both cases every component stays a bare pseudo-Voigt.
     """
     f = float(getattr(spec, "band_ceiling", 0.0) or 0.0)
     if f <= 0.0:

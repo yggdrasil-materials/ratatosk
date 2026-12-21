@@ -204,3 +204,19 @@ def test_reconcile_band_sets_pools_replicates(
     assert gained["from_replicate"]
     assert not sets["d"]["Charge"]
     assert "regions, pooled across replicates" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("ceiling", "voltage", "expected"),
+    [
+        pytest.param(0.3, [3.0, 3.5, 4.2], 0.36, id="fraction of span"),
+        pytest.param(0.3, [3.0, np.nan, 4.0], 0.3, id="NaN ignored"),
+        pytest.param(0.0, [3.0, 4.0], 0.0, id="no band permitted"),
+        pytest.param(0.3, [3.0, np.nan], 0.0, id="no span"),
+    ],
+)
+def test_band_ceiling_volts(
+    ceiling: float, voltage: list[float], expected: float
+) -> None:
+    spec = fitting.FitSpec([3.5], band_ceiling=ceiling)
+    assert fitting.band_ceiling_volts(spec, voltage) == pytest.approx(expected)
