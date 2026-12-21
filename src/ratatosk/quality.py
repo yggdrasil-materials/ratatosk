@@ -1030,19 +1030,34 @@ def assess_resolvability(
     return out
 
 
-def describe_resolvability(a, indent="  "):
-    """The resolvability verdict, laid out to be read."""
-    L = [indent + section("Are there peaks here to decompose?")]
-    if a.get("shoulder_fraction") is not None and np.isfinite(a["shoulder_fraction"]):
-        L.append(
+def describe_resolvability(a: Resolvability, indent: str = "  ") -> str:
+    """
+    Lay the resolvability verdict out to be read.
+
+    Parameters
+    ----------
+    a : Resolvability
+        The verdict from `assess_resolvability`.
+    indent : str
+        Prefix of the section heading.
+
+    Returns
+    -------
+    str
+        The block: the measurements that are known, the verdict and its reason, and the mechanism and its reason.
+    """
+    lines = [indent + section("Are there peaks here to decompose?")]
+    shoulder_fraction = a.get("shoulder_fraction")
+    if shoulder_fraction is not None and np.isfinite(shoulder_fraction):
+        lines.append(
             entry(
                 "shoulders",
-                f"{a['shoulder_fraction']:.0%}",
+                f"{shoulder_fraction:.0%}",
                 "of the detected components are inflections on a flank, not maxima",
             )
         )
     if a.get("swept") and np.isfinite(a.get("width", np.nan)):
-        L.append(
+        lines.append(
             entry(
                 "closure interval",
                 f"{a['width']:.2f}",
@@ -1051,7 +1066,7 @@ def describe_resolvability(a, indent="  "):
             )
         )
     if np.isfinite(a.get("closure", np.nan)):
-        L.append(
+        lines.append(
             entry(
                 "charge named",
                 f"{a['closure']:.2f}",
@@ -1059,7 +1074,7 @@ def describe_resolvability(a, indent="  "):
             )
         )
     if np.isfinite(a.get("unattributed", np.nan)):
-        L.append(
+        lines.append(
             entry(
                 "unattributed",
                 f"{a['unattributed']:+.1%}",
@@ -1067,7 +1082,7 @@ def describe_resolvability(a, indent="  "):
             )
         )
     if not a.get("swept"):
-        L.append(
+        lines.append(
             bullet(
                 "There is no free background in this model, so there "
                 "is no peak/background split to be undetermined and "
@@ -1080,31 +1095,30 @@ def describe_resolvability(a, indent="  "):
         )
     v = a.get("verdict")
     if v == RESOLVABILITY_RESOLVED:
-        L.append(verdict("ok", "RESOLVED — decompose"))
+        lines.append(verdict("ok", "RESOLVED — decompose"))
     elif v == RESOLVABILITY_QUALIFIED:
-        L.append(
+        lines.append(
             verdict(
                 "caution",
                 "QUALIFIED — decompose, and say what the areas are a share OF",
             )
         )
     else:
-        L.append(
+        lines.append(
             verdict(
                 "bad",
                 "UNRESOLVED — this curve has no peak/background split the data decides",
             )
         )
-    L.append(bullet(a.get("reason", "")))
+    lines.append(bullet(a.get("reason", "")))
     if a.get("mechanism"):
         _m = {
             "two_phase": "TWO-PHASE — one transition at a fixed potential",
             "multi_transition": "SERIES OF TRANSITIONS — each one a peak",
             "solid_solution": "SOLID SOLUTION — a continuum, fitted as bands",
-            "mixed": "MIXED — a solid solution with a transition on it: "
-            "bands AND peaks",
+            "mixed": "MIXED — a solid solution with a transition on it: bands AND peaks",
         }.get(a["mechanism"], a["mechanism"])
-        L.append(
+        lines.append(
             entry(
                 "mechanism",
                 a["mechanism"],
@@ -1116,24 +1130,19 @@ def describe_resolvability(a, indent="  "):
             )
         )
         if np.isfinite(a.get("at_bound_fraction", np.nan)):
-            L.append(
+            lines.append(
                 entry(
                     "at the width ceiling",
                     f"{a['at_bound_fraction']:.0%}",
-                    "of the reference cycle's components — a peak at "
-                    "its width bound is a band being denied",
+                    "of the reference cycle's components — a peak at its width bound is a band being denied",
                 )
             )
-        L.append(
-            verdict(
-                "ok"
-                if a["mechanism"] in ("two_phase", "multi_transition")
-                else "caution",
-                _m,
-            )
+        level = (
+            "ok" if a["mechanism"] in ("two_phase", "multi_transition") else "caution"
         )
-        L.append(bullet(a.get("mechanism_reason", "")))
-    return "\n".join(L)
+        lines.append(verdict(level, _m))
+        lines.append(bullet(a.get("mechanism_reason", "")))
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------

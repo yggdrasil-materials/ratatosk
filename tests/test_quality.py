@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 import numpy as np
 import pytest
 
@@ -298,3 +300,120 @@ def test_assess_resolvability_nothing() -> None:
     assert unfittable["reason"].startswith(
         "the reference half-cycle could not be fitted"
     )
+
+
+def _verdict(**changes: object) -> quality.Resolvability:
+    """
+    Build a resolvability verdict with every field known.
+
+    Parameters
+    ----------
+    **changes : object
+        Fields to change.
+
+    Returns
+    -------
+    quality.Resolvability
+        The verdict.
+    """
+    base: quality.Resolvability = {
+        "verdict": quality.RESOLVABILITY_RESOLVED,
+        "width": 0.04,
+        "closure": 0.97,
+        "unattributed": 0.01,
+        "swept": True,
+        "at_bound_fraction": 0.25,
+        "mechanism_escalated_from": None,
+        "shoulder_fraction": 0.2,
+        "reason": "the split holds",
+        "mechanism": quality.MECHANISM_TWO_PHASE,
+        "mechanism_reason": "one feature",
+        "model": quality.MECHANISM_MODEL[quality.MECHANISM_TWO_PHASE].copy(),
+    }
+    return cast("quality.Resolvability", base | changes)
+
+
+def _flat(text: str) -> str:
+    """
+    Undo line wrapping.
+
+    Parameters
+    ----------
+    text : str
+        Wrapped text.
+
+    Returns
+    -------
+    str
+        The text with every run of whitespace a single space.
+    """
+    return " ".join(text.split())
+
+
+def test_describe_resolvability() -> None:
+    text = _flat(quality.describe_resolvability(_verdict()))
+    for expected in (
+        "Are there peaks here to decompose?",
+        "shoulders 20%",
+        "closure interval 0.04",
+        "charge named 0.97",
+        "unattributed +1.0%",
+        "RESOLVED — decompose",
+        "the split holds",
+        "mechanism two_phase",
+        "at the width ceiling 25%",
+        "TWO-PHASE — one transition at a fixed potential",
+        "one feature",
+    ):
+        assert expected in text
+    assert "no free background" not in text
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        pytest.param(
+            {"verdict": quality.RESOLVABILITY_QUALIFIED},
+            "QUALIFIED — decompose",
+            id="qualified",
+        ),
+        pytest.param(
+            {"verdict": quality.RESOLVABILITY_UNRESOLVED}, "UNRESOLVED", id="unresolved"
+        ),
+        pytest.param(
+            {"swept": False},
+            "There is no free background in this model",
+            id="no baseline",
+        ),
+        pytest.param(
+            {
+                "mechanism": quality.MECHANISM_MIXED,
+                "mechanism_escalated_from": "two_phase",
+            },
+            "escalated from two_phase",
+            id="escalated",
+        ),
+    ],
+)
+def test_describe_resolvability_cases(
+    changes: dict[str, object], expected: str
+) -> None:
+    assert expected in _flat(quality.describe_resolvability(_verdict(**changes)))
+
+
+def test_describe_resolvability_unknowns() -> None:
+    """Measurements that are not known are not printed."""
+    text = _flat(
+        quality.describe_resolvability(
+            _verdict(
+                shoulder_fraction=None,
+                width=float("nan"),
+                closure=float("nan"),
+                mechanism="",
+            )
+        )
+    )
+    assert "shoulders" not in text
+    assert "closure interval" not in text
+    assert "charge named" not in text
+    assert "mechanism" not in text
