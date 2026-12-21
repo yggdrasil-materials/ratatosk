@@ -648,76 +648,83 @@ def _discontinuity_events(pk_df: pd.DataFrame) -> tuple[int, float, float, bool]
 
 
 def _auto_pair_peaks(
-    charge_ref_peaks,
-    discharge_ref_peaks,
-    max_sep_mV=PAIR_MAX_SEPARATION_MV,
-    is_anode=False,
-):
+    charge_ref_peaks: pd.DataFrame,
+    discharge_ref_peaks: pd.DataFrame,
+    max_sep_mV: float = PAIR_MAX_SEPARATION_MV,  # pylint: disable=invalid-name
+    is_anode: bool = False,
+) -> list[tuple[int, int, float, float, bool]]:
     """
     Pair charge and discharge reference peaks by voltage proximity.
 
-    Uses globally optimal one-to-one assignment (Hungarian algorithm),
-    minimising the total charge-discharge separation across all pairs at
-    once, subject to two constraints: a pairing is allowed only within
-    max_sep_mV, and it must give a ΔV of the sign expected for the
-    electrode. For a cathode the charge peak sits above the discharge peak
-    so ΔV is non-negative; for an anode (is_anode=True) the labels are
-    swapped upstream so the delithiation "Discharge" peak sits above the
-    lithiation "Charge" peak, so the expected ΔV is negative and the sign
-    test is flipped.
+    Uses globally optimal one-to-one assignment (the Hungarian algorithm), minimising the total charge-discharge
+    separation across all pairs at once, subject to two constraints: a pairing is allowed only within ``max_sep_mV``,
+    and it must give a dV of the sign expected for the electrode (5 mV of the wrong sign is tolerated as reference-fit
+    noise). For a cathode the charge peak sits above the discharge peak; for an anode the labels are swapped upstream,
+    so the delithiation "Discharge" peak sits above the lithiation "Charge" peak and the sign test is flipped. A
+    per-peak nearest-neighbour scheme is fragile when two couples sit close: one charge peak takes the other's natural
+    partner, forcing a crossed assignment and a wrong-sign dV. All peaks participate, primary and shoulder.
 
-    A per-peak nearest-neighbour scheme is fragile when two couples sit
-    close: one charge peak takes the other's natural partner, forcing a
-    crossed assignment and a wrong-sign ΔV. Global assignment with the
-    expected-sign constraint avoids this.
+    Parameters
+    ----------
+    charge_ref_peaks : pd.DataFrame
+        The charge reference peaks, with ``voltage``, ``peak_id`` and optionally ``is_shoulder``.
+    discharge_ref_peaks : pd.DataFrame
+        The discharge reference peaks, likewise.
+    max_sep_mV : float
+        The widest separation that may be paired.
+    is_anode : bool
+        Whether the electrode is an anode with swapped labels.
 
-    All peaks participate (primary and shoulder). Returns list of
-    (charge_id, discharge_id, charge_V, discharge_V, pair_is_shoulder).
+    Returns
+    -------
+    list[tuple[int, int, float, float, bool]]
+        ``(charge_id, discharge_id, charge_V, discharge_V, pair_is_shoulder)`` for each pair, by charge voltage.
     """
     if charge_ref_peaks.empty or discharge_ref_peaks.empty:
         return []
 
-    max_sep_V = max_sep_mV / 1000.0
-    neg_tol_V = 0.005  # tolerate tiny negative from reference fit noise
+    max_sep_v = max_sep_mV / 1000.0
+    neg_tol_v = 0.005  # tolerate tiny negative from reference fit noise
+    unpaired = 1.0e6
 
     charge_sorted = charge_ref_peaks.sort_values("voltage").reset_index(drop=True)
     discharge_list = discharge_ref_peaks.reset_index(drop=True)
+    charge_v = charge_sorted["voltage"].to_numpy(float)
+    discharge_v = discharge_list["voltage"].to_numpy(float)
 
-    n_c, n_d = len(charge_sorted), len(discharge_list)
-    BIG = 1.0e6
-    cost = np.full((n_c, n_d), BIG)
-    for i in range(n_c):
-        cv = charge_sorted.loc[i, "voltage"]
-        for j in range(n_d):
-            dv = discharge_list.loc[j, "voltage"]
+    cost = np.full((charge_v.size, discharge_v.size), unpaired)
+    for i, cv in enumerate(charge_v):
+        for j, dv in enumerate(discharge_v):
             sep = abs(cv - dv)
-            # Expected-sign test, electrode-aware. For a cathode, charge
-            # sits at or above discharge (ΔV = cv - dv >= 0). For an anode
-            # the labels were swapped upstream so "Discharge" is the
-            # delithiation peak, which sits ABOVE the lithiation "Charge"
-            # peak, so the expected ΔV is negative and the test flips.
-            sign_ok = cv <= dv + neg_tol_V if is_anode else dv <= cv + neg_tol_V
-            if sep <= max_sep_V and sign_ok:
+            sign_ok = cv <= dv + neg_tol_v if is_anode else dv <= cv + neg_tol_v
+            if sep <= max_sep_v and sign_ok:
                 cost[i, j] = sep
 
     row_idx, col_idx = linear_sum_assignment(cost)
 
-    pairs = []
-    # ns-rse : to fix ruff B905 missing strict=
-    for i, j in zip(row_idx, col_idx):
-        if cost[i, j] >= BIG:
-            continue  # too far apart, or would give negative ΔV
-        cpk = charge_sorted.loc[i]
-        dpk = discharge_list.loc[j]
-        either_shoulder = bool(cpk.get("is_shoulder", False)) or bool(
-            dpk.get("is_shoulder", False)
-        )
+    charge_id = charge_sorted["peak_id"].to_numpy()
+    discharge_id = discharge_list["peak_id"].to_numpy()
+    charge_sh = (
+        charge_sorted["is_shoulder"].to_numpy()
+        if "is_shoulder" in charge_sorted
+        else [False] * charge_v.size
+    )
+    discharge_sh = (
+        discharge_list["is_shoulder"].to_numpy()
+        if "is_shoulder" in discharge_list
+        else [False] * discharge_v.size
+    )
+    pairs: list[tuple[int, int, float, float, bool]] = []
+    for i, j in zip(row_idx, col_idx, strict=True):
+        if cost[i, j] >= unpaired:
+            continue  # too far apart, or would give the wrong sign
+        either_shoulder = bool(charge_sh[i]) or bool(discharge_sh[j])
         pairs.append(
             (
-                int(cpk["peak_id"]),
-                int(dpk["peak_id"]),
-                cpk["voltage"],
-                dpk["voltage"],
+                int(charge_id[i]),
+                int(discharge_id[j]),
+                charge_v[i],
+                discharge_v[j],
                 either_shoulder,
             )
         )

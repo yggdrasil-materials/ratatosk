@@ -144,3 +144,48 @@ def test_discontinuity_events_unreliable() -> None:
     )
     assert analyse._discontinuity_events(history)[:2] == (1, 21)
     assert analyse._discontinuity_events(_history(["tracked"] * 2))[0] == 0
+
+
+def _ref(voltages: list[float], shoulders: list[bool] | None = None) -> pd.DataFrame:
+    """
+    Build reference peaks numbered from 1.
+
+    Parameters
+    ----------
+    voltages : list[float]
+        Their voltages.
+    shoulders : list[bool] | None
+        Which are shoulders; the column is left out when None.
+
+    Returns
+    -------
+    pd.DataFrame
+        The peaks.
+    """
+    frame = pd.DataFrame({"voltage": voltages, "peak_id": range(1, len(voltages) + 1)})
+    if shoulders is not None:
+        frame["is_shoulder"] = shoulders
+    return frame
+
+
+def test_auto_pair_peaks_global() -> None:
+    """Two close couples pair crosswise-free, by voltage, with the charge peak above the discharge peak."""
+    pairs = analyse._auto_pair_peaks(
+        _ref([3.95, 3.75]), _ref([3.70, 3.90], [False, True])
+    )
+    assert [(c, d) for c, d, _cv, _dv, _sh in pairs] == [(2, 1), (1, 2)]
+    assert [sh for *_rest, sh in pairs] == [False, True]
+    assert pairs[0][2:4] == (3.75, 3.70)
+
+
+def test_auto_pair_peaks_constraints() -> None:
+    """Too far apart, or of the wrong sign, is not a pair; an anode expects the other sign."""
+    assert not analyse._auto_pair_peaks(_ref([3.9]), _ref([3.5]))
+    assert not analyse._auto_pair_peaks(_ref([3.70]), _ref([3.75]))
+    assert analyse._auto_pair_peaks(_ref([3.70]), _ref([3.75]), is_anode=True)[0][
+        :2
+    ] == (1, 1)
+    assert analyse._auto_pair_peaks(_ref([3.9]), _ref([3.5]), max_sep_mV=500)[0][
+        :2
+    ] == (1, 1)
+    assert not analyse._auto_pair_peaks(pd.DataFrame(), _ref([3.5]))
