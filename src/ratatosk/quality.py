@@ -73,6 +73,7 @@ __all__ = [
     "RESOLVABILITY_UNRESOLVED",
     "RESOLVED_CLOSURE_FLOOR",
     "UNATTRIBUTED_QUALIFIED_ABOVE",
+    "ClosureInterval",
     "Reconstruction",
     "assess_closure",
     "assess_resolvability",
@@ -460,19 +461,91 @@ def degrees_for(
     return tuple(degrees)
 
 
-def closure_interval(
-    voltage, dqdv, spec: FitSpec, *, degrees=DEFAULT_DEGREES, key=None
-):
+class ClosureInterval(TypedDict, total=False):
     """
-    Refit the same data at several baseline degrees; report the spread.
+    The closure of one half-cycle across baseline degrees.
 
-    Returns a dict with `lo`, `hi`, `width`, `by_degree` and `r_squared_by
-    _degree`. No verdict — see the module docstring.
+    Attributes
+    ----------
+    key : object
+        The half-cycle.
+    lo : float
+        The lowest closure; NaN if no fit was usable.
+    hi : float
+        The highest closure; NaN if no fit was usable.
+    width : float
+        ``hi - lo``: where it is wide the split between peaks and background is not decided by the data.
+    by_degree : dict[int | None, float]
+        The closure at each baseline degree (None for no baseline).
+    r_squared_by_degree : dict[int | None, float]
+        R2 at each degree.
+    unattributed : float
+        The median share of the curve the model could not name, across the usable fits.
+    swept : bool
+        Whether more than one degree was fitted.
+    n_degrees : int
+        Degrees with a usable closure.
+    n_at_sigma_max : int
+        Components that ended at the width ceiling, summed over the usable fits (`assess_closure` only).
+    n_components : int
+        Components, summed over the usable fits (`assess_closure` only).
+    n_degrees_collapsed : int
+        Fits that returned but fell below ``CLOSURE_DEGREE_MIN_R2`` (`assess_closure` only).
+    """
+
+    key: object
+    lo: float
+    hi: float
+    width: float
+    by_degree: dict[int | None, float]
+    r_squared_by_degree: dict[int | None, float]
+    unattributed: float
+    swept: bool
+    n_degrees: int
+    n_at_sigma_max: int
+    n_components: int
+    n_degrees_collapsed: int
+
+
+def closure_interval(
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    spec: FitSpec,
+    *,
+    degrees: Sequence[int] = DEFAULT_DEGREES,
+    key: object = None,
+) -> ClosureInterval:
+    """
+    Refit the same data at several baseline degrees and report the spread of closure, with no verdict.
+
+    See the module docstring for why the closure is an interval. A model with no baseline has nothing to sweep and is
+    fitted once.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The voltage grid, in volts.
+    dqdv : npt.ArrayLike
+        The dQ/dV on that grid.
+    spec : FitSpec
+        The half-cycle's specification; its baseline degree is replaced by each in turn, and its tolerance by
+        ``CLOSURE_TOLERANCE``.
+    degrees : Sequence[int]
+        The degrees to sweep.
+    key : object
+        The half-cycle, carried into the result.
+
+    Returns
+    -------
+    ClosureInterval
+        The interval, the closure and R2 at each degree, and the median unattributed share.
     """
     # No background, nothing to sweep. See UNATTRIBUTED_QUALIFIED_ABOVE.
-    degrees = degrees_for(spec, degrees)
-    vals, r2s, unatt = {}, {}, {}
-    for deg in degrees:
+    swept = degrees_for(spec, degrees)
+    vals: dict[int | None, float] = {}
+    r2s: dict[int | None, float] = {}
+    unatt: dict[int | None, float] = {}
+    for deg in swept:
         res = fit_half_cycle(
             voltage,
             dqdv,
@@ -491,17 +564,17 @@ def closure_interval(
     lo = float(min(finite)) if finite else float("nan")
     hi = float(max(finite)) if finite else float("nan")
     _u = [x for x in unatt.values() if np.isfinite(x)]
-    return dict(
-        key=key,
-        lo=lo,
-        hi=hi,
-        width=(hi - lo) if finite else float("nan"),
-        by_degree=vals,
-        r_squared_by_degree=r2s,
-        unattributed=(float(np.median(_u)) if _u else float("nan")),
-        swept=len(degrees) > 1,
-        n_degrees=len(finite),
-    )
+    return {
+        "key": key,
+        "lo": lo,
+        "hi": hi,
+        "width": (hi - lo) if finite else float("nan"),
+        "by_degree": vals,
+        "r_squared_by_degree": r2s,
+        "unattributed": (float(np.median(_u)) if _u else float("nan")),
+        "swept": len(swept) > 1,
+        "n_degrees": len(finite),
+    }
 
 
 # How many half-cycles the closure interval is measured on by default.

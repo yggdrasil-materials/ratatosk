@@ -123,3 +123,41 @@ def test_degrees_for() -> None:
     assert quality.degrees_for(fitting.FitSpec([3.5])) == (1, 2, 3)
     assert quality.degrees_for(fitting.FitSpec([3.5]), degrees=[2]) == (2,)
     assert quality.degrees_for(fitting.FitSpec([3.5], baseline_degree=None)) == (None,)
+
+
+GRID = np.linspace(3.0, 4.2, 241)
+TWO_PEAKS = 50.0 * np.exp(-0.5 * ((GRID - 3.4) / 0.02) ** 2) + 30.0 * np.exp(
+    -0.5 * ((GRID - 3.8) / 0.03) ** 2
+)
+
+
+def test_closure_interval_swept() -> None:
+    """With a baseline the closure is measured at each degree; the peaks account for the curve at every one."""
+    result = quality.closure_interval(
+        GRID, TWO_PEAKS, fitting.FitSpec([3.4, 3.8]), key=(1, "Charge")
+    )
+    assert result["key"] == (1, "Charge")
+    assert set(result["by_degree"]) == {1, 2, 3}
+    assert result["swept"]
+    assert result["n_degrees"] == 3
+    assert result["lo"] == pytest.approx(1.0, abs=0.02)
+    assert result["width"] == pytest.approx(result["hi"] - result["lo"])
+    assert all(r2 > 0.99 for r2 in result["r_squared_by_degree"].values())
+
+
+def test_closure_interval_no_baseline() -> None:
+    spec = fitting.spec_for_profile([3.4, 3.8], "broad")
+    result = quality.closure_interval(GRID, TWO_PEAKS, spec, degrees=[1, 2])
+    assert list(result["by_degree"]) == [None]
+    assert not result["swept"]
+    assert result["width"] == 0.0
+    assert result["unattributed"] == pytest.approx(0.0, abs=1e-3)
+
+
+def test_closure_interval_unfittable() -> None:
+    result = quality.closure_interval(
+        GRID[:3], TWO_PEAKS[:3], fitting.FitSpec([3.4, 3.8])
+    )
+    assert np.isnan(result["lo"])
+    assert np.isnan(result["width"])
+    assert result["n_degrees"] == 0
