@@ -547,3 +547,45 @@ def test_capacity_retention_pct() -> None:
         table.iloc[:1],
     ):
         assert np.isnan(analyse.capacity_retention_pct(unusable))
+
+
+def test_flag_low_fidelity() -> None:
+    """Per-step medians against the floor and the ceiling; a single float applies to both steps."""
+    tracking = analyse.Tracking(
+        name="cell",
+        summary={
+            "Charge_peak1": _peak(),
+            "Discharge_peak1": _peak(step="Discharge"),
+            "Rest": _peak(step="Rest"),
+        },
+    )
+    fidelity = {
+        (1, "Charge"): 0.5,
+        (2, "Charge"): 0.7,
+        (3, "Charge"): np.nan,
+        (1, "Discharge"): 1.5,
+    }
+    assert analyse.flag_low_fidelity(tracking, fidelity) == [
+        "Charge_peak1",
+        "Discharge_peak1",
+    ]
+    assert tracking.integral_fidelity == {
+        "Charge": pytest.approx(0.6),
+        "Discharge": 1.5,
+    }
+    assert "only 60%" in tracking.summary["Charge_peak1"]["area_withheld_reason"]
+    assert (
+        "more charge than the cell passed"
+        in tracking.summary["Discharge_peak1"]["area_withheld_reason"]
+    )
+    assert tracking.summary["Rest"]["area_retention_trustworthy"]
+    assert np.isnan(tracking.summary["Rest"]["integral_fidelity"])
+
+    assert not analyse.flag_low_fidelity(tracking, 0.95)
+    assert tracking.summary["Charge_peak1"]["area_withheld_reason"] == ""
+    assert analyse.flag_low_fidelity(tracking, 0.95, floor=0.99) == [
+        "Charge_peak1",
+        "Discharge_peak1",
+    ]
+    assert not analyse.flag_low_fidelity(tracking, None)
+    assert not tracking.integral_fidelity

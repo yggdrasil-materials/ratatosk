@@ -2137,35 +2137,48 @@ def capacity_retention_pct(
 
 
 def flag_low_fidelity(
-    tracking,
-    fidelity,
+    tracking: Tracking,
+    fidelity: Mapping[tuple[int, str], float] | float | None,
     *,
-    floor=INTEGRAL_FIDELITY_FLOOR,
-    ceiling=INTEGRAL_FIDELITY_CEILING,
-):
+    floor: float = INTEGRAL_FIDELITY_FLOOR,
+    ceiling: float = INTEGRAL_FIDELITY_CEILING,
+) -> list[str]:
     """
-    Mark a dataset's area trends untrustworthy where the dQ/dV curve does not
-    account for the cell's charge. See INTEGRAL_FIDELITY_FLOOR.
+    Mark area trends untrustworthy where the dQ/dV curve does not account for the cell's charge.
 
-    `fidelity` is `{(cycle, step): ratio}` — what `quality.integral_fidelity`
-    returns per half-cycle — or a single float. The test is applied PER STEP,
-    because a half-cycle with a constant-voltage hold and one without behave
-    quite differently and a dataset average would hide it.
+    The test is applied PER STEP, because a half-cycle with a constant-voltage hold and one without behave quite
+    differently and a dataset average would hide it. Nothing is deleted: ``area_retention_trustworthy`` goes False and
+    ``area_withheld_reason`` says why, so a reader of the summary sees the number and the reason for doubting it side
+    by side. See ``INTEGRAL_FIDELITY_FLOOR``.
 
-    Nothing is deleted. `area_retention_trustworthy` goes False and
-    `area_withheld_reason` says why, so a reader of the summary sees the
-    number and the reason for doubting it side by side.
+    Parameters
+    ----------
+    tracking : Tracking
+        Its summary entries gain ``integral_fidelity``, ``area_retention_trustworthy`` and ``area_withheld_reason``,
+        and it records the median per step.
+    fidelity : Mapping[tuple[int, str], float] | float | None
+        ``{(cycle, step): ratio}`` — what ``quality.integral_fidelity`` returns per half-cycle — or a single float for
+        both steps. Non-finite ratios are ignored.
+    floor : float
+        Below this the curve is short of the delivered charge.
+    ceiling : float
+        Above this it carries more charge than the cell passed.
+
+    Returns
+    -------
+    list[str]
+        The summary keys marked untrustworthy.
     """
     if isinstance(fidelity, (int, float)):
         per_step = {"Charge": float(fidelity), "Discharge": float(fidelity)}
     else:
-        acc = {}
+        acc: dict[str, list[float]] = {}
         for (_cyc, step), f in (fidelity or {}).items():
             if np.isfinite(f):
                 acc.setdefault(str(step), []).append(float(f))
         per_step = {k: float(np.median(v)) for k, v in acc.items() if v}
     tracking.integral_fidelity = dict(per_step)
-    marked = []
+    marked: list[str] = []
     for k, sm in tracking.summary.items():
         f = per_step.get(sm.get("step"), np.nan)
         sm["integral_fidelity"] = f
