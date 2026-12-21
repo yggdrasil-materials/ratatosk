@@ -241,3 +241,39 @@ def test_auto_preprocess_params_user_overrides() -> None:
     assert params["spike_removal"] is True
     assert params["histogram_bin_mV"] == 5.0
     assert "unknown" not in params
+
+
+def test_remove_spikes_replaces_spike() -> None:
+    """A single outlier on a ramp is replaced by the median of its five-point window, [0.4, 0.45, 100, 0.55, 0.6]."""
+    series = pd.Series(np.linspace(0.0, 1.0, 21))
+    series[10] = 100.0
+    despiked, n_spikes = signal.remove_spikes(
+        series, window_size=5, threshold_multiplier=3.0
+    )
+    assert n_spikes == 1
+    assert despiked[10] == pytest.approx(0.55)
+    assert series[10] == 100.0  # input is not modified
+    np.testing.assert_array_equal(despiked.drop(10), series.drop(10))
+
+
+def test_remove_spikes_clean_series() -> None:
+    series = pd.Series(np.linspace(0.0, 1.0, 50))
+    despiked, n_spikes = signal.remove_spikes(series)
+    assert n_spikes == 0
+    pd.testing.assert_series_equal(despiked, series)
+
+
+def test_remove_spikes_constant_series() -> None:
+    """A constant region has zero MAD; the floor stops every point being called a spike."""
+    series = pd.Series(np.full(20, 3.0))
+    despiked, n_spikes = signal.remove_spikes(series)
+    assert n_spikes == 0
+    pd.testing.assert_series_equal(despiked, series)
+
+
+def test_remove_spikes_threshold() -> None:
+    """A larger threshold multiplier lets a moderate outlier through."""
+    series = pd.Series(np.linspace(0.0, 1.0, 21))
+    series[10] = 0.8
+    assert signal.remove_spikes(series, threshold_multiplier=3.0)[1] == 1
+    assert signal.remove_spikes(series, threshold_multiplier=1000.0)[1] == 0
