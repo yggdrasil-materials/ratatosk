@@ -200,3 +200,14 @@ def test_area() -> None:
     older = pd.DataFrame({"amplitude_area": [-3.0, "4"]})
     assert analyse._area(older).tolist() == [3.0, 4.0]
     assert analyse._area(frame.assign(area_in_window=np.nan)).tolist() == [3.0, 4.0]
+
+
+def test_countable_area() -> None:
+    frame = pd.DataFrame(
+        {
+            "band_at_width_bound": [False, True, np.nan],
+            "area_empty": [False, False, True],
+        }
+    )
+    assert analyse._countable_area(frame).tolist() == [True, False, False]
+    assert analyse._countable_area(pd.DataFrame(index=[0, 1])).tolist() == [True, True]

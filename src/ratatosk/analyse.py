@@ -812,8 +812,20 @@ def _area(df: pd.DataFrame) -> pd.Series:
 ATTRIBUTION_EXCLUDES = ("band_at_width_bound", "area_empty")
 
 
-def _countable_area(cd):
-    """Boolean mask: components whose area may be counted as capacity."""
+def _countable_area(cd: pd.DataFrame) -> pd.Series:
+    """
+    Mark the components whose area may be counted as capacity. See ``ATTRIBUTION_EXCLUDES``.
+
+    Parameters
+    ----------
+    cd : pd.DataFrame
+        Fitted components, with any of the exclusion flags.
+
+    Returns
+    -------
+    pd.Series
+        False where any exclusion flag is set (a missing flag counts as unset).
+    """
     keep = pd.Series(True, index=cd.index)
     for col in ATTRIBUTION_EXCLUDES:
         if col in cd.columns:
