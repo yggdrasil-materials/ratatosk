@@ -28,17 +28,19 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from ratatosk import fitting
+from ratatosk import fitting, quality
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from ratatosk.classes import Dataset
     from ratatosk.detect import Detection
     from ratatosk.signal import HalfCycleSignal
 
 __all__ = [
     "FittingResult",
     "reference_jobs",
+    "resolvability",
 ]
 
 
@@ -122,3 +124,49 @@ def reference_jobs(
         n_peaks - n_shoulders,
         n_peaks // max(len(jobs), 1),
     )
+
+
+def resolvability(
+    dataset: Dataset,
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+    detection: Detection,
+    profile: Mapping[str, object],
+    *,
+    verbose: bool = True,
+) -> dict[str, Any]:
+    """
+    Ask of the reference cycle whether there is anything here to decompose, and with what model.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset; its composition labels the material.
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        Every half-cycle's signal.
+    detection : Detection
+        The detected peaks and the reference cycle.
+    profile : Mapping[str, object]
+        The measured profile classification.
+    verbose : bool
+        Whether to report the verdict.
+
+    Returns
+    -------
+    dict[str, Any]
+        ``quality.assess_resolvability``'s verdict, reconciled across the material (here, this dataset alone).
+    """
+    jobs, shoulder_fraction, n_primaries, n_components = reference_jobs(
+        signals, detection, profile
+    )
+    name = str(dataset.name)
+    verdict_ = quality.assess_resolvability(
+        jobs,
+        shoulder_fraction=shoulder_fraction,
+        n_primaries=n_primaries,
+        n_components=n_components,
+        verbose=verbose,
+    )
+    reconciled = quality.reconcile_mechanisms(
+        {name: verdict_}, {name: str(dataset.composition or name)}, verbose=verbose
+    )
+    return reconciled[name]

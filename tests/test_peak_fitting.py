@@ -4,10 +4,17 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 
-from ratatosk import detect, peak_fitting, preprocess
+from ratatosk import detect, peak_fitting, preprocess, quality
 from ratatosk.signal import DqDvProfile, HalfCycleSignal
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from ratatosk import classes
 
 GRID = np.linspace(3.0, 4.2, 241)
 PROFILE: DqDvProfile = {
@@ -85,3 +92,16 @@ def test_reference_jobs() -> None:
         None,
         None,
     )
+
+
+def test_resolvability(make_dataset: Callable[..., classes.Dataset]) -> None:
+    preprocessed, found = _stages()
+    verdict = peak_fitting.resolvability(
+        make_dataset([{"Cycle": 1}]), preprocessed.signals, found, PROFILE
+    )
+    assert verdict["verdict"] in {
+        quality.RESOLVABILITY_RESOLVED,
+        quality.RESOLVABILITY_QUALIFIED,
+        quality.RESOLVABILITY_UNRESOLVED,
+    }
+    assert "model" in verdict
