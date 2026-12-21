@@ -465,8 +465,13 @@ class BandRegion(TypedDict, total=False):
 type BandSet = dict[str, list[BandRegion]]
 """A dataset's band regions by step, ordered by voltage."""
 
-type FitJob = tuple[npt.ArrayLike, npt.ArrayLike, FitSpec, tuple[int, str]]
-"""One half-cycle to fit: voltage, dQ/dV, the specification and its ``(cycle, step)``."""
+type FitJob = tuple[npt.ArrayLike, npt.ArrayLike, FitSpec, Any]
+"""
+One half-cycle to fit: voltage, dQ/dV, the specification and a key.
+
+The key is carried into the result untouched: a ``(cycle, step)`` in production, any label where a caller fits the same
+half-cycle several ways (the closure interval keys each fit by its position and baseline degree).
+"""
 
 
 def band_regions(
