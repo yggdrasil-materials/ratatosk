@@ -517,3 +517,126 @@ def test_flank_shoulders_smoothing_fails(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(detect, "savgol_filter", _refuse)
     signal = _gaussians(FLANK_VOLTAGE, (3.5, 10.0, 0.04), (3.6, 3.0, 0.02))
     assert not detect._flank_shoulders(FLANK_VOLTAGE, signal, [250])
+
+
+PEAK_COLUMNS = [
+    "peak_id",
+    "voltage",
+    "height",
+    "height_original",
+    "prominence",
+    "prominence_estimated",
+    "width_V",
+    "left_voltage",
+    "right_voltage",
+    "peak_index",
+    "is_shoulder",
+    "is_truncated",
+    "peaks_capped",
+]
+
+
+def test_detect_peaks_single_two_peaks() -> None:
+    dqdv = _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.03), (3.7, 5.0, 0.03))
+    peaks = detect.detect_peaks_single(FLANK_VOLTAGE, dqdv)
+    assert list(peaks.columns) == PEAK_COLUMNS
+    assert peaks["voltage"].tolist() == pytest.approx([3.3, 3.7])
+    assert peaks["peak_id"].tolist() == [1, 2]
+    assert peaks["width_V"].tolist() == pytest.approx([2.3548 * 0.03] * 2, rel=0.05)
+    assert not peaks["is_shoulder"].any()
+    assert not peaks["is_truncated"].any()
+    assert not peaks["prominence_estimated"].any()
+    assert not peaks["peaks_capped"].any()
+
+
+def test_detect_peaks_single_orientation() -> None:
+    """A negative lobe is found by its own area, with height of the oriented curve and the original sign kept."""
+    dqdv = -_gaussians(FLANK_VOLTAGE, (3.5, 10.0, 0.03))
+    peaks = detect.detect_peaks_single(FLANK_VOLTAGE, dqdv)
+    assert peaks["height"].tolist() == pytest.approx([10.0], rel=1e-3)
+    assert peaks["height_original"].tolist() == pytest.approx([-10.0], rel=1e-3)
+    # Told to take the lobe as it is, there is no maximum to find.
+    assert detect.detect_peaks_single(FLANK_VOLTAGE, dqdv, orientation=1.0).empty
+
+
+def test_detect_peaks_single_shoulder() -> None:
+    dqdv = _gaussians(FLANK_VOLTAGE, (3.5, 10.0, 0.04), (3.6, 3.0, 0.02))
+    peaks = detect.detect_peaks_single(FLANK_VOLTAGE, dqdv)
+    shoulders = peaks[peaks["is_shoulder"]]
+    assert shoulders["voltage"].tolist() == pytest.approx([3.6], abs=0.01)
+    assert shoulders["prominence_estimated"].all()
+    assert (shoulders["width_V"] > 0).all()
+    assert not detect.detect_peaks_single(
+        FLANK_VOLTAGE, dqdv, shoulder_detection=False
+    )["is_shoulder"].any()
+
+
+def test_detect_peaks_single_truncated() -> None:
+    """
+    A peak whose half-maximum falls within the edge tolerance of the window is kept and flagged.
+
+    The half-maximum is measured from the peak's prominence base, which on a clipped flank is the window's last
+    sample, so a flank reaches the edge only for a peak sitting right against it.
+    """
+    dqdv = _gaussians(FLANK_VOLTAGE, (3.996, 10.0, 0.006), (3.4, 10.0, 0.03))
+    peaks = detect.detect_peaks_single(FLANK_VOLTAGE, dqdv)
+    assert peaks["is_truncated"].tolist() == [False, True]
+
+
+def test_detect_peaks_single_nan_safe() -> None:
+    dqdv = _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.03), (3.7, 5.0, 0.03))
+    dqdv[10] = np.nan
+    assert detect.detect_peaks_single(FLANK_VOLTAGE, dqdv)[
+        "voltage"
+    ].tolist() == pytest.approx([3.3, 3.7])
+
+
+def test_detect_peaks_single_rescues_curve_maximum() -> None:
+    """A maximum too narrow for the width gate is still a peak."""
+    dqdv = _gaussians(FLANK_VOLTAGE, (3.5, 10.0, 0.002))
+    peaks = detect.detect_peaks_single(
+        FLANK_VOLTAGE, dqdv, min_width_mV=50, local_prominence=False
+    )
+    assert peaks["voltage"].tolist() == pytest.approx([3.5])
+
+
+def test_detect_peaks_single_capped() -> None:
+    centres = [3.05 + 0.06 * k for k in range(15)]
+    dqdv = _gaussians(
+        FLANK_VOLTAGE, *[(c, 5.0 + k, 0.01) for k, c in enumerate(centres)]
+    )
+    peaks = detect.detect_peaks_single(FLANK_VOLTAGE, dqdv)
+    assert len(peaks) == detect.MAX_PEAKS_PER_HALF_CYCLE
+    assert peaks["peaks_capped"].all()
+    assert peaks["peak_id"].tolist() == list(
+        range(1, detect.MAX_PEAKS_PER_HALF_CYCLE + 1)
+    )
+    assert peaks["voltage"].is_monotonic_increasing
+
+
+def test_detect_peaks_single_noise_floor() -> None:
+    """A small bump no taller than the local noise is not a peak; the tallest feature always is."""
+    rng = np.random.default_rng(7)
+    dqdv = _gaussians(FLANK_VOLTAGE, (3.3, 100.0, 0.03), (3.7, 1.5, 0.01))
+    dqdv[300:] += rng.normal(0.0, 0.5, FLANK_VOLTAGE.size - 300)
+    peaks = detect.detect_peaks_single(
+        FLANK_VOLTAGE, dqdv, local_prominence=False, shoulder_detection=False
+    )
+    assert peaks["voltage"].tolist() == pytest.approx([3.3])
+
+
+@pytest.mark.parametrize(
+    ("voltage", "dqdv"),
+    [
+        pytest.param(np.linspace(3.0, 4.0, 9), np.ones(9), id="too short"),
+        pytest.param(FLANK_VOLTAGE, np.ones(FLANK_VOLTAGE.size), id="flat"),
+    ],
+)
+def test_detect_peaks_single_empty(voltage: np.ndarray, dqdv: np.ndarray) -> None:
+    assert detect.detect_peaks_single(voltage, dqdv).empty
+
+
+def test_detect_peaks_single_all_nan() -> None:
+    dqdv = np.full(FLANK_VOLTAGE.size, np.nan)
+    with pytest.warns(RuntimeWarning, match="All-NaN slice"):
+        assert detect.detect_peaks_single(FLANK_VOLTAGE, dqdv).empty

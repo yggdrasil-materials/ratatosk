@@ -1343,32 +1343,77 @@ def _flank_shoulders(
 
 
 def detect_peaks_single(
-    voltage,
-    dqdv,
-    orientation=None,
-    prominence_fraction=DEFAULT_PROMINENCE_FRACTION,
-    min_distance_mV=DEFAULT_MIN_DISTANCE_MV,
-    min_width_mV=DEFAULT_MIN_WIDTH_MV,
-    shoulder_detection=SHOULDER_DETECTION,
-    shoulder_min_separation_mV=SHOULDER_MIN_SEPARATION_MV,
-    shoulder_height_fraction=SHOULDER_HEIGHT_FRACTION,
-    shoulder_d2_prominence_fraction=SHOULDER_D2_PROMINENCE_FRACTION,
-    edge_exclusion_mV=EDGE_EXCLUSION_MV,
-    truncation_visible_fraction=TRUNCATION_VISIBLE_FRACTION,
-    local_prominence=LOCAL_PROMINENCE,
-    local_prominence_fraction=LOCAL_PROMINENCE_FRACTION,
-    min_height_fraction=MIN_HEIGHT_FRACTION,
-):
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    orientation: float | None = None,
+    prominence_fraction: float = DEFAULT_PROMINENCE_FRACTION,
+    min_distance_mV: float = DEFAULT_MIN_DISTANCE_MV,  # pylint: disable=invalid-name
+    min_width_mV: float = DEFAULT_MIN_WIDTH_MV,  # pylint: disable=invalid-name
+    shoulder_detection: bool = SHOULDER_DETECTION,
+    shoulder_min_separation_mV: float = SHOULDER_MIN_SEPARATION_MV,  # pylint: disable=invalid-name
+    shoulder_height_fraction: float = SHOULDER_HEIGHT_FRACTION,
+    shoulder_d2_prominence_fraction: float = SHOULDER_D2_PROMINENCE_FRACTION,
+    edge_exclusion_mV: float = EDGE_EXCLUSION_MV,  # pylint: disable=invalid-name
+    truncation_visible_fraction: float = TRUNCATION_VISIBLE_FRACTION,
+    local_prominence: bool = LOCAL_PROMINENCE,
+    local_prominence_fraction: float = LOCAL_PROMINENCE_FRACTION,
+    min_height_fraction: float = MIN_HEIGHT_FRACTION,
+) -> pd.DataFrame:
     """
-    Detect peaks in a single half-cycle with shoulder detection, dedup,
-    and truncation handling.
-    Peaks near the voltage window edge are assessed using half-width
-    asymmetry. If ≥ truncation_visible_fraction of the expected peak is
-    present, the peak is retained with is_truncated=True. Below this,
-    it is discarded. This produces consistent detection across cycles
-    for features that shift into or out of the voltage window.
+    Detect the peaks of a single half-cycle's dQ/dV, with shoulders, deduplication and truncation handling.
+
+    The curve is oriented by the sign of its own area (the net charge passed), not by its step label. Primaries come
+    from ``find_peaks`` on a fraction of the curve's range, rescued where a feature is prominent relative to its own
+    height (``local_prominence``); shoulders come from the flanks of those primaries (``_flank_shoulders``). Peaks near
+    the voltage window edge are assessed by half-width asymmetry and flagged ``is_truncated``. The tallest point of the
+    curve is always a peak (``_ensure_curve_maximum``), duplicates are removed, candidates indistinguishable from noise
+    are dropped (``NOISE_FLOOR``) and at most ``MAX_PEAKS_PER_HALF_CYCLE`` are kept, the most prominent.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The voltage grid, in volts.
+    dqdv : npt.ArrayLike
+        The dQ/dV on that grid.
+    orientation : float | None
+        Positive to take peaks of ``dqdv`` as they are, negative to negate it first; measured from the curve when None.
+    prominence_fraction : float
+        Least prominence of a primary, as a fraction of the curve's range.
+    min_distance_mV : float
+        Least separation of two primaries.
+    min_width_mV : float
+        Least width of a primary.
+    shoulder_detection : bool
+        Whether to look for shoulders at all.
+    shoulder_min_separation_mV : float
+        Least separation of a shoulder from its parent, from the flank's ends, and from any peak it is deduplicated
+        against.
+    shoulder_height_fraction : float
+        Least height of a shoulder, as a fraction of its parent's (see ``_flank_shoulders``).
+    shoulder_d2_prominence_fraction : float
+        Least second-derivative prominence of a shoulder (see ``_flank_shoulders``).
+    edge_exclusion_mV : float
+        Shoulders within this distance of either end of the window are ignored.
+    truncation_visible_fraction : float
+        Least visible fraction of an edge peak not to be counted as mostly missing (see ``_assess_truncation``).
+    local_prominence : bool
+        Whether to run the scale-free rescue pass.
+    local_prominence_fraction : float
+        Least prominence of a rescued peak, as a fraction of its own height.
+    min_height_fraction : float
+        Least height of a rescued peak, as a fraction of the curve's maximum.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per peak, sorted by voltage and numbered from 1, with columns ``peak_id``, ``voltage``, ``height`` (of
+        the oriented curve), ``height_original`` (of ``dqdv``), ``prominence``, ``prominence_estimated``, ``width_V``,
+        ``left_voltage``, ``right_voltage``, ``peak_index``, ``is_shoulder``, ``is_truncated`` and ``peaks_capped``.
+        Empty for a curve shorter than 10 samples or with no range.
     """
-    if len(voltage) < 10:
+    voltage = np.asarray(voltage, float)
+    dqdv = np.asarray(dqdv, float)
+    if voltage.size < 10:
         return pd.DataFrame()
 
     # 1.8.7 wrote `-dqdv if step == 'Discharge' else dqdv`, taking the sign
@@ -1446,7 +1491,7 @@ def detect_peaks_single(
         if len(_all_idx):
             _hmax = float(np.nanmax(signal))
             _keep = []
-            for _i, _p in zip(_all_idx, _all_props["prominences"]):
+            for _i, _p in zip(_all_idx, _all_props["prominences"], strict=True):
                 if _i in peak_indices:
                     continue
                 _h = float(signal[_i])
@@ -1481,50 +1526,17 @@ def detect_peaks_single(
     #  peaks here whose voltage is within a few mV of data_v_min/data_v_max.)
 
     # === PASS 2: Second-derivative shoulder detection ===
-    #
-    # KNOWN DEFECTIVE, AND LEFT ALONE UNTIL IT CAN BE FIXED PROPERLY. Three
-    # faults are established by inspection of the curves (not by summary
-    # statistics, which hid all three):
-    #
-    # 1. SHOULDERS ARE PLACED IN VALLEYS. On the NNM triplicate a marker lands
-    #    in the trough BETWEEN two peaks — 3.47 V on charge, 3.37 V on
-    #    discharge — in most cycles. A trough is not a shoulder of anything.
-    #    Because a trough sits at the same voltage every cycle it also scores
-    #    as highly "persistent", so a persistence test cannot catch it.
-    #
-    # 2. BOTH GATES ARE GLOBAL. The height floor is a fraction of the TALLEST
-    #    peak and the d2 prominence is scaled to the whole curve's range. On a
-    #    layered oxide the tallest charge peak is a median of 7.6x the
-    #    smallest, so a clear shoulder on a small feature is judged against a
-    #    peak seven times taller. Making the floor local (a fraction of the
-    #    NEAREST primary) was tried and measurably found more candidates —
-    #    but most of the extra ones were valleys, so it amplified fault 1 and
-    #    was reverted.
-    #
-    # 3. A REAL FEATURE FLICKERS BETWEEN CLASSES. The ~3.13 V discharge
-    #    feature of NNM cell C is a PRIMARY at cycle 30, ABSENT at cycle 40,
-    #    and reappears as a shoulder only if the d2 threshold is dropped
-    #    eightfold. Its prominence sits near two different global thresholds
-    #    and crosses them as neighbouring peaks grow. That is the root cause
-    #    of the cycle-to-cycle instability, and it is in the PRIMARY pass as
-    #    much as here.
-    #
-    # A correct pass would find the primaries first, then ask of each one
-    # whether its own flanks carry either a bulge or an incompletely resolved
-    # second peak, judged against that peak's own prominence and its own local
-    # baseline — and would require the candidate to be ON a flank, which is
-    # the check whose absence causes fault 1. See the audit note.
     # Shoulders, found on the flanks of the primaries just detected, judged
     # against each primary's own height and its own flank. See
     # `_flank_shoulders` for the three faults of the global pass this
     # replaced.
     shoulder_indices = []
-    shoulder_sigma_V = {}
+    shoulder_sigma_v: dict[int, float] = {}
     if shoulder_detection:
         _pairs = _flank_shoulders(
             voltage,
             signal,
-            peak_indices,
+            [int(i) for i in peak_indices],
             min_separation_mV=shoulder_min_separation_mV,
             height_fraction=shoulder_height_fraction,
             d2_prominence_fraction=shoulder_d2_prominence_fraction,
@@ -1537,7 +1549,7 @@ def detect_peaks_single(
         _vstep = (
             float(np.mean(np.abs(np.diff(voltage)))) if len(voltage) > 1 else np.nan
         )
-        shoulder_sigma_V = {
+        shoulder_sigma_v = {
             i: (sg * _vstep if np.isfinite(sg) else np.nan) for i, sg in _pairs
         }
         # A shoulder that coincides with a primary is not a second feature.
@@ -1598,9 +1610,9 @@ def detect_peaks_single(
             wr = peak_widths(signal, all_indices, rel_height=0.5)
         left_v_arr = np.interp(wr[2], np.arange(len(voltage)), voltage)
         right_v_arr = np.interp(wr[3], np.arange(len(voltage)), voltage)
-        width_V = right_v_arr - left_v_arr
-    except Exception:
-        width_V = np.full(len(all_indices), 0.05)
+        width_v = right_v_arr - left_v_arr
+    except ValueError:
+        width_v = np.full(len(all_indices), 0.05)
         left_v_arr = voltage[all_indices] - 0.025
         right_v_arr = voltage[all_indices] + 0.025
 
@@ -1612,16 +1624,16 @@ def detect_peaks_single(
     # ARE shoulders. `_shoulder_sigma` measures it from the second
     # derivative's own sign changes, which sit at centre +/- sigma for a
     # Gaussian; FWHM = 2*sigma for the pseudo-Voigt this pipeline fits.
-    if shoulder_sigma_V:
-        width_V = np.asarray(width_V, float).copy()
+    if shoulder_sigma_v:
+        width_v = np.asarray(width_v, float).copy()
         for _k, _ix in enumerate(all_indices):
-            _sg = shoulder_sigma_V.get(int(_ix), np.nan)
+            _sg = shoulder_sigma_v.get(int(_ix), np.nan)
             if (
                 np.isfinite(_sg)
                 and _sg > 0
-                and not (np.isfinite(width_V[_k]) and width_V[_k] > 0)
+                and not (np.isfinite(width_v[_k]) and width_v[_k] > 0)
             ):
-                width_V[_k] = 2.0 * _sg
+                width_v[_k] = 2.0 * _sg
                 left_v_arr[_k] = voltage[_ix] - _sg
                 right_v_arr[_k] = voltage[_ix] + _sg
 
@@ -1668,11 +1680,13 @@ def detect_peaks_single(
     all_indices = all_indices[keep_mask]
     left_v_arr = left_v_arr[keep_mask]
     right_v_arr = right_v_arr[keep_mask]
-    width_V = width_V[keep_mask]
-    prom_array = [p for p, k in zip(prom_array, keep_mask) if k]
-    prom_estimated = [e for e, k in zip(prom_estimated, keep_mask) if k]
-    is_shoulder = [s for s, k in zip(is_shoulder, keep_mask) if k]
-    is_truncated_list = [t for t, k in zip(is_truncated_list, keep_mask) if k]
+    width_v = width_v[keep_mask]
+    prom_array = [p for p, k in zip(prom_array, keep_mask, strict=True) if k]
+    prom_estimated = [e for e, k in zip(prom_estimated, keep_mask, strict=True) if k]
+    is_shoulder = [s for s, k in zip(is_shoulder, keep_mask, strict=True) if k]
+    is_truncated_list = [
+        t for t, k in zip(is_truncated_list, keep_mask, strict=True) if k
+    ]
 
     peaks_df = pd.DataFrame(
         {
@@ -1684,7 +1698,7 @@ def detect_peaks_single(
             # False = measured by find_peaks; True = a shoulder's placeholder,
             # 10% of its height, kept only so shoulders can be ranked.
             "prominence_estimated": prom_estimated,
-            "width_V": width_V,
+            "width_V": width_v,
             "left_voltage": left_v_arr,
             "right_voltage": right_v_arr,
             "peak_index": all_indices,
@@ -1700,9 +1714,11 @@ def detect_peaks_single(
     # deduplication, because the fabricated shoulder prominence is what ranks
     # a peak there, and a promoted peak's remeasured prominence is the number
     # that should decide.
-    peaks_df = _ensure_curve_maximum(
+    with_maximum = _ensure_curve_maximum(
         peaks_df, voltage, signal, min_distance_mV=min_distance_mV
     )
+    if with_maximum is not None:
+        peaks_df = with_maximum
 
     # === DEDUPLICATION ===
     peaks_df = _deduplicate_peaks(
