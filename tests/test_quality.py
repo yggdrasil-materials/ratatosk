@@ -655,3 +655,92 @@ def test_describe_fidelity_cases(
 
 def test_describe_fidelity_limits() -> None:
     assert "below 0.99" in quality.describe_fidelity({(1, "Charge"): 0.98}, floor=0.99)
+
+
+def _record(ape: float, rmse: float) -> quality.Reconstruction:
+    """
+    Build a reconstruction result.
+
+    Parameters
+    ----------
+    ape : float
+        Its capacity error, in percent.
+    rmse : float
+        Its voltage error, in volts.
+
+    Returns
+    -------
+    quality.Reconstruction
+        The result.
+    """
+    return {
+        "ape_pct": ape,
+        "rmse_V": rmse,
+        "q_reconstructed": 100.0,
+        "q_measured": 100.0,
+        "n": 50,
+    }
+
+
+def test_describe_reconstruction() -> None:
+    text = _flat(
+        quality.describe_reconstruction(
+            [_record(0.5, 0.01), _record(1.5, 0.03)],
+            method="histogram",
+            window=(3.0, 4.0),
+            bin_widths=[5.0, 5.0, 8.0, np.nan],
+            empty_fraction=0.6,
+        )
+    )
+    assert "bin width 5 mV median 5-8 mV; widened on 1 of 3 half-cycles" in text
+    assert "bins with no charge 60%" in text
+    assert "Expected on a flat plateau" in text
+    assert (
+        "reconstruction 1.00% APE voltage RMSE 20 mV = 2.0% of the window, median over 2 half-cycles"
+        in text
+    )
+    assert "the curve integrates back to the measured capacity" in text
+
+
+@pytest.mark.parametrize(
+    ("record", "method", "expected"),
+    [
+        pytest.param(
+            _record(10.0, 0.01),
+            "derivative",
+            'Try DQDV_COMPUTATION = "histogram"',
+            id="charge lost",
+        ),
+        pytest.param(
+            _record(10.0, 0.01),
+            "histogram",
+            "does not account for the cell's charge",
+            id="histogram",
+        ),
+        pytest.param(
+            _record(0.5, 0.2),
+            "histogram",
+            "places charge at voltages the cell did not visit",
+            id="voltage",
+        ),
+    ],
+)
+def test_describe_reconstruction_cautions(
+    record: quality.Reconstruction, method: str, expected: str
+) -> None:
+    assert expected in _flat(
+        quality.describe_reconstruction([record], method=method, window=(3.0, 4.0))
+    )
+
+
+def test_describe_reconstruction_edges() -> None:
+    assert "not measured" in quality.describe_reconstruction(
+        [], method="histogram", window=None
+    )
+    same = _flat(
+        quality.describe_reconstruction(
+            [_record(0.5, 0.01)], method="histogram", window=None, bin_widths=[5.0]
+        )
+    )
+    assert "bin width 5 mV the same on every half-cycle" in same
+    assert "of the window" not in same

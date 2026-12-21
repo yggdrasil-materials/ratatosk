@@ -1734,17 +1734,39 @@ def describe_fidelity(
 
 
 def describe_reconstruction(
-    records, *, method, window, bin_widths=None, empty_fraction=None
-):
+    records: Sequence[Reconstruction],
+    *,
+    method: str,
+    window: tuple[float, float] | None,
+    bin_widths: npt.ArrayLike | None = None,
+    empty_fraction: float | None = None,
+) -> str:
     """
     Say whether the curve gives the voltage curve back, and what it cost.
 
-    `records` are `voltage_reconstruction` results for one dataset, `window`
-    is the (lo, hi) the curve was computed on, and `bin_widths` the width
-    each half-cycle was ACTUALLY binned at — not the one that was asked for.
-    Those differ, often: on P3 cell A, 354 of 364 half-cycles were widened
-    from the requested 5 mV, to a median of 7.9 and a worst of 198, and
-    nothing said so while the manifest recorded "5.0".
+    The bin width reported is the width each half-cycle was ACTUALLY binned at — not the one that was asked for. Those
+    differ, often: on P3 cell A, 354 of 364 half-cycles were widened from the requested 5 mV, to a median of 7.9 and a
+    worst of 198, and nothing said so while the manifest recorded "5.0".
+
+    Parameters
+    ----------
+    records : Sequence[Reconstruction]
+        The `voltage_reconstruction` results for one dataset.
+    method : str
+        The dQ/dV path, ``"histogram"`` or ``"derivative"``; the derivative is pointed at the histogram when the charge
+        is not accounted for.
+    window : tuple[float, float] | None
+        The ``(lo, hi)`` voltage window the curves were computed on.
+    bin_widths : npt.ArrayLike | None
+        The bin width each half-cycle was binned at, in mV.
+    empty_fraction : float | None
+        The share of bins with no charge.
+
+    Returns
+    -------
+    str
+        The block: the bin widths and empty bins where known, the median reconstruction errors, and the verdict; a
+        single line where nothing was measured.
     """
     out = []
     if not records:
@@ -1762,11 +1784,8 @@ def describe_reconstruction(
     span = float(window[1] - window[0]) if window else float("nan")
     frac = rmse / span if span and np.isfinite(span) and span > 0 else np.nan
 
-    if bin_widths is not None and len(bin_widths):
-        w = np.asarray(bin_widths, float)
-        w = w[np.isfinite(w)]
-    else:
-        w = np.empty(0)
+    w = np.empty(0) if bin_widths is None else np.asarray(bin_widths, float).ravel()
+    w = w[np.isfinite(w)]
     if w.size:
         if w.max() - w.min() < 1e-9:
             out.append(
