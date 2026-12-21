@@ -68,6 +68,7 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
     import pandas as pd
+    from lmfit import Parameters
 
 __all__ = [
     "FIT_TOLERANCE",
@@ -2426,33 +2427,73 @@ def calibrate_shape(
     }
 
 
-def build_model(voltage, dqdv, spec: FitSpec):
+def build_model(
+    voltage: npt.ArrayLike, dqdv: npt.ArrayLike, spec: FitSpec
+) -> tuple[_LMModel, Parameters]:
     """
-    Compose the pseudo-Voigt sum and its baseline. Pure; no fitting.
+    Compose the pseudo-Voigt sum and its baseline, with every parameter's start, bounds and ties. Pure; no fitting.
 
-    Parameters are created from the COMPOSITE model, not merged from the
-    components. That is not a style choice: lmfit validates the supplied
-    Parameters against the composite's `param_names`, and a Parameters object
-    assembled component-by-component fails that check once the derived
-    `fwhm`/`height` entries are removed. Building from the composite and then
-    deleting works, because the composite is the thing being validated.
+    Each component is a bare pseudo-Voigt, a band (`rect_pseudo_voigt`) where any component may be one, or the split
+    lineshape (`asym_rect_pseudo_voigt`) where the spec asks for asymmetry. A centre is free within ``centre_tol`` of
+    its seed, within half the distance to its neighbour (so two components cannot trade places) and within the data's
+    window; a seeded width or area starts a little inside its bounds rather than on them. Shoulders are tied to their
+    parent's width by one shared ratio, the mixing fraction is held or shared, and the asymmetry ratio is shared or
+    confined to components near the window's edge.
+
+    Parameters are created from the COMPOSITE model, not merged from the components. That is not a style choice: lmfit
+    validates the supplied Parameters against the composite's ``param_names``, and a Parameters object assembled
+    component-by-component fails that check once the derived ``fwhm``/``height`` entries are removed. Building from
+    the composite and then deleting works, because the composite is the thing being validated.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The voltage grid, in volts.
+    dqdv : npt.ArrayLike
+        The dQ/dV on that grid; its magnitude is fitted.
+    spec : FitSpec
+        The half-cycle's specification, with at least one centre.
+
+    Returns
+    -------
+    model : lmfit.Model
+        The composite model.
+    params : lmfit.Parameters
+        Its parameters.
+
+    Raises
+    ------
+    ValueError
+        If the spec has no centres.
+
+    Notes
+    -----
+    A SINGLE bare pseudo-Voigt with no baseline is not a composite, and deleting its derived ``fwhm``/``height``
+    leaves Parameters lmfit then refuses, so such a half-cycle cannot be fitted. Kept as the 1.9.0.75 notebook behaves,
+    for parity; every profile has had no baseline since 1.9.0.56, so this is any one-peak half-cycle of a mechanism
+    without bands or asymmetry.
     """
     v = np.asarray(voltage, float)
     y = np.abs(np.asarray(dqdv, float))
 
     _use_band = np.any(np.asarray(_band_ceilings(spec), float) > 0.0)
     _use_asym = bool(getattr(spec, "asymmetry", False))
-    model = None
+    if len(spec.centres) == 0:
+        message = "a model needs at least one centre"
+        raise ValueError(message)
+    parts: list[_LMModel] = []
     for i in range(len(spec.centres)):
         if _use_asym:
             # Subsumes the band: `asym_rect_pseudo_voigt` carries `width` too,
             # and `width` is simply held at zero when bands are off.
-            m = _LMModel(asym_rect_pseudo_voigt, prefix=f"p{i}_")
+            parts.append(_LMModel(asym_rect_pseudo_voigt, prefix=f"p{i}_"))
         elif _use_band:
-            m = _LMModel(rect_pseudo_voigt, prefix=f"p{i}_")
+            parts.append(_LMModel(rect_pseudo_voigt, prefix=f"p{i}_"))
         else:
-            m = PseudoVoigtModel(prefix=f"p{i}_")
-        model = m if model is None else model + m
+            parts.append(PseudoVoigtModel(prefix=f"p{i}_"))
+    model = parts[0]
+    for part in parts[1:]:
+        model = model + part
 
     baseline = None
     if spec.baseline_degree is not None:

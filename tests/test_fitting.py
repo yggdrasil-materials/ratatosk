@@ -668,3 +668,106 @@ def test_log_shape_ratio(
     assert "shoulder ratio k" in caplog.text
     assert "(pinned at a bound)" in _said(caplog)
     assert expected in _said(caplog)
+
+
+def test_build_model_peaks() -> None:
+    """Two bare peaks: each centre free within half the gap to its neighbour, one shared mixing fraction."""
+    curve = _shelf_curve()
+    model, params = fitting.build_model(
+        GRID, curve, fitting.FitSpec([3.4, 3.44, 3.8], baseline_degree=None)
+    )
+    assert model.param_names == [
+        f"p{i}_{n}"
+        for i in range(3)
+        for n in ("amplitude", "center", "sigma", "fraction")
+    ]
+    assert (params["p0_center"].min, params["p0_center"].max) == pytest.approx(
+        (3.38, 3.42)
+    )
+    assert (params["p1_center"].min, params["p1_center"].max) == pytest.approx(
+        (3.42, 3.46)
+    )
+    assert (params["p2_center"].min, params["p2_center"].max) == pytest.approx(
+        (3.73, 3.87)
+    )
+    assert params["p0_sigma"].value == pytest.approx(0.02)
+    assert (params["p0_sigma"].min, params["p0_sigma"].max) == (0.003, 0.2)
+    assert params["p0_amplitude"].value == pytest.approx(0.05 * curve.max())
+    assert params["p1_fraction"].expr == "eta"
+    assert "p0_fwhm" not in params
+    assert "p0_height" not in params
+
+
+def test_build_model_seeds_and_window() -> None:
+    """A seeded width starts inside its bounds; a seed outside the data is pulled to its edge."""
+    spec = fitting.FitSpec(
+        [2.9, 3.6], baseline_degree=1, sigma0=[0.003, 0.05], amp0=[2.0, np.nan]
+    )
+    model, params = fitting.build_model(GRID, _shelf_curve(), spec)
+    assert "bg_c1" in model.param_names
+    assert params["p0_center"].value == 3.0
+    assert params["p0_center"].min == 3.0
+    assert params["p0_sigma"].value == pytest.approx(
+        0.003 * (1 + fitting._SEED_BOUND_MARGIN)
+    )
+    assert params["p1_sigma"].value == 0.05
+    assert params["p0_amplitude"].value == 2.0
+    assert params["p1_amplitude"].value == pytest.approx(0.05 * _shelf_curve().max())
+
+
+def test_build_model_shoulder_and_held_shape() -> None:
+    spec = fitting.FitSpec(
+        [3.4, 3.46], baseline_degree=None, shoulder_of=[None, 0], fraction=0.3
+    )
+    _model, params = fitting.build_model(GRID, _shelf_curve(), spec)
+    assert params["sh_k"].value == fitting.SHOULDER_SIGMA_RATIO_INIT
+    assert params["sh_k"].vary
+    assert params["p1_sigma"].expr == "sh_k * p0_sigma"
+    assert params["p0_fraction"].value == 0.3
+    assert not params["p0_fraction"].vary
+    held = fitting.FitSpec(
+        [3.4, 3.46], baseline_degree=None, shoulder_of=[None, 0], sigma_ratio=0.5
+    )
+    _model, params = fitting.build_model(GRID, _shelf_curve(), held)
+    assert (params["sh_k"].value, params["sh_k"].vary) == (0.5, False)
+
+
+def test_build_model_band() -> None:
+    spec = fitting.FitSpec([3.4, 3.95], baseline_degree=None, band_width_max=[0.0, 0.3])
+    model, params = fitting.build_model(GRID, _shelf_curve(), spec)
+    assert "p1_width" in model.param_names
+    assert (params["p0_width"].value, params["p0_width"].vary) == (0.0, False)
+    assert params["p1_width"].max == 0.3
+    assert 0.0 < params["p1_width"].value < 0.3
+
+
+@pytest.mark.parametrize("edge_only", [False, True])
+def test_build_model_asymmetry(edge_only: bool) -> None:
+    spec = fitting.FitSpec(
+        [3.05, 3.6], baseline_degree=None, asymmetry=True, asymmetry_edge_only=edge_only
+    )
+    model, params = fitting.build_model(GRID, _shelf_curve(), spec)
+    assert "p0_sigma_r" in model.param_names
+    assert (params["p0_width"].value, params["p0_width"].vary) == (0.0, False)
+    if edge_only:
+        assert params["p0_sigma_r"].expr is None
+        assert params["p1_sigma_r"].expr == "p1_sigma"
+    else:
+        assert params["p1_sigma_r"].expr == "asym_k * p1_sigma"
+
+
+def test_build_model_no_centres() -> None:
+    with pytest.raises(ValueError, match="at least one centre"):
+        fitting.build_model(GRID, _shelf_curve(), fitting.FitSpec([]))
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="a single bare pseudo-Voigt without a baseline is not a composite, so deleting its derived fwhm/height "
+    "leaves Parameters lmfit refuses; kept as the 1.9.0.75 notebook behaves, for parity",
+)
+def test_fit_single_bare_peak() -> None:
+    spec = fitting.spec_for_profile([3.4], "broad")
+    assert fitting.fit_half_cycle(GRID, _shelf_curve(), spec, key=(1, "Charge"))[
+        "success"
+    ]
