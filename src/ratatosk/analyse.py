@@ -94,6 +94,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ATTRIBUTION_WITHHOLD_ABOVE",
+    "EARLY_TERMINATION_COLUMNS",
     "INTEGRAL_FIDELITY_CEILING",
     "PAIR_MAX_SEPARATION_MV",
     "PLATEAU_DQDV_FRACTION",
@@ -4118,33 +4119,54 @@ def half_cycles_in_progress(
     )
 
 
-def early_terminations(dataset, *, tol_mv=None, checked=None) -> pd.DataFrame:
-    """
-    Half-cycles that stopped short of the cut-off but were NOT caught in
-    flight — a fault, not a snapshot. See TERMINATION_DURATION_FRACTION.
+EARLY_TERMINATION_COLUMNS = (
+    "cycle",
+    "step",
+    "v_end",
+    "v_limit",
+    "short_mV",
+    "duration_frac",
+    "termination_class",
+    "is_last",
+)
+"""The columns of `early_terminations`: what a reader needs to judge a half-cycle that stopped short."""
 
-    Returns the subset of `termination_check`'s frame worth reporting, with
-    the columns a reader needs to judge it: how far short, how long it ran
-    against its peers, and the cycler's own reason where it wrote one.
+
+def early_terminations(
+    dataset: Dataset,
+    *,
+    tol_mv: float | None = None,
+    checked: pd.DataFrame | None = None,
+) -> pd.DataFrame:
     """
-    T = termination_check(dataset, tol_mv=tol_mv) if checked is None else checked
-    if T.empty:
-        return T
-    bad = T[
-        ~T["reached"].astype(bool)
-        & ~T["termination_class"].astype(str).str.startswith("still running")
+    Find half-cycles that stopped short of the cut-off but were NOT caught in flight — a fault, not a snapshot.
+
+    See ``TERMINATION_DURATION_FRACTION``.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset.
+    tol_mv : float | None
+        Passed to `termination_check` when ``checked`` is None.
+    checked : pd.DataFrame | None
+        This dataset's `termination_check` frame, if already computed.
+
+    Returns
+    -------
+    pd.DataFrame
+        The rows of `termination_check` worth reporting, with the ``EARLY_TERMINATION_COLUMNS`` it has.
+    """
+    table = termination_check(dataset, tol_mv=tol_mv) if checked is None else checked
+    if table.empty:
+        return table
+    bad = table[
+        ~table["reached"].astype(bool)
+        & ~table["termination_class"].astype(str).str.startswith("still running")
     ]
-    cols = [
-        "cycle",
-        "step",
-        "v_end",
-        "v_limit",
-        "short_mV",
-        "duration_frac",
-        "termination_class",
-        "is_last",
-    ]
-    return bad[[c for c in cols if c in bad.columns]].reset_index(drop=True)
+    return bad[[c for c in EARLY_TERMINATION_COLUMNS if c in bad.columns]].reset_index(
+        drop=True
+    )
 
 
 def integrity_report(

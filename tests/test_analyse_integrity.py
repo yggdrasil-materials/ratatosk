@@ -828,3 +828,19 @@ def test_half_cycles_in_progress_empty(
         set(),
         "no half-cycles to judge",
     )
+
+
+def test_early_terminations(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """Only half-cycles that stopped short without being caught by the export are reported."""
+    rows = _cycling_rows(
+        ends={(2, "Charge"): 4.0, (4, "Discharge"): 3.6}, records={(4, "Discharge"): 10}
+    )
+    early = analyse.early_terminations(make_dataset(rows))
+    assert list(early.columns) == list(analyse.EARLY_TERMINATION_COLUMNS)
+    assert early[["cycle", "step"]].to_numpy().tolist() == [[2, "Charge"]]
+
+
+def test_early_terminations_none(make_dataset: Callable[..., classes.Dataset]) -> None:
+    dataset = make_dataset(_cycling_rows())
+    assert analyse.early_terminations(dataset).empty
+    assert analyse.early_terminations(dataset, checked=pd.DataFrame()).empty
