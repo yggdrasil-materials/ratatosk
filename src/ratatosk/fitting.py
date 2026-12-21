@@ -3884,14 +3884,23 @@ def _available_memory_mb() -> float | None:
         return None
 
 
-def memory_budget_workers():
+def memory_budget_workers() -> tuple[int | None, str]:
     """
-    How many workers this machine can afford right now, and why.
+    Decide how many workers this machine can afford right now, and say why.
 
-    Returns (n_workers, reason). `n_workers` is None when memory could not be
-    read at all — which is NOT the same as "as many as you like": the caller
-    still applies `PARALLEL_MAX_WORKERS`. Zero means not even one worker fits,
-    and the caller should run serially.
+    Each worker is costed at its measured start-up size times ``WORKER_WORKING_SET_FACTOR``, held within the sanity
+    bounds (or at ``WORKER_RSS_ASSUMED_MB`` where it could not be measured), and only ``WORKER_MEMORY_HEADROOM`` of the
+    free memory is spent.
+
+    Returns
+    -------
+    n_workers : int | None
+        How many fit; None when memory could not be read at all — which is NOT the same as "as many as you like": the
+        caller still applies ``PARALLEL_MAX_WORKERS``. Zero means not even one worker fits, and the caller should run
+        serially.
+    reason : str
+        The free memory, the share usable and the cost per worker, saying whether that cost was measured, clamped or
+        assumed.
     """
     avail = _available_memory_mb()
     if avail is None:
@@ -3908,7 +3917,7 @@ def memory_budget_workers():
         want = float(raw) * WORKER_WORKING_SET_FACTOR
         cost = min(max(want, WORKER_RSS_SANITY_MIN_MB), WORKER_RSS_SANITY_MAX_MB)
         how = (
-            f"measured {raw:.0f} MB to start, ×{WORKER_WORKING_SET_FACTOR:g} in use"
+            f"measured {raw:.0f} MB to start, x{WORKER_WORKING_SET_FACTOR:g} in use"
             if abs(cost - want) < 0.5
             else f"measured {raw:.0f} MB, outside the sanity bounds"
         )

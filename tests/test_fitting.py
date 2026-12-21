@@ -1252,3 +1252,38 @@ def test_available_memory_mb(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(fitting.psutil, "virtual_memory", _refuse)
     assert fitting._available_memory_mb() is None
+
+
+@pytest.mark.parametrize(
+    ("free_mb", "measured_mb", "workers", "how"),
+    [
+        pytest.param(
+            4000.0, 160.0, 10, "measured 160 MB to start, x1.25 in use", id="measured"
+        ),
+        pytest.param(
+            4000.0, 10.0, 25, "measured 10 MB, outside the sanity bounds", id="clamped"
+        ),
+        pytest.param(4000.0, None, 8, "assumed — could not be measured", id="assumed"),
+        pytest.param(100.0, 160.0, 0, "measured 160 MB", id="not even one"),
+    ],
+)
+def test_memory_budget_workers(
+    monkeypatch: pytest.MonkeyPatch,
+    free_mb: float,
+    measured_mb: float | None,
+    workers: int,
+    how: str,
+) -> None:
+    monkeypatch.setattr(fitting, "_available_memory_mb", lambda: free_mb)
+    monkeypatch.setattr(fitting, "measure_worker_cost_mb", lambda: measured_mb)
+    n, reason = fitting.memory_budget_workers()
+    assert n == workers
+    assert how in reason
+    assert reason.startswith(f"{free_mb / 1024:.1f} GB free, 50% of it usable")
+
+
+def test_memory_budget_workers_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fitting, "_available_memory_mb", lambda: None)
+    n, reason = fitting.memory_budget_workers()
+    assert n is None
+    assert "sizing on cores alone" in reason
