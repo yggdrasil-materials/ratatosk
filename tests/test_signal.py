@@ -812,3 +812,94 @@ def test_rebin_sensitivity_too_few_bins() -> None:
     assert np.isnan(result["area_spread_frac"])
     assert not result["apex_stable"]
     assert not result["area_stable"]
+
+
+def _plateau_charge(
+    dqdv: list[float],
+    current: list[float] | None = None,
+    capacity: list[float] | None = None,
+) -> pd.DataFrame:
+    """
+    Build a six-record charge whose voltage steps backwards at records 2 and 4.
+
+    Parameters
+    ----------
+    dqdv : list[float]
+        The dQ/dV of each record.
+    current : list[float] | None
+        Current of each record; constant if None.
+    capacity : list[float] | None
+        Capacity of each record; rising if None.
+
+    Returns
+    -------
+    pd.DataFrame
+        The half-cycle.
+    """
+    return pd.DataFrame(
+        {
+            "Voltage": [3.000, 3.001, 3.0005, 3.002, 3.0015, 3.003],
+            "dQ/dV": dqdv,
+            "Current(A)": current or [0.1] * 6,
+            "Charge_Capacity": capacity or [0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+        }
+    )
+
+
+WOBBLE = [10.0, 10.0, -500.0, 10.0, -400.0, 10.0]
+
+
+def test_orient_dqdv_corrects_backward_records() -> None:
+    df = _plateau_charge(WOBBLE)
+    out, n = signal.orient_dqdv(df, 1.0, capacity_col="Charge_Capacity")
+    assert n == 2
+    np.testing.assert_array_equal(out["dQ/dV"], [10.0, 10.0, 500.0, 10.0, 400.0, 10.0])
+    np.testing.assert_array_equal(df["dQ/dV"], WOBBLE)  # input untouched
+
+
+def test_orient_dqdv_current_reversal_is_kept() -> None:
+    out, n = signal.orient_dqdv(
+        _plateau_charge(WOBBLE, current=[0.1, 0.1, -0.1, 0.1, 0.1, 0.1]), 1.0
+    )
+    assert n == 1
+    assert out["dQ/dV"][2] == -500.0
+
+
+def test_orient_dqdv_falling_capacity_is_kept() -> None:
+    df = _plateau_charge(WOBBLE, capacity=[0.0, 1.0, 2.0, 3.0, 2.5, 5.0])
+    out, n = signal.orient_dqdv(df, 1.0, capacity_col="Charge_Capacity")
+    assert n == 1
+    assert out["dQ/dV"][4] == -400.0
+
+
+def test_orient_dqdv_target_from_total_when_few_forward() -> None:
+    """With fewer than three forward records the sign of the summed dQ/dV is the target."""
+    df = pd.DataFrame(
+        {"Voltage": [3.0, 3.001, 3.0005, 3.0001], "dQ/dV": [-10.0, -10.0, 5.0, 5.0]}
+    )
+    out, n = signal.orient_dqdv(df, 1.0)
+    assert n == 2
+    np.testing.assert_array_equal(out["dQ/dV"], [-10.0, -10.0, -5.0, -5.0])
+
+
+@pytest.mark.parametrize(
+    "df",
+    [
+        pytest.param(_plateau_charge(WOBBLE).head(2), id="fewer than three records"),
+        pytest.param(_plateau_charge([np.nan] * 6), id="no finite dQ/dV"),
+        pytest.param(_plateau_charge([0.0] * 6), id="no sign to target"),
+        pytest.param(_plateau_charge([10.0] * 6), id="nothing to correct"),
+    ],
+)
+def test_orient_dqdv_unchanged(df: pd.DataFrame) -> None:
+    out, n = signal.orient_dqdv(df, 1.0)
+    assert n == 0
+    assert out is df
+
+
+def test_orient_dqdv_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(signal, "ORIENT_PLATEAU_RECORDS", False)
+    df = _plateau_charge(WOBBLE)
+    out, n = signal.orient_dqdv(df, 1.0)
+    assert n == 0
+    assert out is df

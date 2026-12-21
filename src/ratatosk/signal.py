@@ -1585,12 +1585,39 @@ def rebin_sensitivity(
 ORIENT_PLATEAU_RECORDS = True
 
 
-def orient_dqdv(df_step, direction, *, capacity_col=None, current_col="Current(A)"):
+def orient_dqdv(
+    df_step: pd.DataFrame,
+    direction: float,
+    *,
+    capacity_col: str | None = None,
+    current_col: str = "Current(A)",
+) -> tuple[pd.DataFrame, int]:
     """
     Give every record the sign its own half-cycle's honest records carry.
 
-    Returns `(df, n_oriented)`. Operates in ACQUISITION order, before any
-    sort, because it is the sort that mixes the two populations.
+    The target sign is that of the median dQ/dV of the records whose voltage moved the way the half-cycle is going (or
+    of the summed dQ/dV if fewer than three did). A record whose voltage stepped backwards is re-signed only if the
+    current has not reversed and the capacity has not decreased, so a genuine reversal is never rectified into a peak.
+    Operates in ACQUISITION order, before any sort, because it is the sort that mixes the two populations. Disabled by
+    ``ORIENT_PLATEAU_RECORDS``.
+
+    Parameters
+    ----------
+    df_step : pd.DataFrame
+        One half-cycle's records with ``Voltage`` and ``dQ/dV`` columns, in acquisition order.
+    direction : float
+        Measured direction of the half-cycle, +1 rising or -1 falling.
+    capacity_col : str | None
+        Capacity column; a record where it decreases is not re-signed.
+    current_col : str
+        Current column; a record whose current sign differs from the median's is not re-signed.
+
+    Returns
+    -------
+    df : pd.DataFrame
+        A copy with corrected ``dQ/dV`` if any record was re-signed, otherwise ``df_step`` itself.
+    n_oriented : int
+        Number of records re-signed.
     """
     if not ORIENT_PLATEAU_RECORDS or len(df_step) < 3:
         return df_step, 0
