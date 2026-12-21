@@ -1489,31 +1489,35 @@ def reconcile_mechanisms(
     return resolvability
 
 
-def describe_partition(intervals, indent="  "):
+_EN_DASH = "\u2013"
+"""The range dash the reports print, written as an escape so no source line carries an ambiguous character."""
+
+
+def describe_partition(intervals: Sequence[ClosureInterval], indent: str = "  ") -> str:
     """
-    What the closure interval says about this dataset, laid out to be read.
+    Lay out what the closure interval says about this dataset, to be read.
 
-    A titled block with aligned fields and a coloured verdict — see `style`.
-    The reader is looking for one of four things (how wide, how many pass, the
-    verdict, whether anything went wrong) and should land on it without
-    parsing a sentence.
+    A titled block with aligned fields and a coloured verdict — see ``style``. The reader is looking for one of four
+    things (how wide, how many pass, the verdict, whether anything went wrong) and should land on it without parsing a
+    sentence. The verdict is decided by the FRACTION of half-cycles inside ``PARTITION_DETERMINED_BELOW``, the same
+    threshold ``capacity_attribution`` acts on, so the sentence and the decision cannot disagree.
 
-    The verdict is decided by the FRACTION of half-cycles inside
-    `PARTITION_DETERMINED_BELOW`, the same threshold `capacity_attribution`
-    acts on, so the sentence and the decision cannot disagree.
+    Three things this deliberately does not do: read a verdict off the median alone (0.04 and 0.06 are the same
+    measurement within the noise); quote the min and max (one failed fit sends the maximum to 12); or say the areas
+    "may be read as capacities" — whether the curve accounts for the CELL is `integral_fidelity`'s question.
 
-    Three things this deliberately does not do:
+    Parameters
+    ----------
+    intervals : Sequence[ClosureInterval]
+        The closure intervals from `assess_closure`.
+    indent : str
+        Prefix of the section heading.
 
-    * It does not read a verdict off the median alone. A median of 0.04 and
-      one of 0.06 are the same measurement to within the noise on a few
-      hundred half-cycles, and the previous version gave them OPPOSITE
-      verdicts on either side of a hard 0.05.
-    * It does not quote the min and max. One failed fit sends the maximum to
-      12 and makes a dataset whose median is 0.04 look ruined.
-    * It does not say the areas "may be read as capacities". Closure asks
-      whether the fitted peaks account for the CURVE; whether the curve
-      accounts for the CELL is `integral_fidelity`, and on a two-phase
-      material the answer is no.
+    Returns
+    -------
+    str
+        The block: the median range and width, how many are determined, the verdict, and any fits that ran away or
+        never converged.
     """
     widths = np.array(
         [iv["width"] for iv in intervals if np.isfinite(iv["width"])], float
@@ -1522,12 +1526,12 @@ def describe_partition(intervals, indent="  "):
     his = np.array([iv["hi"] for iv in intervals if np.isfinite(iv["hi"])])
     n_fail = sum(1 for iv in intervals if not np.isfinite(iv["width"]))
 
-    L = [indent + section("Closure — do the fitted peaks account for the curve?")]
+    lines = [indent + section("Closure — do the fitted peaks account for the curve?")]
     if widths.size == 0:
-        L.append(verdict("bad", "not measurable"))
+        lines.append(verdict("bad", "not measurable"))
         if n_fail:
-            L.append(bullet(f"{n_fail} half-cycle(s) never converged"))
-        return "\n".join(L)
+            lines.append(bullet(f"{n_fail} half-cycle(s) never converged"))
+        return "\n".join(lines)
 
     runaway = int(
         np.sum(
@@ -1544,16 +1548,18 @@ def describe_partition(intervals, indent="  "):
     n_ok = int(np.sum(widths <= PARTITION_DETERMINED_BELOW))
     frac = n_ok / widths.size
 
-    L.append(
+    lines.append(
         entry(
             "closure range",
-            f"{lo:.2f} – {hi:.2f}",
+            f"{lo:.2f} {_EN_DASH} {hi:.2f}",
             f"median across baseline degrees "
-            f"{DEFAULT_DEGREES[0]}–{DEFAULT_DEGREES[-1]}",
+            f"{DEFAULT_DEGREES[0]}{_EN_DASH}{DEFAULT_DEGREES[-1]}",
         )
     )
-    L.append(entry("interval width", f"{w:.2f}", f"middle half {q1:.2f} – {q3:.2f}"))
-    L.append(
+    lines.append(
+        entry("interval width", f"{w:.2f}", f"middle half {q1:.2f} {_EN_DASH} {q3:.2f}")
+    )
+    lines.append(
         entry(
             "determined",
             f"{n_ok} of {widths.size}",
@@ -1562,7 +1568,7 @@ def describe_partition(intervals, indent="  "):
     )
     n_collapsed = int(sum(int(iv.get("n_degrees_collapsed") or 0) for iv in intervals))
     if n_collapsed:
-        L.append(
+        lines.append(
             entry(
                 "degrees dropped",
                 f"{n_collapsed}",
@@ -1571,36 +1577,38 @@ def describe_partition(intervals, indent="  "):
         )
 
     if frac >= 0.95:
-        L.append(verdict("ok", "DETERMINED — the split holds across baseline degree"))
+        lines.append(
+            verdict("ok", "DETERMINED — the split holds across baseline degree")
+        )
         if n_ok < widths.size:
             # A dataset can sit at exactly 95% and still have a half-cycle
             # withheld. The verdict is where a reader stops, and RUN_SUMMARY
             # then says "1 cycle had their capacity attribution withheld" —
             # which reads as a contradiction unless the tick says it first.
-            L.append(
+            lines.append(
                 bullet(
                     f"{widths.size - n_ok} half-cycle(s) still "
                     f"exceed the threshold and have their capacity "
                     f"share withheld individually."
                 )
             )
-        L.append(
+        lines.append(
             bullet(
                 "Whether these areas are CAPACITIES is a separate "
                 "question; see integral fidelity."
             )
         )
     elif frac >= 0.5:
-        L.append(verdict("caution", "MIXED — holds on most half-cycles, not all"))
-        L.append(
+        lines.append(verdict("caution", "MIXED — holds on most half-cycles, not all"))
+        lines.append(
             bullet(
                 f"The {widths.size - n_ok} that fail are withheld "
                 f"individually, not the whole dataset."
             )
         )
     else:
-        L.append(verdict("bad", "NOT DETERMINED — do not quote attribution"))
-        L.append(
+        lines.append(verdict("bad", "NOT DETERMINED — do not quote attribution"))
+        lines.append(
             bullet(
                 "The split depends on the baseline degree chosen, so "
                 "the areas are an artefact of that choice."
@@ -1608,14 +1616,14 @@ def describe_partition(intervals, indent="  "):
         )
 
     if runaway:
-        L.append(
+        lines.append(
             entry(
                 "failed fits",
                 f"{runaway} of {widths.size}",
                 f"closure > {CLOSURE_RUNAWAY_ABOVE} at some degree",
             )
         )
-        L.append(
+        lines.append(
             bullet(
                 "A component ran away and took several times the "
                 "curve's own area — a failed fit, not a wide "
@@ -1623,14 +1631,14 @@ def describe_partition(intervals, indent="  "):
             )
         )
     if n_fail:
-        L.append(
+        lines.append(
             entry(
                 "no fit",
                 f"{n_fail} of {len(intervals)}",
                 "never converged at any baseline degree",
             )
         )
-    return "\n".join(L)
+    return "\n".join(lines)
 
 
 def describe_fidelity(fidelity, indent="  ", floor=0.80, ceiling=1.20):

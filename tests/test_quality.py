@@ -531,3 +531,82 @@ def test_reconcile_mechanisms_agreeing() -> None:
     quality.reconcile_mechanisms(calls, {"a": "NMC", "b": "NMC"}, verbose=False)
     assert "mechanism_own" not in calls["a"]
     assert not quality.reconcile_mechanisms({}, None)
+
+
+def _interval(lo: float, hi: float, collapsed: int = 0) -> quality.ClosureInterval:
+    """
+    Build a closure interval.
+
+    Parameters
+    ----------
+    lo : float
+        Its lowest closure.
+    hi : float
+        Its highest.
+    collapsed : int
+        Degrees that collapsed.
+
+    Returns
+    -------
+    quality.ClosureInterval
+        The interval.
+    """
+    return {"lo": lo, "hi": hi, "width": hi - lo, "n_degrees_collapsed": collapsed}
+
+
+DASH = quality._EN_DASH
+
+
+def test_describe_partition_determined() -> None:
+    text = _flat(
+        quality.describe_partition(
+            [_interval(0.95, 0.97)] * 20 + [_interval(0.5, 0.9, collapsed=2)]
+        )
+    )
+    for expected in (
+        "Closure — do the fitted peaks account for the curve?",
+        f"closure range 0.95 {DASH} 0.97 median across baseline degrees 1{DASH}3",
+        f"interval width 0.02 middle half 0.02 {DASH} 0.02",
+        "determined 20 of 21 95% inside 0.15",
+        "degrees dropped 2",
+        "DETERMINED — the split holds across baseline degree",
+        "1 half-cycle(s) still exceed the threshold",
+        "see integral fidelity",
+    ):
+        assert expected in text
+
+
+@pytest.mark.parametrize(
+    ("intervals", "expected"),
+    [
+        pytest.param(
+            [_interval(0.9, 0.95)] * 3 + [_interval(0.3, 0.9)],
+            "MIXED — holds on most",
+            id="mixed",
+        ),
+        pytest.param(
+            [_interval(0.3, 0.9)] * 3,
+            "NOT DETERMINED — do not quote attribution",
+            id="not determined",
+        ),
+        pytest.param(
+            [_interval(0.9, 0.95), _interval(0.9, 12.0)],
+            "A component ran away",
+            id="runaway",
+        ),
+        pytest.param(
+            [_interval(0.9, 0.95), _interval(np.nan, np.nan)],
+            "no fit 1 of 2",
+            id="no fit",
+        ),
+        pytest.param(
+            [_interval(np.nan, np.nan)],
+            "not measurable 1 half-cycle(s) never converged",
+            id="nothing",
+        ),
+    ],
+)
+def test_describe_partition_cases(
+    intervals: list[quality.ClosureInterval], expected: str
+) -> None:
+    assert expected in _flat(quality.describe_partition(intervals))
