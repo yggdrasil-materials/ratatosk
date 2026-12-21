@@ -79,6 +79,7 @@ __all__ = [
     "BandSet",
     "ExcessRegion",
     "FitJob",
+    "FitResult",
     "FitSpec",
     "ShapeCalibration",
     "_describe_band_set",
@@ -299,6 +300,8 @@ class ExcessRegion(TypedDict, total=False):
     from_bound : bool
         True where the region is a component that ended at its width bound rather than a residual; see
         ``BAND_REGION_FROM_AT_BOUND``.
+    from_reference : bool
+        True where the region is one of the dataset's band regions, placed in a half-cycle as a band seed.
     key : tuple[int, str]
         The half-cycle it was found in.
     """
@@ -309,6 +312,7 @@ class ExcessRegion(TypedDict, total=False):
     span_mV: float  # pylint: disable=invalid-name
     area: float
     from_bound: bool
+    from_reference: bool
     key: tuple[int, str]
 
 
@@ -2837,36 +2841,108 @@ def _drop_shoulder_index(spec: FitSpec, drop: int) -> tuple[int | None, ...]:
     return tuple(out)
 
 
-def fit_half_cycle(
-    voltage,
-    dqdv,
+type FitResult = dict[str, Any]
+"""
+One half-cycle's fit as plain data: a worker returns this, never an lmfit ``ModelResult``.
+
+The keys are those `fit_half_cycle` writes; ``components`` is a list of one dict per component.
+"""
+
+
+def _stderr(params: Parameters, name: str) -> float:
+    """
+    Read a fitted parameter's standard error.
+
+    Parameters
+    ----------
+    params : Parameters
+        The fitted parameters.
+    name : str
+        The parameter.
+
+    Returns
+    -------
+    float
+        Its standard error; NaN where lmfit could not estimate one.
+    """
+    e = params[name].stderr
+    return float(e) if e is not None else np.nan
+
+
+def _value(params: Parameters, name: str) -> float:
+    """
+    Read a fitted parameter's value, if the model has it.
+
+    Parameters
+    ----------
+    params : Parameters
+        The fitted parameters.
+    name : str
+        The parameter.
+
+    Returns
+    -------
+    float
+        Its value; NaN where the model has no such parameter.
+    """
+    pr = params.get(name)
+    return float(pr.value) if pr is not None else np.nan
+
+
+def fit_half_cycle(  # pylint: disable=broad-exception-caught
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
     spec: FitSpec,
     *,
-    key=None,
-    _refit_depth=0,
-    _seed_index=None,
-    _bands_added=0,
-) -> dict:
+    key: object = None,
+    _refit_depth: int = 0,
+    _seed_index: Sequence[int] | None = None,
+    _bands_added: int = 0,
+) -> FitResult:
     """
-    Fit one half-cycle. Returns plain data — see the module docstring.
+    Fit one half-cycle, returning plain data — see the module docstring.
 
-    Never raises: a failure is a result with success=False and a reason, so
-    that one bad half-cycle cannot take down a run of four hundred.
+    Never raises: a failure is a result with ``success`` False and a ``reason``, so that one bad half-cycle cannot
+    take down a run of four hundred.
 
-    If two components converge onto the same feature, the smaller is dropped
-    and the half-cycle refitted once — see `_degenerate_component`. The
-    result records `dropped_degenerate` so the count is visible rather than
-    quietly better, and each component keeps `seed_index`: its position in
-    the DETECTED peak list it started from. `peak_index` is renumbered by a
-    refit, so joining the detected peaks on it labelled every surviving
-    component with the properties of the one below it.
+    The fit is staged — positions first with the shape held, then everything — and a fit that stopped on a parameter
+    bound is restarted inside it once, keeping whichever answer has the lower cost (``BOUND_ESCAPE_RESTART``). If two
+    components converge onto the same feature, the smaller is dropped and the half-cycle refitted
+    (`_degenerate_component`); the result records ``dropped_degenerate`` so the count is visible rather than quietly
+    better, and each component keeps ``seed_index``, its position in the DETECTED peak list it started from, because
+    ``peak_index`` is renumbered by a refit. Where the mechanism permits bands, the dataset's band regions (or, without
+    them, the charge the peaks cannot account for) become band components, kept only if they name more charge or the
+    dataset established them (``BAND_FROM_RESIDUAL``).
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The voltage grid, in volts.
+    dqdv : npt.ArrayLike
+        The dQ/dV on that grid; its magnitude is fitted.
+    spec : FitSpec
+        The half-cycle's specification.
+    key : object
+        The half-cycle's ``(cycle, step)``, or any label, carried into the result.
+    _refit_depth : int
+        Internal: how many degenerate components have been dropped so far.
+    _seed_index : Sequence[int] | None
+        Internal: each component's position in the detected peak list, across refits.
+    _bands_added : int
+        Internal: how many band components were seeded, which also stops the seeding recursing.
+
+    Returns
+    -------
+    FitResult
+        Plain data: ``success``, ``reason``, ``converged``, the goodness of fit, every component's parameters and
+        errors, the baseline coefficients, the charge accounting and the timing.
     """
     seed_index = (
         list(range(len(spec.centres))) if _seed_index is None else list(_seed_index)
     )
     v = np.asarray(voltage, float)
     y = np.abs(np.asarray(dqdv, float))
-    out = {
+    out: FitResult = {
         "key": key,
         "success": False,
         "reason": "",
@@ -2888,9 +2964,9 @@ def fit_half_cycle(
         # constant. LTO cell C's discharge peak is 2.6 mV wide sampled at
         # 1 mV: three points across the full width at half maximum, and a
         # width read from three points is not a measurement.
-        "sample_mV": float(np.median(np.diff(np.asarray(voltage, float))) * 1000.0)
-        if np.asarray(voltage).size > 2
-        else float("nan"),
+        "sample_mV": (
+            float(np.median(np.diff(v)) * 1000.0) if v.size > 2 else float("nan")
+        ),
         "centre_tol": float(spec.centre_tol),
         "dropped_degenerate": 0,
         # How much of the parameter count the constraints bought back.
@@ -2948,15 +3024,11 @@ def fit_half_cycle(
         _tol = getattr(spec, "tolerance", None)
         if _tol is None:
             _tol = FIT_TOLERANCE
-        _kws = None if not _tol else dict(ftol=float(_tol), xtol=float(_tol))
+        _kws = None if not _tol else {"ftol": float(_tol), "xtol": float(_tol)}
         if STAGED_REFINEMENT and len(spec.centres) > 1:
             _frozen = []
             for _pn, _p in params.items():
-                if (
-                    (_pn.endswith("sigma") or _pn.endswith("fraction"))
-                    and _p.vary
-                    and _p.expr is None
-                ):
+                if _pn.endswith(("sigma", "fraction")) and _p.vary and _p.expr is None:
                     _p.set(vary=False)
                     _frozen.append(_pn)
             if _frozen:
@@ -3002,7 +3074,7 @@ def fit_half_cycle(
                 if not _p.vary or _p.expr is not None:
                     continue
                 _lo, _hi = _p.min, _p.max
-                if not (np.isfinite(_lo) and np.isfinite(_hi)) or _hi <= _lo:
+                if not np.isfinite(_lo) or not np.isfinite(_hi) or _hi <= _lo:
                     continue
                 _span = _hi - _lo
                 _eps = BOUND_ESCAPE_PROXIMITY * _span
@@ -3017,7 +3089,7 @@ def fit_half_cycle(
                 try:
                     _res2 = model.fit(y, _p2, x=v, max_nfev=spec.max_nfev, fit_kws=_kws)
                 except Exception:  # noqa: BLE001
-                    _res2 = None
+                    _res2 = None  # the first answer stands
                 if _res2 is not None:
                     _c1 = float(getattr(res, "chisqr", np.inf) or np.inf)
                     _c2 = float(getattr(_res2, "chisqr", np.inf) or np.inf)
@@ -3027,6 +3099,7 @@ def fit_half_cycle(
                         res = _res2
                         out["bound_escape_used"] = True
     except Exception as exc:  # noqa: BLE001
+        # NEVER RAISES: one bad half-cycle must not take down a run of four hundred.
         out["reason"] = f"{type(exc).__name__}: {exc}"
         out["seconds"] = time.perf_counter() - t0
         return out
@@ -3051,7 +3124,7 @@ def fit_half_cycle(
     peak_total = sum(val for name, val in comps.items() if not name.startswith("bg_"))
     baseline = comps.get("bg_", np.zeros_like(v))
 
-    rows = []
+    rows: list[dict[str, Any]] = []
     for i in range(len(spec.centres)):
         pre = f"p{i}_"
         try:
@@ -3062,15 +3135,11 @@ def fit_half_cycle(
         except KeyError:
             continue
 
-        def _err(pname):
-            e = res.params[pre + pname].stderr
-            return float(e) if e is not None else np.nan
-
         _sigma_r = sigma
         _sigma_r_err = np.nan
-        if (pre + "sigma_r") in res.params:
+        if pre + "sigma_r" in res.params:
             _sigma_r = float(res.params[pre + "sigma_r"].value)
-            _sigma_r_err = _err("sigma_r")
+            _sigma_r_err = _stderr(res.params, pre + "sigma_r")
         fwhm, height = _derived(sigma, amp, frac, _sigma_r)
         # PEAK OR BAND — the component's own answer, not a setting.
         # `width` is the composition window it claims. It starts at zero and
@@ -3081,9 +3150,9 @@ def fit_half_cycle(
         # branch of the model reduces to exactly.
         _bw = 0.0
         _bw_err = np.nan
-        if (pre + "width") in res.params:
+        if pre + "width" in res.params:
             _bw = float(res.params[pre + "width"].value)
-            _bw_err = _err("width")
+            _bw_err = _stderr(res.params, pre + "width")
         _is_band = bool(
             _bw > _BAND_WIDTH_NEGLIGIBLE
             and (not np.isfinite(_bw_err) or _bw > 2.0 * _bw_err)
@@ -3098,27 +3167,27 @@ def fit_half_cycle(
             _bw_max > 0 and _bw >= _bw_max * SIGMA_BOUND_PROXIMITY_COMPLEMENT
         )
         rows.append(
-            dict(
-                peak_index=i,
-                seed_index=(seed_index[i] if i < len(seed_index) else i),
-                centre=centre,
-                centre_stderr=_err("center"),
-                sigma=sigma,
-                sigma_stderr=_err("sigma"),
+            {
+                "peak_index": i,
+                "seed_index": (seed_index[i] if i < len(seed_index) else i),
+                "centre": centre,
+                "centre_stderr": _stderr(res.params, pre + "center"),
+                "sigma": sigma,
+                "sigma_stderr": _stderr(res.params, pre + "sigma"),
                 # The HIGH-side half-width and the ratio between the two. Equal to
                 # `sigma` and 1.0 exactly when the lineshape is symmetric, so the
                 # columns are always present and always mean the same thing.
-                sigma_r=_sigma_r,
-                sigma_r_stderr=_sigma_r_err,
-                asymmetry=(float(_sigma_r / sigma) if sigma > 0 else np.nan),
-                amplitude_area=amp,
-                amplitude_stderr=_err("amplitude"),
-                fraction=frac,
-                fraction_stderr=_err("fraction"),
-                band_width=_bw,
-                band_width_stderr=_bw_err,
-                band_width_max_fitted=_bw_max,
-                band_at_width_bound=_bw_pinned,
+                "sigma_r": _sigma_r,
+                "sigma_r_stderr": _sigma_r_err,
+                "asymmetry": (float(_sigma_r / sigma) if sigma > 0 else np.nan),
+                "amplitude_area": amp,
+                "amplitude_stderr": _stderr(res.params, pre + "amplitude"),
+                "fraction": frac,
+                "fraction_stderr": _stderr(res.params, pre + "fraction"),
+                "band_width": _bw,
+                "band_width_stderr": _bw_err,
+                "band_width_max_fitted": _bw_max,
+                "band_at_width_bound": _bw_pinned,
                 # ETA AT ITS BOUND, for parity with `at_sigma_max` and
                 # `asymmetry_at_bound`. eta = 1 is a pure Lorentzian, whose wings
                 # carry area far from the centre; on a two-phase transition, whose
@@ -3127,17 +3196,17 @@ def fit_half_cycle(
                 # to reach rather than one anything argues for. Measured on LTO
                 # cell A cycle 1: eta = 1.000 and the component over-covers the
                 # cell's charge by 6%.
-                fraction_at_bound=bool(
+                "fraction_at_bound": bool(
                     frac >= 1.0 - _BOUND_PROXIMITY or frac <= _BOUND_PROXIMITY
                 ),
-                component_kind=("band" if _is_band else "peak"),
-                fwhm=fwhm,
-                height=height,
+                "component_kind": ("band" if _is_band else "peak"),
+                "fwhm": fwhm,
+                "height": height,
                 # Area actually inside the fitted window, which is what any
                 # capacity statement must use — the analytic amplitude includes
                 # tails that were never measured.
-                area_in_window=float(trapezoid(comps[pre], v)),
-            )
+                "area_in_window": float(trapezoid(comps[pre], v)),
+            }
         )
 
     bkg = {k: float(v.value) for k, v in res.params.items() if k.startswith("bg_")}
@@ -3180,6 +3249,8 @@ def fit_half_cycle(
     ):
         _curve_area = float(trapezoid(y, v))
         _named0 = float(trapezoid(peak_total, v))
+        _caps0: list[float] = []
+        _seed: list[ExcessRegion] = []
         if _curve_area > 0:
             if spec.band_seeds:
                 # THE DATASET DECIDED. Every half-cycle of this step gets the
@@ -3200,12 +3271,11 @@ def fit_half_cycle(
                 # exists to remove, not a way of removing it.
                 _existing = np.asarray(spec.centres, float)
                 _caps0 = list(_band_ceilings(spec))
-                _ceil_V = band_ceiling_volts(spec, v)
+                _ceil_v = band_ceiling_volts(spec, v)
                 _promoted = False
-                _seed = []
-                for c, w in spec.band_seeds:
-                    c = float(c)
-                    if not (v[0] <= c <= v[-1]):
+                for c_seed, w in spec.band_seeds:
+                    c = float(c_seed)
+                    if not v[0] <= c <= v[-1]:
                         continue
                     _lo, _hi = c - float(w) / 2000.0, c + float(w) / 2000.0
                     _inside = np.nonzero((_existing >= _lo) & (_existing <= _hi))[0]
@@ -3229,18 +3299,18 @@ def fit_half_cycle(
                         # line set a 400 mV ceiling on 616 components and
                         # 616 of them ended pinned at it: the fitted width
                         # was the bound, not a measurement.
-                        _caps0[_j] = max(_caps0[_j], _ceil_V)
+                        _caps0[_j] = max(_caps0[_j], _ceil_v)
                         _promoted = True
                         continue
                     _seed.append(
-                        dict(
-                            centre=c,
-                            span_mV=float(w),
-                            lo=_lo,
-                            hi=_hi,
-                            area=float("nan"),
-                            from_reference=True,
-                        )
+                        {
+                            "centre": c,
+                            "span_mV": float(w),
+                            "lo": _lo,
+                            "hi": _hi,
+                            "area": float("nan"),
+                            "from_reference": True,
+                        }
                     )
                 if _promoted and not _seed:
                     # Nothing to add, but a component has become a band.
@@ -3317,9 +3387,7 @@ def fit_half_cycle(
                 # only a residual-seeded component may be a band at all;
                 # every detected maximum stays a peak with a ceiling of zero.
                 _caps = list(_caps0) if spec.band_seeds else list(_band_ceilings(spec))
-                _ceil = band_ceiling_volts(spec, v)
-                for g in _seed:
-                    _caps.append(_ceil)
+                _caps.extend([band_ceiling_volts(spec, v)] * len(_seed))
                 out2 = fit_half_cycle(
                     voltage,
                     dqdv,
@@ -3351,17 +3419,13 @@ def fit_half_cycle(
                         out2["band_seed_regions"] = _seed
                         return out2
 
-    def _val(pname):
-        pr = res.params.get(pname)
-        return float(pr.value) if pr is not None else np.nan
-
-    _eta = _val("eta")
+    _eta = _value(res.params, "eta")
     if not np.isfinite(_eta) and rows:
         # No shared `eta` parameter exists when the fraction was FIXED, or
         # when there is a single component. Either way the value that was
         # used is on the components.
         _eta = float(rows[0]["fraction"])
-    _ak = _val("asym_k")
+    _ak = _value(res.params, "asym_k")
     if not np.isfinite(_ak) and rows:
         _r0 = rows[0]
         _ak = float(_r0["sigma_r"] / _r0["sigma"]) if _r0["sigma"] > 0 else np.nan
@@ -3403,10 +3467,10 @@ def fit_half_cycle(
         )
     )
     out.update(
-        n_shoulders_coupled=len(_resolved_shoulders(spec))
-        if COUPLE_SHOULDER_SIGMA
-        else 0,
-        sigma_ratio_k=_val("sh_k"),
+        n_shoulders_coupled=(
+            len(_resolved_shoulders(spec)) if COUPLE_SHOULDER_SIGMA else 0
+        ),
+        sigma_ratio_k=_value(res.params, "sh_k"),
         shared_fraction=_eta,
         fraction_fixed=spec.fraction is not None,
         asymmetry_k=_ak_eff,
@@ -3423,12 +3487,12 @@ def fit_half_cycle(
     _q = (
         fit_quality(v, y, peak_total + baseline, baseline)
         if FIT_QUALITY
-        else dict(
-            height_ratio=np.nan,
-            overshoot=np.nan,
-            max_residual_frac=np.nan,
-            residual_runs_z=np.nan,
-        )
+        else {
+            "height_ratio": np.nan,
+            "overshoot": np.nan,
+            "max_residual_frac": np.nan,
+            "residual_runs_z": np.nan,
+        }
     )
     out.update(_q)
     out.update(

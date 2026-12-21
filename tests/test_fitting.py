@@ -883,3 +883,118 @@ def test_drop_shoulder_index(
         [3.0 + 0.1 * k for k in range(len(shoulder_of))], shoulder_of=shoulder_of
     )
     assert fitting._drop_shoulder_index(spec, drop) == expected
+
+
+TWO_PEAK_CURVE = 50.0 * np.exp(-0.5 * ((GRID - 3.4) / 0.02) ** 2) + 30.0 * np.exp(
+    -0.5 * ((GRID - 3.8) / 0.03) ** 2
+)
+SHELF_CURVE = TWO_PEAK_CURVE + 8.0 * ((GRID > 3.9) & (GRID < 4.15))
+
+
+def test_fit_half_cycle() -> None:
+    result = fitting.fit_half_cycle(
+        GRID,
+        TWO_PEAK_CURVE,
+        fitting.spec_for_profile([3.4, 3.8], "broad"),
+        key=(2, "Charge"),
+    )
+    assert result["key"] == (2, "Charge")
+    assert result["success"]
+    assert result["converged"]
+    assert result["reason"] == ""
+    assert result["r_squared"] == pytest.approx(1.0)
+    components = result["components"]
+    assert [c["centre"] for c in components] == pytest.approx([3.4, 3.8], abs=1e-4)
+    assert [c["sigma"] for c in components] == pytest.approx([0.02, 0.03], rel=0.2)
+    assert [c["seed_index"] for c in components] == [0, 1]
+    assert [c["component_kind"] for c in components] == ["peak", "peak"]
+    assert result["component_area_sum"] == pytest.approx(result["curve_area"], rel=1e-3)
+    assert abs(result["unattributed_fraction"]) < 1e-3
+    assert (
+        result["n_points"],
+        result["dropped_degenerate"],
+        result["bands_from_residual"],
+    ) == (241, 0, 0)
+    assert result["sample_mV"] == pytest.approx(5.0)
+    assert (result["v_min"], result["v_max"]) == (3.0, 4.2)
+    assert result["seconds"] > 0
+
+
+@pytest.mark.parametrize(
+    ("voltage", "centres", "reason"),
+    [
+        pytest.param(
+            GRID[:4],
+            [3.4, 3.8],
+            "too few points or no peaks proposed",
+            id="too few points",
+        ),
+        pytest.param(GRID, [], "too few points or no peaks proposed", id="no peaks"),
+        pytest.param(GRID, [3.4], "ValueError: ", id="the optimiser refuses"),
+    ],
+)
+def test_fit_half_cycle_failures(
+    voltage: np.ndarray, centres: list[float], reason: str
+) -> None:
+    """Never raises: a failure is a result with a reason."""
+    curve = np.interp(voltage, GRID, TWO_PEAK_CURVE)
+    result = fitting.fit_half_cycle(
+        voltage, curve, fitting.spec_for_profile(centres, "broad")
+    )
+    assert not result["success"]
+    assert result["reason"].startswith(reason)
+    assert not result["components"]
+
+
+def test_fit_half_cycle_drops_degenerate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two components on one feature: the smaller is dropped and the half-cycle refitted, keeping seed order."""
+    monkeypatch.setattr(fitting, "DEGENERATE_AREA_FRACTION", 0.6)
+    spec = fitting.spec_for_profile([3.4, 3.401, 3.8], "broad")
+    result = fitting.fit_half_cycle(GRID, TWO_PEAK_CURVE, spec)
+    assert result["success"]
+    assert result["dropped_degenerate"] >= 1
+    assert len(result["components"]) == 3 - result["dropped_degenerate"]
+    assert result["components"][-1]["seed_index"] == 2
+
+
+def test_fit_half_cycle_band_from_residual() -> None:
+    """A shelf the peaks cannot account for becomes a band, when the mechanism permits one."""
+    spec = fitting.spec_for_profile([3.4, 3.8], "broad", band_ceiling_span_fraction=0.3)
+    result = fitting.fit_half_cycle(GRID, SHELF_CURVE, spec)
+    assert result["bands_from_residual"] == 1
+    assert [c["component_kind"] for c in result["components"]] == [
+        "peak",
+        "peak",
+        "band",
+    ]
+    assert result["band_seed_regions"][0]["centre"] == pytest.approx(4.025, abs=0.01)
+    peaks_only = fitting.fit_half_cycle(
+        GRID, SHELF_CURVE, fitting.spec_for_profile([3.4, 3.8], "broad")
+    )
+    assert peaks_only["bands_from_residual"] == 0
+
+
+@pytest.mark.parametrize(
+    "centres", [[3.4, 3.8], [3.4, 3.8, 4.02]], ids=["appended", "promoted"]
+)
+def test_fit_half_cycle_band_seeds(centres: list[float]) -> None:
+    """The dataset's band region is fitted as a band: appended, or by promoting the component already in it."""
+    spec = fitting.spec_for_profile(centres, "broad", band_ceiling_span_fraction=0.3)
+    result = fitting.fit_half_cycle(
+        GRID, SHELF_CURVE, spec.replace(band_seeds=[(4.02, 250.0)])
+    )
+    assert result["success"]
+    assert [c["component_kind"] for c in result["components"]] == [
+        "peak",
+        "peak",
+        "band",
+    ]
+
+
+def test_stderr_and_value() -> None:
+    params = fitting._LMModel(fitting.rect_pseudo_voigt).make_params(amplitude=2.0)
+    params["amplitude"].stderr = 0.1
+    assert fitting._stderr(params, "amplitude") == 0.1
+    assert np.isnan(fitting._stderr(params, "sigma"))
+    assert fitting._value(params, "amplitude") == 2.0
+    assert np.isnan(fitting._value(params, "eta"))
