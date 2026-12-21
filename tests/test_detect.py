@@ -428,3 +428,92 @@ def test_d2_window_from_width(sigma: float, expected: int) -> None:
 def test_d2_window_fallback(peak_indices: list[Any], n: int, expected: int) -> None:
     signal = np.exp(-0.5 * ((np.arange(1001.0) - 500) / 15.0) ** 2)
     assert detect._d2_window(signal, peak_indices, n) == expected
+
+
+FLANK_VOLTAGE = np.linspace(3.0, 4.0, 501)
+
+
+def test_flank_shoulders_finds_shoulder() -> None:
+    """A small peak on the flank of a large one is a shoulder, with a measured width."""
+    signal = _gaussians(FLANK_VOLTAGE, (3.5, 10.0, 0.04), (3.6, 3.0, 0.02))
+    out = detect._flank_shoulders(FLANK_VOLTAGE, signal, [250])
+    assert len(out) == 1
+    index, sigma = out[0]
+    assert FLANK_VOLTAGE[index] == pytest.approx(3.6, abs=0.01)
+    assert sigma * 0.002 == pytest.approx(0.02, rel=0.5)
+
+
+def test_flank_shoulders_not_in_valley() -> None:
+    """The trough between two primaries is not a shoulder."""
+    signal = _gaussians(FLANK_VOLTAGE, (3.4, 10.0, 0.03), (3.6, 10.0, 0.03))
+    assert not detect._flank_shoulders(FLANK_VOLTAGE, signal, [200, 300])
+
+
+def test_flank_shoulders_gates() -> None:
+    signal = _gaussians(FLANK_VOLTAGE, (3.5, 10.0, 0.04), (3.6, 3.0, 0.02))
+    assert not detect._flank_shoulders(
+        FLANK_VOLTAGE, signal, [250], height_fraction=0.9
+    )
+    assert not detect._flank_shoulders(FLANK_VOLTAGE, signal, [250], v_max_edge=3.55)
+    assert not detect._flank_shoulders(FLANK_VOLTAGE, signal, [250], v_min_edge=3.65)
+    assert not detect._flank_shoulders(
+        FLANK_VOLTAGE, signal, [250], d2_prominence_fraction=2.0
+    )
+
+
+def test_flank_shoulders_parent_not_a_feature() -> None:
+    """A barely-rising parent on a curve with a much larger feature elsewhere gets no shoulders."""
+    signal = _gaussians(
+        FLANK_VOLTAGE, (3.2, 100.0, 0.02), (3.7, 1.0, 0.04), (3.8, 0.3, 0.02)
+    )
+    peaks = [100, 350]
+    assert all(
+        FLANK_VOLTAGE[i] < 3.5
+        for i, _ in detect._flank_shoulders(FLANK_VOLTAGE, signal, peaks)
+    )
+    found = detect._flank_shoulders(FLANK_VOLTAGE, signal, peaks, parent_share_min=0.0)
+    assert any(FLANK_VOLTAGE[i] == pytest.approx(3.8, abs=0.01) for i, _ in found)
+
+
+@pytest.mark.parametrize(
+    ("voltage", "peaks"),
+    [
+        pytest.param(np.linspace(3.0, 4.0, 19), [9], id="too short"),
+        pytest.param(FLANK_VOLTAGE, [], id="no primaries"),
+    ],
+)
+def test_flank_shoulders_none(voltage: np.ndarray, peaks: list[int]) -> None:
+    signal = _gaussians(voltage, (3.5, 10.0, 0.1))
+    assert not detect._flank_shoulders(voltage, signal, peaks)
+
+
+def test_flank_shoulders_smoothing_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second derivative that cannot be taken yields no shoulders rather than an error."""
+
+    def _refuse(*_args: object, **_kwargs: object) -> np.ndarray:
+        """
+        Refuse to smooth, as savgol_filter does for a window longer than the curve.
+
+        Parameters
+        ----------
+        *_args : object
+            Ignored.
+        **_kwargs : object
+            Ignored.
+
+        Returns
+        -------
+        np.ndarray
+            Never returns.
+
+        Raises
+        ------
+        ValueError
+            Always.
+        """
+        message = "window_length must be less than or equal to the size of x"
+        raise ValueError(message)
+
+    monkeypatch.setattr(detect, "savgol_filter", _refuse)
+    signal = _gaussians(FLANK_VOLTAGE, (3.5, 10.0, 0.04), (3.6, 3.0, 0.02))
+    assert not detect._flank_shoulders(FLANK_VOLTAGE, signal, [250])

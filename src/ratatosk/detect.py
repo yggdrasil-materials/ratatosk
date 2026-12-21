@@ -51,6 +51,7 @@ the whole module costs to run.
 
 from __future__ import annotations
 
+import itertools
 import warnings
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -64,7 +65,7 @@ from .compat import trapezoid
 from .style import bullet, entry, verdict
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Iterable, Mapping, Sequence
 
 # NOT `from scipy.signal import PeakPropertyWarning` — SciPy raises it but
 # does not re-export it from the package namespace (checked on 1.17), so that
@@ -1197,85 +1198,91 @@ def _d2_window(signal: npt.ArrayLike, peak_indices: Iterable[int], n: int) -> in
 
 
 def _flank_shoulders(
-    voltage,
-    signal,
-    peak_indices,
+    voltage: npt.ArrayLike,
+    signal: npt.ArrayLike,
+    peak_indices: Sequence[int],
     *,
-    min_separation_mV=SHOULDER_MIN_SEPARATION_MV,
-    height_fraction=SHOULDER_HEIGHT_FRACTION,
-    d2_prominence_fraction=SHOULDER_D2_PROMINENCE_FRACTION,
-    parent_share_min=SHOULDER_PARENT_SHARE_MIN,
-    v_min_edge=-np.inf,
-    v_max_edge=np.inf,
-):
+    min_separation_mV: float = SHOULDER_MIN_SEPARATION_MV,  # pylint: disable=invalid-name
+    height_fraction: float = SHOULDER_HEIGHT_FRACTION,
+    d2_prominence_fraction: float = SHOULDER_D2_PROMINENCE_FRACTION,
+    parent_share_min: float = SHOULDER_PARENT_SHARE_MIN,
+    v_min_edge: float = -np.inf,
+    v_max_edge: float = np.inf,
+) -> list[tuple[int, float]]:
     """
-    Shoulders, found ON THE FLANKS OF PRIMARY PEAKS, judged locally.
+    Find shoulders ON THE FLANKS OF PRIMARY PEAKS, judged locally.
 
-    The primaries are found first. For each one, each flank is walked out to
-    the trough separating it from its neighbour (or to the window edge), and
-    the search for a shoulder happens INSIDE that span, against that span's
-    own baseline and that peak's own height.
+    The primaries are found first. For each one, each flank is walked out to the trough separating it from its neighbour
+    (or to the window edge), and the search for a shoulder happens INSIDE that span, against that span's own baseline and
+    that peak's own height.
 
-    This replaces a global pass that had three faults, all of which follow
-    from asking the question of the whole curve at once:
+    This replaces a global pass that had three faults, all of which follow from asking the question of the whole curve
+    at once:
 
-      1. It placed shoulders IN VALLEYS. A trough is a maximum of the
-         negative second derivative just as a shoulder is, so the trough
-         between two peaks was detected in most cycles of the NNM
-         triplicate. A trough also sits at the same voltage every cycle, so
-         it scored as highly "persistent" and a persistence test could not
-         catch it. Here a candidate must lie strictly between a primary and
-         its trough, at least `min_separation_mV` from both, so the trough
-         is not a candidate at all.
+    1. It placed shoulders IN VALLEYS. A trough is a maximum of the negative second derivative just as a shoulder is,
+       so the trough between two peaks was detected in most cycles of the NNM triplicate, and being at the same voltage
+       every cycle it scored as highly "persistent". Here a candidate must lie strictly between a primary and its
+       trough, at least ``min_separation_mV`` from both, so the trough is not a candidate at all.
+    2. BOTH GATES WERE GLOBAL: the height floor was a fraction of the TALLEST peak in the curve and the d2 prominence
+       was scaled to the whole curve's d2 range, so a clear shoulder on a small feature was judged against a peak seven
+       times taller. Both gates are now measured against the parent peak: its height above its own local baseline, and
+       the d2 range within its own flank.
+    3. A REAL FEATURE FLICKERED between primary, shoulder and absent across cycles, because its prominence sat near two
+       global thresholds and crossed them when a DIFFERENT peak grew. A local gate moves with its own parent.
 
-      2. BOTH GATES WERE GLOBAL: the height floor was a fraction of the
-         TALLEST peak in the curve and the d2 prominence was scaled to the
-         whole curve's d2 range. On a layered oxide the tallest charge peak
-         is a median of 7.6x the smallest, so a clear shoulder on a small
-         feature was judged against a peak seven times taller. Both gates
-         are now measured against the parent peak: its height above its own
-         local baseline, and the d2 range within its own flank.
+    A fourth global gate — a noise floor scaled to the whole curve's d2 range — had all three faults over again and is
+    replaced by ``parent_share_min``, which asks whether the PARENT is a feature or a bump on a flat tail.
 
-      3. A REAL FEATURE FLICKERED between primary, shoulder and absent
-         across cycles, because its prominence sat near two global
-         thresholds and crossed them when a DIFFERENT peak grew. A local
-         gate moves with its own parent, so a feature's classification no
-         longer depends on what the rest of the curve is doing.
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The voltage grid, in volts.
+    signal : npt.ArrayLike
+        The oriented dQ/dV on that grid (peaks positive).
+    peak_indices : Sequence[int]
+        Sample indices of the primary peaks.
+    min_separation_mV : float
+        Least distance of a shoulder from its parent and from the flank's ends.
+    height_fraction : float
+        Least height of a shoulder above the flank's baseline, as a fraction of the parent's.
+    d2_prominence_fraction : float
+        Least prominence in the negated second derivative, as a fraction of its range over the flank.
+    parent_share_min : float
+        Least height of the parent above the flank's baseline, as a fraction of the curve's range.
+    v_min_edge : float
+        Shoulders below this voltage are ignored.
+    v_max_edge : float
+        Shoulders above this voltage are ignored.
 
-    A fourth global gate survived that change until 1.9.0.57 — a noise floor
-    scaled to the whole curve's d2 range — and had all three faults over
-    again: it rejected cell B's 3.15 V shoulder in 58 of 67 cycles, kept
-    different fractions of the same feature in different cells of one
-    triplicate, and lost the feature progressively as the cell aged. It is
-    replaced here by `parent_share_min`, which asks the question the floor
-    was really for — is the PARENT a feature, or a bump on a flat tail — of
-    the parent rather than of the candidate. See the constant for the
-    measurement.
-
-    Returns a list of `(index, sigma_V)` pairs: the shoulder's position, and
-    a WIDTH MEASURED FROM THE SAME CONSTRUCTION that found it (see
-    `_shoulder_sigma`), or NaN where that could not be measured.
+    Returns
+    -------
+    list[tuple[int, float]]
+        ``(index, sigma)`` for each shoulder in index order: its position, and a width in samples MEASURED FROM THE SAME
+        CONSTRUCTION that found it (see ``_shoulder_sigma``), or NaN where that could not be measured. Empty for a curve
+        shorter than 20 samples or without primaries.
     """
-    out = []
-    n = len(signal)
+    out: list[tuple[int, float]] = []
+    v = np.asarray(voltage, float)
+    y = np.asarray(signal, float)
+    n = y.size
     if n < 20 or len(peak_indices) == 0:
         return out
     pk = np.asarray(sorted(int(i) for i in peak_indices), dtype=int)
-    min_sep = max(3, _voltage_to_samples(min_separation_mV, voltage))
+    min_sep = max(3, _voltage_to_samples(min_separation_mV, v))
 
-    v_step = float(np.mean(np.abs(np.diff(voltage))))
-    w = _d2_window(signal, peak_indices, n)
+    v_step = float(np.mean(np.abs(np.diff(v))))
+    w = _d2_window(y, peak_indices, n)
     try:
-        neg_d2 = -savgol_filter(signal, w, 3, deriv=2, delta=v_step)
-    except Exception:
-        return out
-    curve_range = float(np.nanmax(signal) - np.nanmin(signal))
+        neg_d2 = -savgol_filter(y, w, 3, deriv=2, delta=v_step)
+    except ValueError:
+        return out  # the window is longer than the curve
+    curve_range = float(np.nanmax(y) - np.nanmin(y))
 
     # The trough between each adjacent pair of primaries, and the window
     # ends outside the outermost pair. These are the flank boundaries.
     bounds = [0]
-    for a, b in zip(pk, pk[1:]):
-        bounds.append(int(a + np.argmin(signal[a : b + 1])) if b > a else int(a))
+    for a, b in itertools.pairwise(pk):
+        bounds.append(int(a + np.argmin(y[a : b + 1])) if b > a else int(a))
     bounds.append(n - 1)
 
     for i, p in enumerate(pk):
@@ -1286,8 +1293,8 @@ def _flank_shoulders(
             span = slice(lo, hi + 1)
             # The parent's height above the baseline of THIS flank — the
             # trough (or window edge) the flank runs down to.
-            base = float(min(signal[lo], signal[hi]))
-            local_height = float(signal[p]) - base
+            base = float(min(y[lo], y[hi]))
+            local_height = float(y[p]) - base
             if not np.isfinite(local_height) or local_height <= 0:
                 continue
             # IS THE PARENT A FEATURE? The local gates below say whether a
@@ -1302,12 +1309,9 @@ def _flank_shoulders(
             seg_range = float(np.nanmax(seg) - np.nanmin(seg))
             if not np.isfinite(seg_range) or seg_range <= 0:
                 continue
-            try:
-                cand, _props = find_peaks(
-                    seg, prominence=d2_prominence_fraction * seg_range, distance=min_sep
-                )
-            except Exception:
-                continue
+            cand, _props = find_peaks(
+                seg, prominence=d2_prominence_fraction * seg_range, distance=min_sep
+            )
             for c in cand:
                 idx = int(lo + c)
                 # ON THE FLANK, not at either end of it: away from the
@@ -1317,17 +1321,17 @@ def _flank_shoulders(
                     continue
                 if min(abs(idx - left_edge), abs(idx - right_edge)) < min_sep:
                     continue
-                if not (lo < idx < hi):
+                if not lo < idx < hi:
                     continue
-                if voltage[idx] < v_min_edge or voltage[idx] > v_max_edge:
+                if v[idx] < v_min_edge or v[idx] > v_max_edge:
                     continue
                 # LOCAL height gate: a fraction of the parent's own rise,
                 # measured from this flank's own baseline.
-                if (float(signal[idx]) - base) < height_fraction * local_height:
+                if (float(y[idx]) - base) < height_fraction * local_height:
                     continue
                 # And it must sit on the descending side: the curve at the
                 # candidate is below the parent and above the flank's foot.
-                if not (base <= signal[idx] <= signal[p]):
+                if not base <= y[idx] <= y[p]:
                     continue
                 out.append((idx, _shoulder_sigma(neg_d2, idx)))
     _seen, _uniq = set(), []
