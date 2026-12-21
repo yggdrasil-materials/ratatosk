@@ -126,3 +126,26 @@ def test_histogram_bin_for_profile(
 
 def test_histogram_bin_for_profile_default() -> None:
     assert signal.histogram_bin_for_profile("unknown", default=7) == 7.0
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected"),
+    [
+        pytest.param({"class": "sharp"}, 1, id="sharp dict"),
+        pytest.param({"class": "moderate"}, 3, id="moderate dict"),
+        pytest.param({"class": "broad"}, 16, id="broad dict"),
+        pytest.param("sharp", 1, id="sharp string"),
+        pytest.param("unknown", signal.HISTOGRAM_SMOOTH_KERNEL, id="unknown class"),
+        pytest.param(None, signal.HISTOGRAM_SMOOTH_KERNEL, id="None"),
+    ],
+)
+def test_histogram_smooth_for_profile(
+    profile: dict[str, str] | str | None, expected: int
+) -> None:
+    result = signal.histogram_smooth_for_profile(profile)
+    assert isinstance(result, int)
+    assert result == expected
+
+
+def test_histogram_smooth_for_profile_default() -> None:
+    assert signal.histogram_smooth_for_profile("unknown", default=4) == 4

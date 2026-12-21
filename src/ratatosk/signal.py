@@ -647,9 +647,27 @@ HISTOGRAM_SMOOTH_KERNEL = 1
 HISTOGRAM_SMOOTH_BY_PROFILE = {"sharp": 1, "moderate": 3, "broad": 16}
 
 
-def histogram_smooth_for_profile(profile, default=HISTOGRAM_SMOOTH_KERNEL):
-    """Smoothing half-width in bins for a measured profile class."""
-    cls = profile.get("class") if isinstance(profile, dict) else profile
+def histogram_smooth_for_profile(
+    profile: Mapping[str, object] | str | None, default: int = HISTOGRAM_SMOOTH_KERNEL
+) -> int:
+    """
+    Look up the histogram smoothing half-width for a measured profile class.
+
+    See ``HISTOGRAM_SMOOTH_BY_PROFILE`` for how each value was measured.
+
+    Parameters
+    ----------
+    profile : Mapping[str, object] | str | None
+        A profile from `classify_dqdv_profile` or its ``class`` string.
+    default : int
+        Half-width in bins returned for an unknown class.
+
+    Returns
+    -------
+    int
+        Binomial kernel half-width in bins.
+    """
+    cls = profile.get("class") if isinstance(profile, Mapping) else profile
     return int(HISTOGRAM_SMOOTH_BY_PROFILE.get(str(cls), default))
 
 
