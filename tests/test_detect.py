@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -397,3 +399,32 @@ def test_shoulder_sigma_unmeasurable(neg_d2: list[float], i: int) -> None:
 
 def test_shoulder_sigma_single_sample_lobe() -> None:
     assert detect._shoulder_sigma([-1.0, 1.0, -1.0], 1) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("sigma", "expected"),
+    [
+        pytest.param(15.0, 19, id="half the FWHM, made odd"),
+        pytest.param(3.0, detect.SHOULDER_D2_WINDOW_MIN, id="clamped below"),
+        pytest.param(60.0, detect.SHOULDER_D2_WINDOW_MAX, id="clamped above"),
+    ],
+)
+def test_d2_window_from_width(sigma: float, expected: int) -> None:
+    samples = np.arange(1001, dtype=float)
+    signal = np.exp(-0.5 * ((samples - 500) / sigma) ** 2)
+    assert detect._d2_window(signal, [500], samples.size) == expected
+
+
+@pytest.mark.parametrize(
+    ("peak_indices", "n", "expected"),
+    [
+        pytest.param([], 1000, 21, id="no peaks, long curve"),
+        pytest.param([], 70, 15, id="no peaks, n // 5 made odd"),
+        pytest.param([], 20, 11, id="no peaks, short curve"),
+        pytest.param([5000], 1000, 21, id="index out of range"),
+        pytest.param(["x"], 1000, 21, id="index not a number"),
+    ],
+)
+def test_d2_window_fallback(peak_indices: list[Any], n: int, expected: int) -> None:
+    signal = np.exp(-0.5 * ((np.arange(1001.0) - 500) / 15.0) ** 2)
+    assert detect._d2_window(signal, peak_indices, n) == expected

@@ -64,7 +64,7 @@ from .compat import trapezoid
 from .style import bullet, entry, verdict
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
 # NOT `from scipy.signal import PeakPropertyWarning` — SciPy raises it but
 # does not re-export it from the package namespace (checked on 1.17), so that
@@ -1150,11 +1150,27 @@ SHOULDER_D2_WINDOW_MIN = 11
 SHOULDER_D2_WINDOW_MAX = 21
 
 
-def _d2_window(voltage, signal, peak_indices, n):
-    """Odd sample count for the shoulder second derivative.
+def _d2_window(signal: npt.ArrayLike, peak_indices: Iterable[int], n: int) -> int:
+    """
+    Choose the odd sample count for the shoulder second derivative.
 
-    Scaled to the narrowest primary's measured width, clamped, and odd.
-    Falls back to the old sample-count rule when no width can be measured.
+    Scaled to the narrowest primary's measured width (``SHOULDER_D2_WINDOW_FRACTION`` of it), clamped to
+    ``SHOULDER_D2_WINDOW_MIN``..``SHOULDER_D2_WINDOW_MAX`` and made odd. Falls back to the old sample-count rule,
+    ``n // 5`` clamped, when no width can be measured.
+
+    Parameters
+    ----------
+    signal : npt.ArrayLike
+        The curve.
+    peak_indices : Iterable[int]
+        Sample indices of the primary peaks.
+    n : int
+        Number of samples, for the fallback rule.
+
+    Returns
+    -------
+    int
+        The window length, odd.
     """
     w_old = min(SHOULDER_D2_WINDOW_MAX, max(SHOULDER_D2_WINDOW_MIN, n // 5))
     w = w_old
@@ -1164,17 +1180,19 @@ def _d2_window(voltage, signal, peak_indices, n):
             widths = peak_widths(np.asarray(signal, float), idx, rel_height=0.5)[0]
             widths = widths[np.isfinite(widths) & (widths > 0)]
             if widths.size:
-                w = int(round(SHOULDER_D2_WINDOW_FRACTION * float(np.min(widths))))
-    except Exception:
+                w = round(SHOULDER_D2_WINDOW_FRACTION * float(np.min(widths)))
+    except ValueError, TypeError:
         w = w_old
     w = int(min(SHOULDER_D2_WINDOW_MAX, max(SHOULDER_D2_WINDOW_MIN, w)))
     if w % 2 == 0:
         w += 1
     return min(
         w,
-        SHOULDER_D2_WINDOW_MAX
-        if SHOULDER_D2_WINDOW_MAX % 2
-        else SHOULDER_D2_WINDOW_MAX - 1,
+        (
+            SHOULDER_D2_WINDOW_MAX
+            if SHOULDER_D2_WINDOW_MAX % 2
+            else SHOULDER_D2_WINDOW_MAX - 1
+        ),
     )
 
 
@@ -1246,7 +1264,7 @@ def _flank_shoulders(
     min_sep = max(3, _voltage_to_samples(min_separation_mV, voltage))
 
     v_step = float(np.mean(np.abs(np.diff(voltage))))
-    w = _d2_window(voltage, signal, peak_indices, n)
+    w = _d2_window(signal, peak_indices, n)
     try:
         neg_d2 = -savgol_filter(signal, w, 3, deriv=2, delta=v_step)
     except Exception:
