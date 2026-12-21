@@ -703,3 +703,25 @@ def test_track_peaks_nothing_to_track() -> None:
     tracking = analyse.track_peaks(components, detection, verbose=False)
     assert tracking.tracked_df.empty
     assert not tracking.summary
+
+
+def test_delta_v_summary_text() -> None:
+    frame = pd.DataFrame(
+        {"pair_label": ["3.75/3.70 V"], "pair_involves_truncated": [True]}
+    )
+    pairs = analyse.DeltaV(
+        name="cell",
+        pairs=[(1, 2, 3.75, 3.70, True)],
+        df=frame,
+        changes={"3.75/3.70 V": (12.0, 50.0, 62.0)},
+        windows={"3.75/3.70 V": (2.0, 10.0, 8)},
+    )
+    text = pairs.summary_text()
+    assert "Charge 1 (3.750 V) <-> Discharge 2 (3.700 V)   V(chg)-V(dis) +50 mV" in text
+    assert "[incl. shoulder]" in text
+    assert (
+        "polarisation |dV| 50 -> 62 mV (net +12 mV = +1.500 mV/cyc over n=8) cyc 2-10"
+        in text
+    )
+    assert "[truncated peak — centre unreliable]" in text
+    assert "none found" in analyse.DeltaV(name="cell").summary_text()

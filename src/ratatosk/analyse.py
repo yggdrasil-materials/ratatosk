@@ -2823,18 +2823,42 @@ def track_peaks(  # pylint: disable=too-many-locals,too-many-statements
 
 @dataclass
 class DeltaV:
-    """Charge/discharge pairing and the polarisation history of each couple."""
+    """
+    Charge/discharge pairing and the polarisation history of each couple.
+
+    Attributes
+    ----------
+    name : str
+        The dataset.
+    pairs : list[tuple[int, int, float, float, bool]]
+        ``(charge id, discharge id, charge voltage, discharge voltage, either is a shoulder)`` per couple, from
+        ``_auto_pair_peaks``.
+    df : pd.DataFrame
+        One row per couple and cycle with both centres and ``delta_v``.
+    changes : dict[str, tuple[float, float, float]]
+        Pair label to ``(net change, start, end)`` of the polarisation |dV|, in mV.
+    windows : dict[str, tuple[float, float, int]]
+        Pair label to ``(first cycle, last cycle, points)`` of the window the change was measured over.
+    """
 
     name: str
-    pairs: list = field(default_factory=list)
+    pairs: list[tuple[int, int, float, float, bool]] = field(default_factory=list)
     df: pd.DataFrame = field(default_factory=pd.DataFrame)
-    changes: dict = field(default_factory=dict)  # label -> (net, v0, v1)
-    windows: dict = field(default_factory=dict)  # label -> (c0, c1, n)
+    changes: dict[str, tuple[float, float, float]] = field(default_factory=dict)
+    windows: dict[str, tuple[float, float, int]] = field(default_factory=dict)
 
-    def summary_text(self):
-        L = [section("  Redox pairs")]
+    def summary_text(self) -> str:
+        """
+        Describe each couple's separation at the reference and its polarisation trend.
+
+        Returns
+        -------
+        str
+            The text, one line per row.
+        """
+        lines = [section("  Redox pairs")]
         if not self.pairs:
-            L.append("    none found within the pairing window")
+            lines.append("    none found within the pairing window")
         for cid, did, cv, dv, sh in self.pairs:
             # SIGNED here and a MAGNITUDE in the trend below, and both are
             # right: the sign is electrode-dependent (see this function's
@@ -2843,7 +2867,7 @@ class DeltaV:
             # Printed adjacent under one name "dV", a reader saw -31 then
             # +37 for what looked like one quantity. They are now named
             # apart, and the signed value is labelled with its convention.
-            L.append(
+            lines.append(
                 f"    Charge {cid} ({cv:.3f} V) <-> Discharge {did} "
                 f"({dv:.3f} V)   V(chg)-V(dis) "
                 f"{(cv - dv) * 1000:+.0f} mV at the reference cycle"
@@ -2857,12 +2881,12 @@ class DeltaV:
                 sub = self.df[self.df["pair_label"] == label]
                 if len(sub) and bool(sub["pair_involves_truncated"].iloc[0]):
                     trunc = "  [truncated peak — centre unreliable]"
-            L.append(
+            lines.append(
                 f"    {label}: polarisation |dV| {v0:.0f} -> "
                 f"{v1:.0f} mV (net {net:+.0f} mV = {rate:+.3f} mV/cyc "
                 f"over n={n}) cyc {c0:.0f}-{c1:.0f}{trunc}"
             )
-        return "\n".join(L)
+        return "\n".join(lines)
 
 
 def delta_v(
