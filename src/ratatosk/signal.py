@@ -68,6 +68,7 @@ __all__ = [
     "HistogramInfo",
     "PlateauStructure",
     "PreprocessParams",
+    "RebinSensitivity",
     "Reversal",
     "apply_terminal_trim",
     "auto_preprocess_params",
@@ -1472,43 +1473,86 @@ def plateau_structure(
     }
 
 
-def rebin_sensitivity(voltage, dqdv, widths=(1.0, 2.0, 4.0)):
-    """
-    Does a feature survive a change of bin width, or is it the binning?
+class RebinSensitivity(TypedDict):
+    """The apex and area of a curve at several bin widths, from `rebin_sensitivity`."""
 
-    A peak in the material is a property of the cell and does not care what
-    grid it was put on. A notch or a shoulder that appears at one bin width
-    and not at another is the grid. Returns a dict with the apex voltage and
-    height at each width, their spreads, and `apex_stable` / `area_stable`.
+    widths: list[float]
+    apex_V: list[float]
+    apex_height: list[float]
+    area: list[float]
+    apex_spread_mV: float
+    area_spread_frac: float
+    apex_stable: bool
+    area_stable: bool
 
-    This is NECESSARY AND NOT SUFFICIENT, and the distinction cost a
-    version. It rules out the binning; it says nothing about any other fixed
-    stage of the pipeline, so a feature can be perfectly grid-stable and
-    still be manufactured. Use `plateau_structure` to settle it.
+
+def rebin_sensitivity(
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    widths: Sequence[float] = (1.0, 2.0, 4.0),
+) -> RebinSensitivity:
     """
-    out = {"widths": list(widths), "apex_V": [], "apex_height": [], "area": []}
+    Test whether a feature survives a change of bin width, or is the binning.
+
+    A peak in the material is a property of the cell and does not care what grid it was put on. A notch or a shoulder
+    that appears at one bin width and not at another is the grid.
+
+    This is NECESSARY AND NOT SUFFICIENT, and the distinction cost a version. It rules out the binning; it says nothing
+    about any other fixed stage of the pipeline, so a feature can be perfectly grid-stable and still be manufactured.
+    Use `plateau_structure` to settle it.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        Voltages of the records, sorted by voltage.
+    dqdv : npt.ArrayLike
+        The dQ/dV of each record.
+    widths : Sequence[float]
+        Bin widths to try, in mV.
+
+    Returns
+    -------
+    RebinSensitivity
+        The apex voltage, apex height and area at each width (NaN where fewer than three bins are filled), the apex
+        spread in mV, the area spread as a fraction of the median area, and ``apex_stable`` (spread within 10 mV) and
+        ``area_stable`` (within 10%).
+    """
+    apex_v: list[float] = []
+    apex_height: list[float] = []
+    area: list[float] = []
     for w in widths:
         v, y = rebin_dqdv(voltage, dqdv, bin_width_mV=w)
         if v.size < 3:
-            out["apex_V"].append(np.nan)
-            out["apex_height"].append(np.nan)
-            out["area"].append(np.nan)
+            apex_v.append(np.nan)
+            apex_height.append(np.nan)
+            area.append(np.nan)
             continue
         j = int(np.nanargmax(np.abs(y)))
-        out["apex_V"].append(float(v[j]))
-        out["apex_height"].append(float(y[j]))
-        out["area"].append(float(trapezoid(np.abs(y), v)))
-    a = np.array(out["apex_V"], float)
-    ar = np.array(out["area"], float)
-    out["apex_spread_mV"] = float(np.nanmax(a) - np.nanmin(a)) * 1000.0
-    out["area_spread_frac"] = (
-        float((np.nanmax(ar) - np.nanmin(ar)) / np.nanmedian(ar))
-        if np.isfinite(np.nanmedian(ar)) and np.nanmedian(ar)
+        apex_v.append(float(v[j]))
+        apex_height.append(float(y[j]))
+        area.append(float(trapezoid(np.abs(y), v)))
+    a = np.array(apex_v, float)
+    ar = np.array(area, float)
+    # Guarded so a curve too short for any width returns NaN without an all-NaN RuntimeWarning.
+    apex_spread_mv = (
+        float(np.nanmax(a) - np.nanmin(a)) * 1000.0 if np.isfinite(a).any() else np.nan
+    )
+    median_area = float(np.nanmedian(ar)) if np.isfinite(ar).any() else np.nan
+    area_spread_frac = (
+        float((np.nanmax(ar) - np.nanmin(ar)) / median_area)
+        if np.isfinite(median_area) and median_area
         else np.nan
     )
-    out["apex_stable"] = bool(out["apex_spread_mV"] <= 10.0)
-    out["area_stable"] = bool(out["area_spread_frac"] <= 0.10)
-    return out
+    return {
+        "widths": list(widths),
+        "apex_V": apex_v,
+        "apex_height": apex_height,
+        "area": area,
+        "apex_spread_mV": apex_spread_mv,
+        "area_spread_frac": area_spread_frac,
+        "apex_stable": bool(apex_spread_mv <= 10.0),
+        "area_stable": bool(area_spread_frac <= 0.10),
+    }
 
 
 # Orient the plateau records that the voltage record sends backwards.

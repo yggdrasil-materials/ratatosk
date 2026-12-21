@@ -776,3 +776,39 @@ def test_plateau_structure_too_few_records() -> None:
     assert np.isnan(result["second_flattest_V"])
     assert np.isnan(result["separation_mV"])
     assert result["n_minima"] == 0
+
+
+def test_rebin_sensitivity_real_peak_is_stable() -> None:
+    voltage = np.linspace(3.0, 4.0, 2001)
+    dqdv = 100.0 * np.exp(-0.5 * ((voltage - 3.5) / 0.05) ** 2)
+    result = signal.rebin_sensitivity(voltage, dqdv)
+    assert result["widths"] == [1.0, 2.0, 4.0]
+    assert (
+        len(result["apex_V"]) == len(result["apex_height"]) == len(result["area"]) == 3
+    )
+    assert result["apex_V"] == pytest.approx([3.5, 3.5, 3.5], abs=0.003)
+    assert result["area"] == pytest.approx(
+        [100.0 * 0.05 * np.sqrt(2 * np.pi)] * 3, rel=0.01
+    )
+    assert result["apex_stable"]
+    assert result["area_stable"]
+
+
+def test_rebin_sensitivity_unstable_apex() -> None:
+    """Two near-equal peaks 40 mV apart swap places as the bins coarsen."""
+    voltage = np.linspace(3.0, 4.0, 2001)
+    dqdv = np.where(np.isclose(voltage, 3.300, atol=1e-4), 100.0, 1.0) + np.where(
+        (voltage > 3.338) & (voltage < 3.346), 60.0, 0.0
+    )
+    result = signal.rebin_sensitivity(voltage, dqdv, widths=(0.5, 8.0))
+    assert result["apex_spread_mV"] > 10.0
+    assert not result["apex_stable"]
+
+
+def test_rebin_sensitivity_too_few_bins() -> None:
+    result = signal.rebin_sensitivity(np.array([3.0, 3.0005]), np.array([1.0, 2.0]))
+    assert all(np.isnan(result["apex_V"]))
+    assert np.isnan(result["apex_spread_mV"])
+    assert np.isnan(result["area_spread_frac"])
+    assert not result["apex_stable"]
+    assert not result["area_stable"]
