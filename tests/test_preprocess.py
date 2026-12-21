@@ -135,3 +135,45 @@ def test_operator_overrides(make_dataset: Callable[..., classes.Dataset]) -> Non
         "histogram_bin_mV": 3.0,
         "histogram_smooth_bins": 2,
     }
+
+
+def test_preprocess_parameters_histogram(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    """Derivative overrides are reported as ignored on the histogram path."""
+    dataset = _cell(make_dataset, smoothing_window=7)
+    params, ignored = preprocess.preprocess_parameters(dataset, {"class": "broad"})
+    assert params["dqdv_method"] == "histogram"
+    assert params["smoothing_window"] == 7
+    assert params["histogram_bin_mV"] == 5.0
+    assert ignored == {"smoothing_window": 7}
+
+
+def test_preprocess_parameters_derivative(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    dataset = _cell(
+        make_dataset, smoothing_window=7, dqdv=classes.DqDv(computation="Derivative")
+    )
+    params, ignored = preprocess.preprocess_parameters(dataset, {"class": "sharp"})
+    assert params["dqdv_method"] == "derivative"
+    assert params["smoothing_window"] == 7
+    assert params["rebin_width_mV"] == 2.0
+    assert not ignored
+
+
+def test_preprocess_parameters_bin_width(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    """A dataset-wide bin width beats the profile's."""
+    dataset = _cell(make_dataset, dqdv=classes.DqDv(bin_mv=8.0))
+    params, _ignored = preprocess.preprocess_parameters(dataset, {"class": "sharp"})
+    assert params["histogram_bin_mV"] == 8.0
+
+
+def test_preprocess_parameters_bad_method(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    dataset = _cell(make_dataset, dqdv=classes.DqDv(computation="fourier"))
+    with pytest.raises(ValueError, match=r"dqdv\.computation must be one of"):
+        preprocess.preprocess_parameters(dataset, {"class": "broad"})

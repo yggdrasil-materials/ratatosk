@@ -23,12 +23,15 @@ a dQ/dV computation.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
+
+from loguru import logger
+
+from ratatosk import signal
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from ratatosk import signal
     from ratatosk.classes import Dataset
 
 __all__ = [
@@ -36,6 +39,7 @@ __all__ = [
     "PREPROCESS_DEFAULTS",
     "PreprocessResult",
     "operator_overrides",
+    "preprocess_parameters",
 ]
 
 PREPROCESS_DEFAULTS: dict[str, object] = {
@@ -162,3 +166,59 @@ def operator_overrides(dataset: Dataset) -> dict[str, object]:
             ),
         }
     )
+
+
+def preprocess_parameters(
+    dataset: Dataset, profile: Mapping[str, object]
+) -> tuple[signal.PreprocessParams, dict[str, object]]:
+    """
+    Choose the preprocessing parameters for a dataset from its profile and the operator's overrides.
+
+    The automatic parameters for the profile come first, the operator's overrides for the path that is running are
+    merged over them, then the path itself; a dataset-wide ``dqdv.bin_mv`` sets the histogram bin width last.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset; ``dqdv.computation`` selects the path.
+    profile : Mapping[str, object]
+        Its profile, from `signal.classify_dqdv_profile`.
+
+    Returns
+    -------
+    params : signal.PreprocessParams
+        The parameters to process every half-cycle with.
+    ignored : dict[str, object]
+        Overrides that belong to the other path and were not applied.
+
+    Raises
+    ------
+    ValueError
+        If ``dqdv.computation`` is not one of ``signal.DQDV_METHODS``.
+    """
+    method = str(dataset.dqdv.computation).lower()
+    if method not in signal.DQDV_METHODS:
+        msg = f"{dataset.name}: dqdv.computation must be one of {signal.DQDV_METHODS}, not {method!r}"
+        raise ValueError(msg)
+    overrides = operator_overrides(dataset)
+    mine = set(KEYS_BY_DQDV_METHOD[method])
+    used = {k: v for k, v in overrides.items() if k in mine}
+    ignored = {k: v for k, v in overrides.items() if k not in mine}
+    params: dict[str, Any] = {
+        **signal.auto_preprocess_params(profile),
+        **overrides,
+        "dqdv_method": method,
+    }
+    if dataset.dqdv.bin_mv is not None:  # None = let the profile choose
+        params["histogram_bin_mV"] = dataset.dqdv.bin_mv
+    if used:
+        logger.info(
+            f"[{dataset.name}] : operator overrides {', '.join(f'{k}={v}' for k, v in sorted(used.items()))}"
+        )
+    if ignored:
+        other = "derivative" if method == "histogram" else "histogram"
+        logger.warning(
+            f"[{dataset.name}] : {len(ignored)} override(s) belong to the {other} path and do nothing here: "
+            + ", ".join(f"{k}={v}" for k, v in sorted(ignored.items()))
+        )
+    return cast("signal.PreprocessParams", params), ignored
