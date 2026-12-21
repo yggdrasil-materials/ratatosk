@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ratatosk import classes, detection
+from ratatosk import classes, detect, detection
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -36,3 +36,17 @@ def test_operator_overrides_set(make_dataset: Callable[..., classes.Dataset]) ->
         "shoulder_detection": False,
         "reference_cycle": 5,
     }
+
+
+def test_detect_spec() -> None:
+    spec = detection.detect_spec({"class": "sharp"}, {})
+    assert (
+        spec.as_dict() == detect.detect_spec_for_profile({"class": "sharp"}).as_dict()
+    )
+    spec = detection.detect_spec(
+        {"class": "sharp"},
+        {"peak_min_width_mV": 7, "shoulder_detection": False, "reference_cycle": 4},
+    )
+    assert spec.min_width_mV == 7.0
+    assert spec.shoulder_detection is False
+    assert spec.min_distance_mV == 30.0

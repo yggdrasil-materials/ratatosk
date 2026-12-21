@@ -19,15 +19,19 @@ median that formation is judged against, so the half-cycles the integrity stage 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from ratatosk import detect
 
 if TYPE_CHECKING:
-    from ratatosk import detect
+    from collections.abc import Mapping
+
     from ratatosk.classes import Dataset
 
 __all__ = [
     "DETECTION_DEFAULTS",
     "DetectionResult",
+    "detect_spec",
     "operator_overrides",
 ]
 
@@ -45,6 +49,14 @@ The value each detection knob takes when nobody asked for anything.
 A knob equal to its default was not set by the operator, so it is not an override; ``"auto"`` means "let the profile
 decide". These are the notebook's ``params.ANALYSIS_DEFAULTS`` for the detection keys and the reference cycle.
 """
+
+_SPEC_ARGUMENT = {
+    "peak_min_distance_mV": "min_distance_mV",
+    "peak_prominence_fraction": "prominence_fraction",
+    "peak_min_width_mV": "min_width_mV",
+    "edge_exclusion_mV": "edge_exclusion_mV",
+    "shoulder_detection": "shoulder_detection",
+}
 
 
 @dataclass
@@ -107,3 +119,28 @@ def operator_overrides(dataset: Dataset) -> dict[str, object]:
             continue
         out[key] = value
     return out
+
+
+def detect_spec(
+    profile: Mapping[str, object], overrides: Mapping[str, object]
+) -> detect.DetectSpec:
+    """
+    Build the detection parameters from the measured profile and the operator's overrides.
+
+    Parameters
+    ----------
+    profile : Mapping[str, object]
+        The profile classification from the preprocessing stage.
+    overrides : Mapping[str, object]
+        The operator's detection knobs, from `operator_overrides`; ``reference_cycle`` is not a detection parameter
+        and is ignored here.
+
+    Returns
+    -------
+    detect.DetectSpec
+        The profile's parameters with the operator's in their place.
+    """
+    arguments: dict[str, Any] = {
+        argument: overrides.get(key) for key, argument in _SPEC_ARGUMENT.items()
+    }
+    return detect.detect_spec_for_profile(profile, **arguments)
