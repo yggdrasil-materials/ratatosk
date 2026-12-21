@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "IntegrityResult",
+    "termination_tolerance",
     "theoretical_capacity",
 ]
 
@@ -98,3 +99,24 @@ def theoretical_capacity(dataset: Dataset) -> float | None:
         disables the over-theoretical test in `analyse.half_cycle_integrity`.
     """
     return dataset.theoretical_capacity.mah_g
+
+
+def termination_tolerance(dataset: Dataset) -> float | None:
+    """
+    Read the tolerance a half-cycle may end short of its cut-off and still count as finished.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset.
+
+    Returns
+    -------
+    float | None
+        ``parameters.termination.tol_mv`` in mV, or None (``analyse.TERMINATION_TOL_MV``) without parameters.
+    """
+    return (
+        dataset.parameters.termination.tol_mv
+        if dataset.parameters is not None
+        else None
+    )

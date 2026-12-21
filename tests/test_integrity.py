@@ -87,3 +87,10 @@ def test_theoretical_capacity(make_dataset: Callable[..., classes.Dataset]) -> N
     assert integrity.theoretical_capacity(dataset) is None
     dataset.theoretical_capacity.mah_g = 120.0
     assert integrity.theoretical_capacity(dataset) == 120.0
+
+
+def test_termination_tolerance(make_dataset: Callable[..., classes.Dataset]) -> None:
+    dataset, _signals, _window = _cell(make_dataset, [90.0] * 5)
+    assert integrity.termination_tolerance(dataset) == 20.0
+    dataset.parameters = None
+    assert integrity.termination_tolerance(dataset) is None
