@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -60,6 +61,9 @@ from scipy.signal import find_peaks, peak_prominences, peak_widths, savgol_filte
 
 from .compat import trapezoid
 from .style import bullet, entry, verdict
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 # NOT `from scipy.signal import PeakPropertyWarning` — SciPy raises it but
 # does not re-export it from the package namespace (checked on 1.17), so that
@@ -209,28 +213,48 @@ CE_SETTLED_MAX_PCT = 105.0
 
 
 def formation_end(
-    efficiency,
+    efficiency: Mapping[int, float] | None,
     *,
-    tolerance_pp=None,
-    run=None,
-    floor=None,
-    ceiling=None,
-    min_later=None,
-    max_ce_pct=None,
-):
+    tolerance_pp: float | None = None,
+    run: int | None = None,
+    floor: int | None = None,
+    ceiling: int | None = None,
+    min_later: int | None = None,
+    max_ce_pct: float | None = None,
+) -> tuple[int | None, str]:
     """
-    The first cycle at which coulombic efficiency has settled, and why.
+    Find the first cycle at which coulombic efficiency has settled, and why.
 
-    `efficiency` is `{cycle: CE in percent}`. Returns `(cycle, reason)`, or
-    `(None, reason)` where the record is too short to establish it — which is
-    an answer, not a failure, and the caller falls back to the floor saying so.
+    The test is against the MEDIAN OF THE LATER CYCLES, not against a fixed target, because a cell that settles at 99.5%
+    has settled just as much as one that settles at 99.9% and neither is 100%. Half-cycles the run has already judged not
+    to be measurements should be left out by the caller; an unfinished final cycle reads as CE 52% and would otherwise
+    drag the median it is being compared against.
 
-    The test is against the MEDIAN OF THE LATER CYCLES, not against a fixed
-    target, because a cell that settles at 99.5% has settled just as much as
-    one that settles at 99.9% and neither is 100%. Half-cycles the run has
-    already judged not to be measurements should be left out by the caller;
-    an unfinished final cycle reads as CE 52% and would otherwise drag the
-    median it is being compared against.
+    Parameters
+    ----------
+    efficiency : Mapping[int, float] | None
+        Coulombic efficiency in percent by cycle; non-finite values are ignored.
+    tolerance_pp : float | None
+        Percentage points from the later median within which CE counts as settled; ``CE_SETTLED_TOLERANCE_PP`` when
+        None.
+    run : int | None
+        Consecutive settled cycles required; ``CE_SETTLED_RUN`` when None.
+    floor : int | None
+        Earliest cycle returned; ``REFERENCE_CYCLE_FLOOR`` when None.
+    ceiling : int | None
+        Latest cycle at which formation may end; ``REFERENCE_CYCLE_CEILING`` when None.
+    min_later : int | None
+        Fewest later cycles the median is taken over; ``CE_SETTLED_MIN_LATER`` when None.
+    max_ce_pct : float | None
+        A later median above this is impossible and skipped; ``CE_SETTLED_MAX_PCT`` when None.
+
+    Returns
+    -------
+    cycle : int | None
+        The first settled cycle, or the floor if CE settled before it. None where the record is too short or CE never
+        settles in time — an answer, not a failure: the caller falls back to the floor saying so.
+    reason : str
+        Why, in a sentence.
     """
     tolerance_pp = CE_SETTLED_TOLERANCE_PP if tolerance_pp is None else tolerance_pp
     run = CE_SETTLED_RUN if run is None else run
