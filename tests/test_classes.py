@@ -593,7 +593,8 @@ def test_dataset_wrappers(make_dataset) -> None:
     assert list(ds.half_cycle(9, "Charge").columns) == list(ds.clean_df.columns)
     assert ds.step_direction(1, "Discharge") == -1.0
     assert ds.step_direction(1, "Charge") == 1.0
-    assert ds._capacity_fn(1, "Charge") == pytest.approx(1.0)
+    assert ds.capacity(1, "Charge") == pytest.approx(1.0)
+    assert np.isnan(ds.capacity(9, "Charge"))
     assert np.isnan(ds._record_spacing_mv_fn()["median_mV"])
 
 

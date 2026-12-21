@@ -743,7 +743,6 @@ class Dataset(BaseModel):
     # Add cleaning functions as private attributes
     _clean_fn: Callable = PrivateAttr()
     _half_cycles_fn: Callable = PrivateAttr()
-    _capacity_fn: Callable = PrivateAttr()
     _record_spacing_mv_fn: Callable = PrivateAttr()
     _half_cycle_cache: dict[tuple[int, str], pd.DataFrame] = PrivateAttr(
         default_factory=dict
@@ -770,9 +769,6 @@ class Dataset(BaseModel):
         # Thin wrappers binding this dataset's data to the dataframe-based functions.
         self._clean_fn = lambda: self.clean_df
         self._half_cycles_fn = lambda: self._half_cycle_cache
-        self._capacity_fn = lambda cycle, step: capacity(
-            self.half_cycle(cycle, step), step
-        )
         self._record_spacing_mv_fn = lambda step=None: record_spacing_mv(
             self._half_cycle_cache, step
         )
@@ -824,6 +820,24 @@ class Dataset(BaseModel):
             ``1.0`` if the voltage rises, ``-1.0`` if it falls; from `step_direction`.
         """
         return step_direction(self.half_cycle(cycle, step), step, self.labels_swapped)
+
+    def capacity(self, cycle: int, step: str) -> float:
+        """
+        Calculate the charge passed during one half-cycle, from the cycler's own counter.
+
+        Parameters
+        ----------
+        cycle : int
+            Cycle number.
+        step : str
+            Step label; a label beginning with ``"c"`` reads ``Charge_Capacity``, any other ``Discharge_Capacity``.
+
+        Returns
+        -------
+        float
+            Capacity in mAh/g, or NaN if the column is absent or has fewer than two finite values; from `capacity`.
+        """
+        return capacity(self.half_cycle(cycle, step), step)
 
     def half_cycle_keys(self) -> list[tuple[int, str]]:
         """
