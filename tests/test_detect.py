@@ -640,3 +640,105 @@ def test_detect_peaks_single_all_nan() -> None:
     dqdv = np.full(FLANK_VOLTAGE.size, np.nan)
     with pytest.warns(RuntimeWarning, match="All-NaN slice"):
         assert detect.detect_peaks_single(FLANK_VOLTAGE, dqdv).empty
+
+
+def test_detect_spec_defaults_and_coercion() -> None:
+    spec = detect.DetectSpec(min_distance_mV=12, shoulder_detection=False)
+    assert spec.min_distance_mV == 12.0
+    assert isinstance(spec.min_distance_mV, float)
+    assert spec.shoulder_detection is False
+    assert detect.DetectSpec().replace(shoulder_detection=0).shoulder_detection is False
+    assert spec.prominence_fraction == detect.DEFAULT_PROMINENCE_FRACTION
+    assert set(spec.as_dict()) == set(detect.DetectSpec.__slots__)
+
+
+def test_detect_spec_replace() -> None:
+    spec = detect.DetectSpec()
+    changed = spec.replace(min_width_mV=2)
+    assert changed.min_width_mV == 2.0
+    assert spec.min_width_mV == detect.DEFAULT_MIN_WIDTH_MV
+    assert changed.as_dict() | {"min_width_mV": spec.min_width_mV} == spec.as_dict()
+    with pytest.raises(TypeError):
+        spec.replace(no_such_parameter=1)
+
+
+def test_detect_spec_repr() -> None:
+    assert repr(
+        detect.DetectSpec(min_distance_mV=30, truncation_visible_fraction=0.6)
+    ) == ("DetectSpec(prom=0.05, dist=30 mV, shoulders=True, visible>=60%)")
+
+
+def test_detect_spec_matches_detect_peaks_single() -> None:
+    """Every parameter is an argument of detect_peaks_single, so a spec can be splatted into it."""
+    dqdv = _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.03), (3.7, 5.0, 0.03))
+    pd.testing.assert_frame_equal(
+        detect.detect_peaks_single(
+            FLANK_VOLTAGE, dqdv, **detect.DetectSpec().as_dict()
+        ),
+        detect.detect_peaks_single(FLANK_VOLTAGE, dqdv),
+    )
+
+
+def _detection() -> detect.Detection:
+    """
+    Build a small detection: three cycles, the reference (cycle 2) with a shoulder on charge and a truncated peak.
+
+    Returns
+    -------
+    detect.Detection
+        The detection.
+    """
+    one = _peak_table({"voltage": 3.7, "is_truncated": False})
+    two = _peak_table({"voltage": 3.7}, {"voltage": 3.8, "is_shoulder": True})
+    two["is_truncated"] = [False, True]
+    one["is_truncated"] = False
+    return detect.Detection(
+        name="cell",
+        peaks={
+            (3, "Charge"): one,
+            (1, "Charge"): one,
+            (2, "Charge"): two,
+            (1, "Discharge"): pd.DataFrame(),
+        },
+        reference_cycle=2,
+        reference_reason="CE settled",
+        reference_peaks={"Charge": two},
+        spec=detect.DetectSpec(),
+        skipped={(4, "Charge"): "too short"},
+    )
+
+
+def test_detection_counts() -> None:
+    detection = _detection()
+    assert detection.counts("Charge").tolist() == [1, 2, 1]
+    assert detection.counts("Discharge").tolist() == [0]
+    assert detection.counts("Rest").size == 0
+
+
+def test_detection_reference_voltages() -> None:
+    detection = _detection()
+    assert detection.reference_voltages("Charge").tolist() == pytest.approx([3.7, 3.8])
+    assert detection.reference_voltages("Discharge").size == 0
+
+
+def test_detection_summary() -> None:
+    lines = _detection().summary().splitlines()
+    assert lines[0].split() == ["reference", "cycle", "2"]
+    assert lines[1].strip() == "CE settled"
+    assert lines[2].endswith("3.700, 3.800*† V")
+    assert lines[3].strip().startswith("* shoulder, found on the second derivative; †")
+    assert lines[5].endswith("range 1-2, 1 shoulders, 1 truncated")
+    assert lines[6].endswith(
+        "the reference cycle has 2 charge peak(s) where the median cycle has 1"
+    )
+    assert lines[10].split()[-1] == "0-0"
+    assert lines[11].endswith("1 half-cycle(s)")
+    assert lines[12].strip().startswith("edge exclusion ±50 mV")
+
+
+def test_detection_defaults() -> None:
+    detection = detect.Detection(name="empty")
+    assert detection.reference_cycle == detect.DEFAULT_REFERENCE_CYCLE
+    assert not detection.peaks
+    assert detection.spec is None
+    assert detection.summary().count("\n") == 1

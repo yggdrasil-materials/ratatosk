@@ -54,7 +54,7 @@ from __future__ import annotations
 import itertools
 import warnings
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import numpy.typing as npt
@@ -1769,10 +1769,34 @@ class DetectSpec:
     """
     The detection parameters as a value object.
 
-    Same rationale as `fitting.FitSpec`: no reference to a dataset, a notebook
-    global or a file, so it can be constructed in a test, written into a run
-    manifest, and compared between runs. The defaults are 1.8.7's.
+    Same rationale as ``fitting.FitSpec``: no reference to a dataset, a notebook global or a file, so it can be
+    constructed in a test, written into a run manifest, and compared between runs. The defaults are 1.8.7's. Each
+    parameter is the argument of the same name to ``detect_peaks_single``.
+
+    Parameters
+    ----------
+    prominence_fraction : float
+        Least prominence of a primary, as a fraction of the curve's range.
+    min_distance_mV : float
+        Least separation of two primaries.
+    min_width_mV : float
+        Least width of a primary.
+    shoulder_detection : bool
+        Whether to look for shoulders.
+    shoulder_min_separation_mV : float
+        Least separation of a shoulder from its parent and from the flank's ends.
+    shoulder_height_fraction : float
+        Least height of a shoulder, as a fraction of its parent's.
+    shoulder_d2_prominence_fraction : float
+        Least second-derivative prominence of a shoulder.
+    edge_exclusion_mV : float
+        Shoulders within this distance of either end of the window are ignored.
+    truncation_visible_fraction : float
+        Least visible fraction of an edge peak not to be counted as mostly missing.
     """
+
+    # The unit-suffixed names are the arguments of detect_peaks_single and the keys of every run manifest.
+    # pylint: disable=invalid-name
 
     __slots__ = (
         "edge_exclusion_mV",
@@ -1788,16 +1812,40 @@ class DetectSpec:
 
     def __init__(
         self,
-        prominence_fraction=DEFAULT_PROMINENCE_FRACTION,
-        min_distance_mV=DEFAULT_MIN_DISTANCE_MV,
-        min_width_mV=DEFAULT_MIN_WIDTH_MV,
-        shoulder_detection=SHOULDER_DETECTION,
-        shoulder_min_separation_mV=SHOULDER_MIN_SEPARATION_MV,
-        shoulder_height_fraction=SHOULDER_HEIGHT_FRACTION,
-        shoulder_d2_prominence_fraction=SHOULDER_D2_PROMINENCE_FRACTION,
-        edge_exclusion_mV=EDGE_EXCLUSION_MV,
-        truncation_visible_fraction=TRUNCATION_VISIBLE_FRACTION,
-    ):
+        prominence_fraction: float = DEFAULT_PROMINENCE_FRACTION,
+        min_distance_mV: float = DEFAULT_MIN_DISTANCE_MV,
+        min_width_mV: float = DEFAULT_MIN_WIDTH_MV,
+        shoulder_detection: bool = SHOULDER_DETECTION,
+        shoulder_min_separation_mV: float = SHOULDER_MIN_SEPARATION_MV,
+        shoulder_height_fraction: float = SHOULDER_HEIGHT_FRACTION,
+        shoulder_d2_prominence_fraction: float = SHOULDER_D2_PROMINENCE_FRACTION,
+        edge_exclusion_mV: float = EDGE_EXCLUSION_MV,
+        truncation_visible_fraction: float = TRUNCATION_VISIBLE_FRACTION,
+    ) -> None:
+        """
+        Initialise the spec, coercing each parameter to its type.
+
+        Parameters
+        ----------
+        prominence_fraction : float
+            Least prominence of a primary, as a fraction of the curve's range.
+        min_distance_mV : float
+            Least separation of two primaries.
+        min_width_mV : float
+            Least width of a primary.
+        shoulder_detection : bool
+            Whether to look for shoulders.
+        shoulder_min_separation_mV : float
+            Least separation of a shoulder from its parent and from the flank's ends.
+        shoulder_height_fraction : float
+            Least height of a shoulder, as a fraction of its parent's.
+        shoulder_d2_prominence_fraction : float
+            Least second-derivative prominence of a shoulder.
+        edge_exclusion_mV : float
+            Shoulders within this distance of either end of the window are ignored.
+        truncation_visible_fraction : float
+            Least visible fraction of an edge peak not to be counted as mostly missing.
+        """
         self.prominence_fraction = float(prominence_fraction)
         self.min_distance_mV = float(min_distance_mV)
         self.min_width_mV = float(min_width_mV)
@@ -1808,15 +1856,43 @@ class DetectSpec:
         self.edge_exclusion_mV = float(edge_exclusion_mV)
         self.truncation_visible_fraction = float(truncation_visible_fraction)
 
-    def replace(self, **kw):
-        d = {k: getattr(self, k) for k in self.__slots__}
-        d.update(kw)
-        return DetectSpec(**d)
+    def replace(self, **kw: Any) -> DetectSpec:
+        """
+        Copy the spec with some parameters changed.
 
-    def as_dict(self):
+        Parameters
+        ----------
+        **kw : Any
+            Parameters to change, by name.
+
+        Returns
+        -------
+        DetectSpec
+            The new spec; this one is unchanged.
+        """
+        merged: dict[str, Any] = {**self.as_dict(), **kw}
+        return DetectSpec(**merged)
+
+    def as_dict(self) -> dict[str, Any]:
+        """
+        Give the parameters by name.
+
+        Returns
+        -------
+        dict[str, Any]
+            Every parameter, keyed by its argument name; floats, and a bool for ``shoulder_detection``.
+        """
         return {k: getattr(self, k) for k in self.__slots__}
 
-    def __repr__(self):
+    def __repr__(self) -> str:
+        """
+        Summarise the spec in one line.
+
+        Returns
+        -------
+        str
+            The prominence fraction, primary separation, shoulder switch and visible-fraction threshold.
+        """
         return (
             f"DetectSpec(prom={self.prominence_fraction}, "
             f"dist={self.min_distance_mV:.0f} mV, "
@@ -1827,39 +1903,93 @@ class DetectSpec:
 
 @dataclass
 class Detection:
-    """One dataset's detected peaks, and the reference cycle they anchor to."""
+    """
+    One dataset's detected peaks, and the reference cycle they anchor to.
+
+    Attributes
+    ----------
+    name : str
+        The dataset's name.
+    peaks : dict[tuple[int, str], pd.DataFrame]
+        The peaks of each half-cycle, keyed by ``(cycle, step)``, as ``detect_peaks_single`` returns them.
+    reference_cycle : int
+        The cycle every other is fitted and tracked against.
+    reference_reason : str
+        Why that cycle, in a sentence.
+    reference_severity : str
+        How bad the choice was — ``"ok"``, ``"warn"`` or ``"bad"`` (see ``REF_OK``, ``REF_WARN``, ``REF_BAD``) —
+        decided where the outcome is known rather than guessed from the sentence.
+    reference_peaks : dict[str, pd.DataFrame]
+        The reference cycle's peaks, by step.
+    spec : DetectSpec | None
+        The parameters detection ran with.
+    skipped : dict[tuple[int, str], str]
+        Why each half-cycle that could not be detected was skipped, keyed by ``(cycle, step)``.
+    """
 
     name: str
-    peaks: dict = field(default_factory=dict)  # (cycle, step) -> DataFrame
+    peaks: dict[tuple[int, str], pd.DataFrame] = field(default_factory=dict)
     reference_cycle: int = DEFAULT_REFERENCE_CYCLE
     reference_reason: str = ""
-    # How bad the choice was, decided where the outcome is known rather than
-    # guessed from the sentence above. See REF_OK / REF_WARN / REF_BAD.
     reference_severity: str = "ok"
-    reference_peaks: dict = field(default_factory=dict)  # step -> DataFrame
-    spec: DetectSpec = None
-    skipped: dict = field(default_factory=dict)  # (cycle, step) -> why
+    reference_peaks: dict[str, pd.DataFrame] = field(default_factory=dict)
+    spec: DetectSpec | None = None
+    skipped: dict[tuple[int, str], str] = field(default_factory=dict)
 
-    def counts(self, step):
-        """Peaks detected per cycle for one step, in cycle order."""
+    def counts(self, step: str) -> npt.NDArray[np.int_]:
+        """
+        Count the peaks detected in each cycle for one step.
+
+        Parameters
+        ----------
+        step : str
+            ``"Charge"`` or ``"Discharge"``.
+
+        Returns
+        -------
+        npt.NDArray[np.int_]
+            Peaks per cycle, in cycle order.
+        """
         return np.array(
-            [len(df) for (c, s), df in sorted(self.peaks.items()) if s == step],
+            [
+                len(df)
+                for (_, s), df in sorted(self.peaks.items(), key=lambda kv: kv[0])
+                if s == step
+            ],
             dtype=int,
         )
 
-    def reference_voltages(self, step):
+    def reference_voltages(self, step: str) -> npt.NDArray[np.float64]:
+        """
+        Give the reference cycle's peak voltages for one step.
+
+        Parameters
+        ----------
+        step : str
+            ``"Charge"`` or ``"Discharge"``.
+
+        Returns
+        -------
+        npt.NDArray[np.float64]
+            The voltages, in volts; empty where the reference has no peaks for that step.
+        """
         df = self.reference_peaks.get(step)
         if df is None or df.empty:
             return np.empty(0)
-        return df["voltage"].values
+        return df["voltage"].to_numpy(float)
 
-    def summary(self):
-        """The console block, as a string rather than a side effect.
+    def summary(self) -> str:
+        """
+        Render the console block, as a string rather than a side effect.
 
-        Was 1.8.7's `"=" * 60` banners; now the same three-column idiom the
-        rest of the notebook uses, so Cell 8 stops being an unstyled island
-        between Cells 6 and 9. The CONSTANTS moved to the end and print once
-        per dataset rather than being announced as though they were findings.
+        The same three-column idiom the rest of the report uses: the reference cycle and why, its peaks per step with
+        shoulders and truncated peaks marked, the per-cycle counts, a caution where the reference's peak count differs
+        from the median cycle's, and the constants once at the end.
+
+        Returns
+        -------
+        str
+            The block, one line per entry.
         """
         out = [entry("reference cycle", str(self.reference_cycle))]
         out.append(bullet(self.reference_reason))
