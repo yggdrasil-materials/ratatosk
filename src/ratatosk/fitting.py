@@ -843,17 +843,30 @@ def band_ceiling_volts(spec: FitSpec, voltage: npt.ArrayLike) -> float:
     return float(f * (v.max() - v.min()))
 
 
-def _band_ceilings(spec):
-    """Per-component band-width ceiling, as an array of len(spec.centres)."""
+def _band_ceilings(spec: FitSpec) -> npt.NDArray[np.float64]:
+    """
+    Give each component's band-width ceiling.
+
+    Parameters
+    ----------
+    spec : FitSpec
+        The half-cycle's specification; ``band_width_max`` is a scalar for every component or one value each.
+
+    Returns
+    -------
+    npt.NDArray[np.float64]
+        One ceiling in volts per centre: a scalar repeated, or the per-component values truncated or padded with zeros
+        (a peak) to the number of centres.
+    """
     n = len(spec.centres)
     bw = getattr(spec, "band_width_max", 0.0)
     if np.ndim(bw) == 0:
         return np.full(n, float(bw or 0.0))
-    bw = np.asarray(bw, float)
-    if bw.size == n:
-        return bw
+    widths = np.asarray(bw, float)
+    if widths.size == n:
+        return widths
     out = np.zeros(n)
-    out[: min(n, bw.size)] = bw[: min(n, bw.size)]
+    out[: min(n, widths.size)] = widths[: min(n, widths.size)]
     return out
 
 

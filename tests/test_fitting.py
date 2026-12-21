@@ -220,3 +220,20 @@ def test_band_ceiling_volts(
 ) -> None:
     spec = fitting.FitSpec([3.5], band_ceiling=ceiling)
     assert fitting.band_ceiling_volts(spec, voltage) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("band_width_max", "expected"),
+    [
+        pytest.param(0.2, [0.2, 0.2, 0.2], id="scalar"),
+        pytest.param(None, [0.0, 0.0, 0.0], id="none"),
+        pytest.param([0.1, 0.0, 0.3], [0.1, 0.0, 0.3], id="per component"),
+        pytest.param([0.1], [0.1, 0.0, 0.0], id="padded"),
+        pytest.param([0.1, 0.2, 0.3, 0.4], [0.1, 0.2, 0.3], id="truncated"),
+    ],
+)
+def test_band_ceilings(
+    band_width_max: float | list[float] | None, expected: list[float]
+) -> None:
+    spec = fitting.FitSpec([3.3, 3.5, 3.7], band_width_max=band_width_max)
+    assert fitting._band_ceilings(spec).tolist() == expected
