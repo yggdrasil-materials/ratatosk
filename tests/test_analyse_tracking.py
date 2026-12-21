@@ -725,3 +725,86 @@ def test_delta_v_summary_text() -> None:
     )
     assert "[truncated peak — centre unreliable]" in text
     assert "none found" in analyse.DeltaV(name="cell").summary_text()
+
+
+def _couple(widening: float) -> analyse.Tracking:
+    """
+    Track one couple whose separation widens steadily, from 50 mV at cycle 1.
+
+    Parameters
+    ----------
+    widening : float
+        mV per cycle.
+
+    Returns
+    -------
+    analyse.Tracking
+        Ten cycles of both peaks, the discharge peak untracked at cycle 5, with the charge peak truncated.
+    """
+    rows = []
+    for cycle in range(1, 11):
+        gap = (50.0 + widening * (cycle - 1)) / 1000.0
+        rows.append(
+            {
+                "step": "Charge",
+                "tracked_peak_id": 1,
+                "cycle": cycle,
+                "status": "tracked",
+                "centre": 3.75 + gap / 2,
+                "centre_stderr": 0.003,
+                "is_truncated": True,
+            }
+        )
+        rows.append(
+            {
+                "step": "Discharge",
+                "tracked_peak_id": 1,
+                "cycle": cycle,
+                "status": "disappeared" if cycle == 5 else "tracked",
+                "centre": 3.75 - gap / 2,
+                "centre_stderr": 0.004,
+                "is_truncated": False,
+            }
+        )
+    reference = {"Charge": _ref([3.775]), "Discharge": _ref([3.725])}
+    return analyse.Tracking(
+        name="cell", tracked_df=pd.DataFrame(rows), reference_peaks=reference
+    )
+
+
+def test_delta_v() -> None:
+    """Both centres per cycle where both were tracked, from the end of formation, and the net widening of |dV|."""
+    pairs = analyse.delta_v(_couple(2.0), first_cycle=2, verbose=False)
+    assert pairs.pairs == [(1, 1, 3.775, 3.725, False)]
+    assert pairs.df["cycle"].tolist() == [2, 3, 4, 6, 7, 8, 9, 10]
+    assert pairs.df["delta_v_mV"].iloc[0] == pytest.approx(52.0)
+    assert pairs.df["delta_v_stderr_mV"].iloc[0] == pytest.approx(5.0)
+    assert pairs.df["pair_involves_truncated"].all()
+    label = pairs.df["pair_label"].iloc[0]
+    net, start, end = pairs.changes[label]
+    assert end - start == pytest.approx(net)
+    assert net > 0
+    everything = analyse.delta_v(_couple(2.0), exclude_formation=False, verbose=False)
+    assert everything.df["cycle"].iloc[0] == 1
+    assert analyse.delta_v(_couple(2.0), verbose=False).df["cycle"].iloc[0] == 2
+
+
+def test_delta_v_anode(caplog: pytest.LogCaptureFixture) -> None:
+    """On an anode the couple is paired the other way up and polarisation is still the magnitude."""
+    tracking = _couple(2.0)
+    tracking.reference_peaks = {"Charge": _ref([3.725]), "Discharge": _ref([3.775])}
+    table = tracking.tracked_df
+    table["centre"] = 7.5 - table["centre"]  # mirror every centre about 3.75 V
+    pairs = analyse.delta_v(tracking, is_anode=True, first_cycle=2)
+    assert (pairs.df["delta_v_mV"] < 0).all()
+    assert next(iter(pairs.changes.values()))[0] > 0
+    assert "[cell] : redox pairs" in caplog.text
+
+
+def test_delta_v_nothing_tracked() -> None:
+    tracking = _couple(2.0)
+    tracking.tracked_df = pd.DataFrame()
+    pairs = analyse.delta_v(tracking, verbose=False)
+    assert pairs.pairs
+    assert pairs.df.empty
+    assert not pairs.changes

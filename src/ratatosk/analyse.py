@@ -2889,28 +2889,45 @@ class DeltaV:
         return "\n".join(lines)
 
 
-def delta_v(
-    tracking,
+def delta_v(  # pylint: disable=too-many-locals
+    tracking: Tracking,
     *,
-    is_anode=False,
-    max_sep_mV=PAIR_MAX_SEPARATION_MV,
-    exclude_formation=EXCLUDE_FORMATION_FROM_DELTAV,
-    verbose=True,
-    first_cycle=None,
-):
+    is_anode: bool = False,
+    max_sep_mV: float = PAIR_MAX_SEPARATION_MV,  # pylint: disable=invalid-name
+    exclude_formation: bool = EXCLUDE_FORMATION_FROM_DELTAV,
+    verbose: bool = True,
+    first_cycle: int | None = None,
+) -> DeltaV:
     """
-    Charge-discharge peak separation for each redox couple.
+    Measure the charge-discharge peak separation for each redox couple.
 
-    dV = V_charge - V_discharge, and its SIGN is electrode-dependent: for a
-    cathode the charge peak sits above the discharge peak, while for a negative
-    electrode `io._apply_electrode_convention` has swapped the labels so the
-    delithiation "Discharge" peak sits above the lithiation "Charge" peak and
-    dV is negative. Polarisation is the magnitude, so a widening |dV| means
-    rising internal resistance either way.
+    dV = V_charge - V_discharge, and its SIGN is electrode-dependent: for a cathode the charge peak sits above the
+    discharge peak, while for a negative electrode ``io._apply_electrode_convention`` has swapped the labels so the
+    delithiation "Discharge" peak sits above the lithiation "Charge" peak and dV is negative. Polarisation is the
+    magnitude, so a widening |dV| means rising internal resistance either way.
 
-    The trend is reported as a NET CHANGE over the leading coherent window, not
-    as a fitted slope: polarisation growth is sigmoidal, and a single rate would
-    misstate it.
+    The trend is reported as a NET CHANGE over the leading coherent window, not as a fitted slope: polarisation growth
+    is sigmoidal, and a single rate would misstate it.
+
+    Parameters
+    ----------
+    tracking : Tracking
+        The tracked peaks; couples are paired from its reference peaks.
+    is_anode : bool
+        Expect the discharge peak above the charge peak.
+    max_sep_mV : float
+        The widest separation that still makes a couple.
+    exclude_formation : bool
+        Leave out the cycles before ``first_cycle``.
+    verbose : bool
+        Log the summary text.
+    first_cycle : int | None
+        The end of formation (the reference cycle); 2 when None.
+
+    Returns
+    -------
+    DeltaV
+        The couples, their per-cycle separation where both peaks were tracked, and each couple's net change in |dV|.
     """
     ref = tracking.reference_peaks
     pairs = _auto_pair_peaks(
@@ -2919,22 +2936,22 @@ def delta_v(
         max_sep_mV,
         is_anode=is_anode,
     )
-    T = tracking.tracked_df
-    if T is None or T.empty or "step" not in T:
+    tracked = tracking.tracked_df
+    if tracked is None or tracked.empty or "step" not in tracked:
         return DeltaV(
             name=tracking.name, pairs=pairs, df=pd.DataFrame(), changes={}, windows={}
         )
-    rows = []
-    for cid, did, cv, dv, is_sh in pairs:
-        cdat = T[
-            (T["step"] == "Charge")
-            & (T["tracked_peak_id"] == cid)
-            & (T["status"] == "tracked")
+    rows: list[dict[str, Any]] = []
+    for cid, did, cv, dv, _either_shoulder in pairs:
+        cdat = tracked[
+            (tracked["step"] == "Charge")
+            & (tracked["tracked_peak_id"] == cid)
+            & (tracked["status"] == "tracked")
         ].set_index("cycle")
-        ddat = T[
-            (T["step"] == "Discharge")
-            & (T["tracked_peak_id"] == did)
-            & (T["status"] == "tracked")
+        ddat = tracked[
+            (tracked["step"] == "Discharge")
+            & (tracked["tracked_peak_id"] == did)
+            & (tracked["status"] == "tracked")
         ].set_index("cycle")
         # A truncated peak's centre is an extrapolation, so a pair resting on
         # one is flagged rather than silently trusted.
@@ -2966,29 +2983,30 @@ def delta_v(
                 else np.nan
             )
             rows.append(
-                dict(
-                    dataset=tracking.name,
-                    cycle=cycle,
-                    charge_peak_id=cid,
-                    discharge_peak_id=did,
-                    charge_ref_voltage=cv,
-                    discharge_ref_voltage=dv,
-                    pair_label=f"{cv:.2f}/{dv:.2f} V",
-                    charge_centre=c_cen,
-                    discharge_centre=d_cen,
-                    delta_v=c_cen - d_cen,
-                    delta_v_mV=(c_cen - d_cen) * 1000,
-                    delta_v_stderr=err,
-                    delta_v_stderr_mV=(err * 1000 if pd.notna(err) else np.nan),
-                    pair_involves_truncated=pair_trunc,
-                )
+                {
+                    "dataset": tracking.name,
+                    "cycle": cycle,
+                    "charge_peak_id": cid,
+                    "discharge_peak_id": did,
+                    "charge_ref_voltage": cv,
+                    "discharge_ref_voltage": dv,
+                    "pair_label": f"{cv:.2f}/{dv:.2f} V",
+                    "charge_centre": c_cen,
+                    "discharge_centre": d_cen,
+                    "delta_v": c_cen - d_cen,
+                    "delta_v_mV": (c_cen - d_cen) * 1000,
+                    "delta_v_stderr": err,
+                    "delta_v_stderr_mV": (err * 1000 if pd.notna(err) else np.nan),
+                    "pair_involves_truncated": pair_trunc,
+                }
             )
 
-    D = pd.DataFrame(rows)
-    changes, windows = {}, {}
-    if not D.empty:
-        for label in D["pair_label"].unique():
-            p = D[D["pair_label"] == label].sort_values("cycle")
+    separation = pd.DataFrame(rows)
+    changes: dict[str, tuple[float, float, float]] = {}
+    windows: dict[str, tuple[float, float, int]] = {}
+    if not separation.empty:
+        for label in separation["pair_label"].unique():
+            p = separation[separation["pair_label"] == label].sort_values("cycle")
             # The MAGNITUDE, as the docstring says. Feeding the signed
             # column meant that on an anode — where dV is negative because
             # the labels are swapped — growing polarisation was reported as
@@ -3001,10 +3019,10 @@ def delta_v(
                 windows[label] = (c0, c1, n)
 
     out = DeltaV(
-        name=tracking.name, pairs=pairs, df=D, changes=changes, windows=windows
+        name=tracking.name, pairs=pairs, df=separation, changes=changes, windows=windows
     )
     if verbose:
-        print("\n" + out.summary_text())
+        logger.info(f"[{tracking.name}] : redox pairs\n{out.summary_text()}")
     return out
 
 
