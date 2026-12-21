@@ -105,13 +105,15 @@ def test_integrity_report(name: str, cells: dict[str, Cell]) -> None:
     report, band = analyse.integrity_report(
         cell.signals,
         window=cell.window,
-        filename=cell.dataset.name,
+        filename=str(cell.dataset.name),
         verbose=True,
         theoretical_mAh_g=cell.theoretical,
     )
     assert _csv(report) == _notebook_csv(name, "integrity_report.csv")
-    for row in report.itertuples():
-        assert band(row.cycle, row.step) == row.band
+    for cycle, step, expected in zip(
+        report["cycle"], report["step"], report["band"], strict=True
+    ):
+        assert band(int(cycle), str(step)) == expected
     assert band(10_000, "Charge") == "unknown"
 
 

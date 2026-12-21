@@ -115,6 +115,8 @@ def _signal(
     dqdv: np.ndarray = CURVE_Y,
     capacity: float = 100.0,
     n_records: int = 200,
+    cycle: int = 2,
+    step: str = "Charge",
 ) -> signal.HalfCycleSignal:
     """
     Build a charge half-cycle carrying the given reversals.
@@ -131,6 +133,10 @@ def _signal(
         Capacity from the counter, in mAh/g.
     n_records : int
         Raw records in the half-cycle.
+    cycle : int
+        Cycle number.
+    step : str
+        Step label.
 
     Returns
     -------
@@ -138,8 +144,8 @@ def _signal(
         The signal.
     """
     return signal.HalfCycleSignal(
-        cycle=2,
-        step="Charge",
+        cycle=cycle,
+        step=step,
         direction=1.0,
         voltage=voltage,
         dqdv=dqdv,
@@ -844,3 +850,100 @@ def test_early_terminations_none(make_dataset: Callable[..., classes.Dataset]) -
     dataset = make_dataset(_cycling_rows())
     assert analyse.early_terminations(dataset).empty
     assert analyse.early_terminations(dataset, checked=pd.DataFrame()).empty
+
+
+def _signals() -> dict[tuple[int, str], signal.HalfCycleSignal]:
+    """
+    Build four half-cycles: clean, anomalous, too short to read, and over the theoretical capacity of 150 mAh/g.
+
+    Returns
+    -------
+    dict[tuple[int, str], signal.HalfCycleSignal]
+        The signals keyed by ``(cycle, step)``, deliberately out of order.
+    """
+    return {
+        (2, "Discharge"): _signal(
+            [_reversal(3.3, charge=3.0)], cycle=2, step="Discharge"
+        ),
+        (1, "Charge"): _signal([_reversal(3.94, charge=0.5)], cycle=1),
+        (1, "Discharge"): _signal([], n_records=5, cycle=1, step="Discharge"),
+        (2, "Charge"): _signal([_reversal(3.5, charge=2.0)], capacity=200.0),
+    }
+
+
+def test_integrity_report(caplog: pytest.LogCaptureFixture) -> None:
+    report, band = analyse.integrity_report(
+        _signals(), window=WINDOW, filename="cell", theoretical_mAh_g=150.0
+    )
+    assert list(report.columns) == [
+        "dataset",
+        "cycle",
+        "step",
+        "capacity",
+        "theoretical_mAh_g",
+        "capacity_ratio",
+        "over_theoretical",
+        "n_records",
+        "n_reversals",
+        "plateau_charge",
+        "cv_charge",
+        "parasitic_charge",
+        "parasitic_fraction",
+        "band",
+        "reason",
+    ]
+    assert report[["cycle", "step"]].to_numpy().tolist() == [
+        [1, "Charge"],
+        [1, "Discharge"],
+        [2, "Charge"],
+        [2, "Discharge"],
+    ]
+    assert report["band"].tolist() == [
+        "clean",
+        "too few records",
+        "ANOMALOUS",
+        "ANOMALOUS",
+    ]
+    assert (report["dataset"] == "cell").all()
+    assert report["over_theoretical"].tolist() == [False, False, True, False]
+    assert band(2, "Charge") == "ANOMALOUS"
+    assert band(1, "Discharge") == "too few records"
+    assert band(9, "Charge") == "unknown"
+    text = caplog.text
+    assert "[cell] : Half-cycles 4, 1 clean, 2 ANOMALOUS, 1 too few records" in text
+    assert "3 mAh/g unaccounted for across 2 half-cycle(s)" in text
+    assert "1 half-cycle(s) passed more charge than the material can hold." in text
+    assert "up to 1.3x theoretical" in text
+    assert "Constant-voltage hold 1 half-cycle(s) median 0.5 mAh/g" in text
+
+
+def test_integrity_report_plateau_log(caplog: pytest.LogCaptureFixture) -> None:
+    analyse.integrity_report(
+        {(1, "Charge"): _signal([_reversal(3.5, charge=2.0)])},
+        window=WINDOW,
+        filename="cell",
+    )
+    assert "Plateau reversals 1 of 1 median 2.0 mAh/g" in caplog.text
+
+
+def test_integrity_report_options(caplog: pytest.LogCaptureFixture) -> None:
+    """Every threshold reaches half_cycle_integrity, and verbose=False logs nothing."""
+    report, _band = analyse.integrity_report(
+        {(1, "Charge"): _signal([_reversal(3.3, charge=1.0)])},
+        window=WINDOW,
+        verbose=False,
+        plateau_fraction=0.001,
+        limit_tol_mV=10.0,
+        anomalous_fraction=0.001,
+        min_records=10,
+        over_theoretical=2.0,
+    )
+    assert report["band"].tolist() == ["clean"]
+    assert report["plateau_charge"].tolist() == [1.0]
+    assert not caplog.text
+
+
+def test_integrity_report_empty() -> None:
+    report, band = analyse.integrity_report({}, window=WINDOW)
+    assert report.empty
+    assert band(1, "Charge") == "unknown"

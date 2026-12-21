@@ -87,7 +87,7 @@ from .quality import PARTITION_DETERMINED_BELOW, UNATTRIBUTED_QUALIFIED_ABOVE
 from .style import CAPACITY_COLUMN_ALIASES, bullet, entry, section, verdict
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from .classes import Dataset
     from .signal import HalfCycleSignal
@@ -4169,22 +4169,132 @@ def early_terminations(
     )
 
 
-def integrity_report(
-    signals, *, window, filename="", verbose=True, **kw
-) -> tuple[pd.DataFrame, Any]:
+def _log_integrity(report: pd.DataFrame, filename: str) -> None:
     """
-    Band every half-cycle, and return a lookup that `detect` can use.
+    Log a summary of an integrity report: the bands, the worst half-cycles and what the reversed charge was.
 
-    Returns (DataFrame, band) where `band(cycle, step) -> str` is exactly the
-    `integrity` callable `detect.detect_all` and `detect.choose_reference_cycle`
-    take. In 1.8.7 that callable was a notebook global; here it is a return
-    value, which is the whole difference between a testable selector and one
-    that was inert on every real run for a fortnight without anyone noticing.
+    Parameters
+    ----------
+    report : pd.DataFrame
+        The table from `integrity_report`.
+    filename : str
+        Name of the dataset, to label the messages.
     """
-    recs = {}
+    counts = report["band"].value_counts()
+    # Stable, so half-cycles with equal fractions stay in cycle order. The default sort leaves ties in an order that
+    # depends on the CPU, which changes the five reported below.
+    bad = report[report["band"] == "ANOMALOUS"].sort_values(
+        "parasitic_fraction", ascending=False, kind="stable"
+    )
+    over_flag = report["over_theoretical"].astype(bool)
+    over = report[over_flag]
+    sane = report[~over_flag]
+    summary = ", ".join(
+        f"{int(counts.get(k, 0))} {k}"
+        for k in ("clean", "suspect", "ANOMALOUS", "too few records", "unknown")
+        if counts.get(k, 0)
+    )
+    logger.info(f"[{filename}] : Half-cycles {len(report)}, {summary}")
+    if not bad.empty:
+        logger.warning(
+            f"[{filename}] : {bad['parasitic_charge'].sum():.0f} mAh/g unaccounted for across "
+            f"{len(bad)} half-cycle(s). First five..."
+        )
+        for r in bad.head(5).itertuples():
+            logger.warning(
+                f"[{filename}] :    Cycle {r.cycle} ({r.step}): "
+                f"{r.parasitic_charge:.0f} mAh/g of {r.capacity:.0f} ({r.parasitic_fraction:.0%})"
+            )
+    if len(over):
+        logger.warning(
+            f"[{filename}] : {len(over)} half-cycle(s) passed more charge than the material can hold."
+        )
+        logger.warning(
+            f"[{filename}] : up to {over['capacity_ratio'].max():.1f}x theoretical. A curve cannot vouch for charge "
+            "the material could not have held, so these are condemned whatever their shape."
+        )
+    if (sane["plateau_charge"] > 0).any():
+        p = sane.loc[sane["plateau_charge"] > 0, "plateau_charge"]
+        logger.warning(
+            f"[{filename}] : Plateau reversals {len(p)} of {len(sane)} median {p.median():.1f} mAh/g. A flat "
+            "two-phase feature, not a fault — counted over the half-cycles that stayed within the material's capacity."
+        )
+    # `> 0` let through holds carrying a thousandth of a mAh/g, which then
+    # printed as "median 0.0 mAh/g" — an alarm about zero. The floor is what a
+    # cycler can resolve.
+    if (report["cv_charge"] > CV_HOLD_REPORT_FLOOR).any():
+        c = report.loc[report["cv_charge"] > CV_HOLD_REPORT_FLOOR, "cv_charge"]
+        logger.info(
+            f"[{filename}] : Constant-voltage hold {len(c)} half-cycle(s) median {c.median():.3g} mAh/g — protocol, "
+            "not chemistry"
+        )
+
+
+def integrity_report(  # pylint: disable=too-many-arguments
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+    *,
+    window: tuple[float, float],
+    filename: str = "",
+    verbose: bool = True,
+    plateau_fraction: float = PLATEAU_DQDV_FRACTION,
+    limit_tol_mV: float = LIMIT_TOL_MV,  # pylint: disable=invalid-name
+    anomalous_fraction: float = PARASITIC_ANOMALOUS_FRACTION,
+    min_records: int = INTEGRITY_MIN_RECORDS,
+    theoretical_mAh_g: float | str | None = None,  # pylint: disable=invalid-name
+    over_theoretical: float = OVER_THEORETICAL_FRACTION,
+) -> tuple[pd.DataFrame, Callable[[int, str], str]]:
+    """
+    Band every half-cycle, and return a lookup that ``detect`` can use.
+
+    In 1.8.7 the lookup was a notebook global; here it is a return value, which is the whole difference between a
+    testable selector and one that was inert on every real run for a fortnight without anyone noticing.
+
+    Parameters
+    ----------
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        Every half-cycle's signal, keyed by ``(cycle, step)``.
+    window : tuple[float, float]
+        The dataset-wide voltage window the curves were computed on.
+    filename : str
+        Name of the dataset, written to the ``dataset`` column and used to label the log.
+    verbose : bool
+        Log a summary of the bands and the reversed charge.
+    plateau_fraction : float
+        Passed to `half_cycle_integrity`.
+    limit_tol_mV : float
+        Passed to `half_cycle_integrity`.
+    anomalous_fraction : float
+        Passed to `half_cycle_integrity`.
+    min_records : int
+        Passed to `half_cycle_integrity`.
+    theoretical_mAh_g : float | str | None
+        Passed to `half_cycle_integrity`.
+    over_theoretical : float
+        Passed to `half_cycle_integrity`.
+
+    Returns
+    -------
+    report : pd.DataFrame
+        One row per half-cycle, in key order: ``dataset``, ``cycle``, ``step``, ``capacity``, ``theoretical_mAh_g``,
+        ``capacity_ratio``, ``over_theoretical``, ``n_records``, ``n_reversals``, ``plateau_charge``, ``cv_charge``,
+        ``parasitic_charge``, ``parasitic_fraction``, ``band`` and ``reason``.
+    band : Callable[[int, str], str]
+        ``band(cycle, step)``, exactly the ``integrity`` callable ``detect.detect_all`` and
+        ``detect.choose_reference_cycle`` take; ``"unknown"`` for a half-cycle not in the report.
+    """
+    recs: dict[tuple[int, str], str] = {}
     rows = []
     for key in sorted(signals):
-        g = half_cycle_integrity(signals[key], window=window, **kw)
+        g = half_cycle_integrity(
+            signals[key],
+            window=window,
+            plateau_fraction=plateau_fraction,
+            limit_tol_mV=limit_tol_mV,
+            anomalous_fraction=anomalous_fraction,
+            min_records=min_records,
+            theoretical_mAh_g=theoretical_mAh_g,
+            over_theoretical=over_theoretical,
+        )
         recs[(int(g.cycle), str(g.step))] = g.band
         rows.append(
             {
@@ -4205,64 +4315,26 @@ def integrity_report(
                 "reason": g.reason,
             }
         )
-    R = pd.DataFrame(rows)
+    report = pd.DataFrame(rows)
 
-    def band(cycle, step):
+    def band(cycle: int, step: str) -> str:
+        """
+        Look up a half-cycle's integrity band.
+
+        Parameters
+        ----------
+        cycle : int
+            Cycle number.
+        step : str
+            Step label.
+
+        Returns
+        -------
+        str
+            The band, or ``"unknown"`` for a half-cycle not in the report.
+        """
         return recs.get((int(cycle), str(step)), "unknown")
 
-    if verbose and not R.empty:
-        counts = R["band"].value_counts()
-        # Stable, so half-cycles with equal fractions stay in cycle order. The default sort leaves ties in an order that
-        # depends on the CPU, which changes the five reported below.
-        bad = R[R["band"] == "ANOMALOUS"].sort_values(
-            "parasitic_fraction", ascending=False, kind="stable"
-        )
-        over = R[R["over_theoretical"] == True]
-        sane = R[R["over_theoretical"] != True]
-        summary = ", ".join(
-            f"{int(counts.get(k, 0))} {k}"
-            for k in ("clean", "suspect", "ANOMALOUS", "too few records.")
-            if counts.get(k, 0)
-        )
-        logger.info(f"[{filename}] : Half-cycles {len(R)}, {summary}")
-        if not bad.empty:
-            # ns-rse 2026-10-27 - Replace this with sensible logger.warning()
-            bad_charge = bad["parasitic_charge"].sum()
-            logger.warning(
-                f"{bad_charge:.0f} nAh/g unaccounted for across {len(bad)} half-cycles(s). First five..."
-            )
-            for r in bad.head(5).itertuples():
-                logger.warning(
-                    f"   Cycle {r.cycle} ({r.step}): "
-                    f"{r.parasitic_charge:.0f} mAh/g of "
-                    f"{r.capacity:.0f} ({r.parasitic_fraction:.0%})"
-                )
-            tot = bad["parasitic_charge"].sum()
-        if len(over):
-            logger.warning(
-                f"{len(over)} half-cycle(s) passed more charge than the material can hold."
-            )
-            logger.warning(
-                f"up to {over['capacity_ratio'].max():.1f}x theoretical. A curve cannot vouch for charge the material"
-                "could not have held, so these are condemned whatever their shape."
-            )
-
-        if (sane["plateau_charge"] > 0).any():
-            p = sane.loc[sane["plateau_charge"] > 0, "plateau_charge"]
-            logger.warning(
-                f"[{filename}] : Plateau reversals {len(p)} of {len(sane)} median {p.median():.1f} mAh/g"
-            )
-            logger.warning(
-                "A flat two-phase feature, not a fault — counted over the half-cycles that stayed within the material's capacity."
-            )
-        # `> 0` let through holds carrying a thousandth of a mAh/g, which
-        # then printed as "median 0.0 mAh/g" — an alarm about zero. The floor
-        # is what a cycler can resolve, and the number is printed to enough
-        # figures to be read.
-        if (R["cv_charge"] > CV_HOLD_REPORT_FLOOR).any():
-            c = R.loc[R["cv_charge"] > CV_HOLD_REPORT_FLOOR, "cv_charge"]
-            logger.info(
-                f"[{filename}] : Constant-voltage hold {len(c)} half-cycle(s) median {c.median():.3g} mAh/g — protocol, "
-                "not chemistry",
-            )
-    return R, band
+    if verbose and not report.empty:
+        _log_integrity(report, filename)
+    return report, band
