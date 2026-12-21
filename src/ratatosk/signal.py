@@ -1324,39 +1324,57 @@ def dqdv_sign(step: object) -> float:
     return 1.0 if str(step).lower().startswith("charge") else -1.0
 
 
-def rebin_dqdv(voltage, dqdv, bin_width_mV=2.0, weighted=None):
+def rebin_dqdv(
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    bin_width_mV: float = 2.0,  # pylint: disable=invalid-name
+    weighted: bool | None = None,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     """
     Re-bin dQ/dV onto a uniform voltage grid.
 
-    On flat-plateau materials (LTO, LFP) the cycler records many points at
-    near-identical voltages, because the voltage barely changes between
-    successive capacity increments. That produces duplicate and
-    near-duplicate voltages carrying wildly different dQ/dV, depending on
-    whether a sub-resolution dV rounded up or down. Savitzky-Golay cannot
-    repair it, because it works on point index and the voltage spacing is
-    grossly uneven; binning onto a regular grid is what makes the curve a
-    function of voltage again.
+    On flat-plateau materials (LTO, LFP) the cycler records many points at near-identical voltages, because the voltage
+    barely changes between successive capacity increments. That produces duplicate and near-duplicate voltages carrying
+    wildly different dQ/dV, depending on whether a sub-resolution dV rounded up or down. Savitzky-Golay cannot repair
+    it, because it works on point index and the voltage spacing is grossly uneven; binning onto a regular grid is what
+    makes the curve a function of voltage again.
 
-    The bin's value is the |dV|-weighted mean of the records in it, which is
-    sum(dQ)/sum(|dV|) — the charge that bin actually passed, per volt. See
-    REBIN_WEIGHTED for what the unweighted mean did instead.
+    The bin's value is the |dV|-weighted mean of the records in it, which is sum(dQ)/sum(|dV|) — the charge that bin
+    actually passed, per volt. See ``REBIN_WEIGHTED`` for what the unweighted mean did instead. Where every record in a
+    bin sits at one voltage there is no span to weight by and the plain mean is used.
 
-    Returns `(v_binned, dqdv_binned)`; bins holding no record are dropped.
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        Voltages of the records, sorted by voltage.
+    dqdv : npt.ArrayLike
+        The cycler's dQ/dV for each record.
+    bin_width_mV : float
+        Width of the grid in mV, starting at the lowest voltage.
+    weighted : bool | None
+        Weight by each record's voltage span; ``REBIN_WEIGHTED`` when None.
+
+    Returns
+    -------
+    v_binned : npt.NDArray[np.float64]
+        Centres of the bins that hold at least one record.
+    dqdv_binned : npt.NDArray[np.float64]
+        The dQ/dV of each of those bins; NaN where no record in it is finite.
     """
     if weighted is None:
         weighted = REBIN_WEIGHTED
-    bin_width_V = bin_width_mV / 1000.0
+    bin_width = bin_width_mV / 1000.0
     voltage = np.asarray(voltage, float)
     dqdv = np.asarray(dqdv, float)
     v_min, v_max = voltage.min(), voltage.max()
 
-    bin_edges = np.arange(v_min, v_max + bin_width_V, bin_width_V)
+    bin_edges = np.arange(v_min, v_max + bin_width, bin_width)
     bin_indices = np.digitize(voltage, bin_edges) - 1
     bin_indices = np.clip(bin_indices, 0, len(bin_edges) - 2)
     w = _record_dv(voltage) if weighted else np.ones_like(voltage)
 
-    v_binned = []
-    dqdv_binned = []
+    v_binned: list[float] = []
+    dqdv_binned: list[float] = []
 
     for i in range(len(bin_edges) - 1):
         mask = bin_indices == i

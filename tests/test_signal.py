@@ -656,3 +656,59 @@ def test_quantisation_ripple_ignores_sign() -> None:
 )
 def test_dqdv_sign(step: object, expected: float) -> None:
     assert signal.dqdv_sign(step) == expected
+
+
+def test_rebin_dqdv_weighted_mean() -> None:
+    """Within a bin the value is the |dV|-weighted mean, so a record spanning more voltage counts for more."""
+    voltage = np.array([3.000, 3.0001, 3.0002, 3.0012])
+    dqdv = np.array([10.0, 1000.0, 1000.0, 10.0])
+    v_binned, y_binned = signal.rebin_dqdv(
+        voltage, dqdv, bin_width_mV=2.0, weighted=True
+    )
+    np.testing.assert_allclose(v_binned, [3.001])
+    spans = np.array([0.00005, 0.0001, 0.00055, 0.0005])
+    assert y_binned[0] == pytest.approx(np.sum(dqdv * spans) / spans.sum())
+
+
+def test_rebin_dqdv_unweighted_mean() -> None:
+    voltage = np.array([3.000, 3.0001, 3.0002, 3.0012])
+    dqdv = np.array([10.0, 1000.0, 1000.0, 10.0])
+    _v, y_binned = signal.rebin_dqdv(voltage, dqdv, bin_width_mV=2.0, weighted=False)
+    assert y_binned[0] == pytest.approx(505.0)
+
+
+def test_rebin_dqdv_uses_module_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    voltage = np.array([3.000, 3.0001, 3.0002, 3.0012])
+    dqdv = np.array([10.0, 1000.0, 1000.0, 10.0])
+    monkeypatch.setattr(signal, "REBIN_WEIGHTED", False)
+    assert signal.rebin_dqdv(voltage, dqdv)[1][0] == pytest.approx(505.0)
+
+
+def test_rebin_dqdv_drops_empty_bins() -> None:
+    voltage = np.array([3.0, 3.001, 3.010, 3.011])
+    v_binned, y_binned = signal.rebin_dqdv(voltage, np.ones(4), bin_width_mV=2.0)
+    np.testing.assert_allclose(v_binned, [3.001, 3.011])
+    np.testing.assert_allclose(y_binned, [1.0, 1.0])
+
+
+def test_rebin_dqdv_stationary_bin_uses_mean() -> None:
+    """Where the only finite records in a bin have no voltage span, the plain mean of them is used."""
+    voltage = np.array([2.99, 3.0, 3.0, 3.0, 3.0, 3.01])
+    dqdv = np.array([1.0, np.nan, 2.0, 4.0, np.nan, 1.0])
+    v_binned, y_binned = signal.rebin_dqdv(voltage, dqdv)
+    np.testing.assert_allclose(v_binned, [2.991, 3.001, 3.009])
+    np.testing.assert_allclose(y_binned, [1.0, 3.0, 1.0])
+
+
+def test_rebin_dqdv_single_voltage() -> None:
+    """Every record at one voltage gives a single edge and so no bins."""
+    v_binned, y_binned = signal.rebin_dqdv(np.full(3, 3.0), np.ones(3))
+    assert v_binned.size == y_binned.size == 0
+
+
+def test_rebin_dqdv_non_finite_bin() -> None:
+    _v, y_binned = signal.rebin_dqdv(
+        np.array([3.0, 3.0005, 3.0100]), np.array([np.nan, np.nan, 1.0])
+    )
+    assert np.isnan(y_binned[0])
+    assert y_binned[-1] == 1.0
