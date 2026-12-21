@@ -13,7 +13,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -216,7 +216,7 @@ def test_preprocess_stage(
         result.reconstruction, expected_reconstruction, strict=True
     ):
         assert mine.keys() == theirs.keys() - {"key"}
-        for name, value in mine.items():
+        for name, value in cast("dict[str, float]", mine).items():
             assert float(value) == pytest.approx(
                 theirs[name],
                 rel=RELATIVE_TOLERANCE,
