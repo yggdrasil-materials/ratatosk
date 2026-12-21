@@ -2703,14 +2703,39 @@ def build_model(
     return model, params
 
 
-def _derived(sigma, amplitude, fraction, sigma_r=None):
-    """Recompute what we refused to let asteval compute during the fit.
+def _derived(
+    sigma: float, amplitude: float, fraction: float, sigma_r: float | None = None
+) -> tuple[float, float]:
+    """
+    Recompute the width and height we refused to let asteval compute during the fit.
 
-    `sigma` is the half-width at half maximum on the LOW side and `sigma_r`
-    on the high side; passing `sigma_r` None (the symmetric case) reproduces
-    the old `fwhm = 2 * sigma` exactly. The height of the split shape is the
-    area divided by the mean of the two sides' unit-height areas, which is
-    what `asym_rect_pseudo_voigt` normalises by.
+    ``sigma`` is the half-width at half maximum on the LOW side and ``sigma_r`` on the high side; passing ``sigma_r``
+    None (the symmetric case) reproduces ``fwhm = 2 * sigma`` exactly. The height of the split shape is the area
+    divided by the mean of the two sides' unit-height areas, which is what `asym_rect_pseudo_voigt` normalises by.
+
+    Parameters
+    ----------
+    sigma : float
+        Low-side half-width at half maximum, in volts.
+    amplitude : float
+        Area.
+    fraction : float
+        Lorentzian fraction.
+    sigma_r : float | None
+        High-side half-width at half maximum, in volts; symmetric when None, non-finite or equal to ``sigma``.
+
+    Returns
+    -------
+    fwhm : float
+        Full width at half maximum, in volts.
+    height : float
+        Peak height; NaN if either side of a split shape has no height.
+
+    Notes
+    -----
+    The SYMMETRIC height reads ``sigma`` as the Gaussian's own width, where the curve drawn (lmfit's pseudo-Voigt and
+    `rect_pseudo_voigt` alike) uses sigma / sqrt(2 ln 2), so it reports the Gaussian part of the height 15% low — the
+    correction 1.9.0.51 made to the shape was not made here. Kept as the 1.9.0.75 notebook behaves, for parity.
     """
     sig = max(sigma, _TINY)
     if sigma_r is None or not np.isfinite(sigma_r) or abs(sigma_r - sigma) <= _TINY:

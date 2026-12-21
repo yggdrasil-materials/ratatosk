@@ -771,3 +771,36 @@ def test_fit_single_bare_peak() -> None:
     assert fitting.fit_half_cycle(GRID, _shelf_curve(), spec, key=(1, "Charge"))[
         "success"
     ]
+
+
+@pytest.mark.parametrize("sigma_r", [None, float("nan"), 0.02])
+def test_derived_symmetric(sigma_r: float | None) -> None:
+    """The width is twice sigma; the height is read with sigma as the Gaussian's own width."""
+    fwhm, height = fitting._derived(0.02, 2.0, 0.3, sigma_r)
+    assert fwhm == pytest.approx(0.04)
+    assert height == pytest.approx(
+        2.0 * 0.7 / (0.02 * np.sqrt(2 * np.pi)) + 2.0 * 0.3 / (np.pi * 0.02)
+    )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="the symmetric height uses sigma as the Gaussian's width where the curve drawn uses sigma / sqrt(2 ln 2), "
+    "so it reports the Gaussian part 15% low; kept as the 1.9.0.75 notebook behaves, for parity",
+)
+def test_derived_symmetric_height_is_the_curve_drawn() -> None:
+    height = fitting._derived(0.02, 2.0, 0.3)[1]
+    assert height == pytest.approx(
+        pvoigt(np.array([0.0]), 2.0, 0.0, 0.02, 0.3)[0], rel=1e-3
+    )
+
+
+def test_derived_split() -> None:
+    """Split: the width is the sum of the half-widths, the height the maximum of the curve drawn."""
+    fwhm, height = fitting._derived(0.01, 2.0, 0.0, 0.03)
+    assert fwhm == pytest.approx(0.04)
+    assert height == pytest.approx(
+        fitting.asym_rect_pseudo_voigt(np.array([0.0]), 2.0, 0.0, 0.0, 0.01, 0.03, 0.0)[
+            0
+        ]
+    )
