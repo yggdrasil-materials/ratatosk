@@ -7,8 +7,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pandas as pd
+import pytest
 
-from ratatosk import detect, peak_fitting, preprocess, quality
+from ratatosk import detect, integrity, peak_fitting, preprocess, quality
 from ratatosk.signal import DqDvProfile, HalfCycleSignal
 
 if TYPE_CHECKING:
@@ -78,6 +80,32 @@ def _stages(n_cycles: int = 4) -> tuple[preprocess.PreprocessResult, detect.Dete
     return preprocessed, found
 
 
+def _checked(
+    fit_limit: int | None = None, skip: set[tuple[int, str]] | None = None
+) -> integrity.IntegrityResult:
+    """
+    Build an integrity result.
+
+    Parameters
+    ----------
+    fit_limit : int | None
+        The last cycle to fit.
+    skip : set[tuple[int, str]] | None
+        Half-cycles that are not measurements.
+
+    Returns
+    -------
+    integrity.IntegrityResult
+        The result.
+    """
+    return integrity.IntegrityResult(
+        report=pd.DataFrame(),
+        band=lambda _c, _s: "clean",
+        fit_limit=fit_limit,
+        not_measurements=skip or set(),
+    )
+
+
 def test_reference_jobs() -> None:
     preprocessed, found = _stages()
     jobs, shoulder_fraction, n_primaries, n_components = peak_fitting.reference_jobs(
@@ -118,3 +146,75 @@ def test_resolvability(make_dataset: Callable[..., classes.Dataset]) -> None:
         quality.RESOLVABILITY_UNRESOLVED,
     }
     assert "model" in verdict
+
+
+def test_run(
+    make_dataset: Callable[..., classes.Dataset], caplog: pytest.LogCaptureFixture
+) -> None:
+    preprocessed, found = _stages()
+    result = peak_fitting.run(
+        make_dataset([{"Cycle": 1}]),
+        preprocessed,
+        _checked(skip={(4, "Charge")}),
+        found,
+    )
+    assert result.fitted
+    assert [job[3][0] for job in result.jobs] == [1, 2, 3]
+    assert [r["key"] for r in result.results] == [job[3] for job in result.jobs]
+    assert all(r["success"] for r in result.results)
+    assert [c["centre"] for c in result.results[2]["components"]] == pytest.approx(
+        [3.4, 3.806], abs=1e-3
+    )
+    assert result.shape["n"] == 3
+    assert result.jobs[0][2].fraction == result.shape["fraction"]
+    assert "Step 3 of 3" in caplog.text
+    assert "fitted 3 of 3" in caplog.text
+
+
+def test_run_not_decomposed(
+    make_dataset: Callable[..., classes.Dataset],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An unresolvable reference with fit_unresolved off: the verdict and nothing fitted."""
+    unresolved = {"verdict": quality.RESOLVABILITY_UNRESOLVED, "model": {}}
+    monkeypatch.setattr(
+        peak_fitting, "resolvability", lambda *_args, **_kwargs: unresolved
+    )
+    preprocessed, found = _stages()
+    result = peak_fitting.run(
+        make_dataset([{"Cycle": 1}], fit_unresolved=False),
+        preprocessed,
+        _checked(),
+        found,
+    )
+    assert not result.fitted
+    assert result.resolvability is unresolved
+    assert not result.jobs
+    assert "will NOT be decomposed" in caplog.text
+    fitted = peak_fitting.run(
+        make_dataset([{"Cycle": 1}]),
+        preprocessed,
+        _checked(fit_limit=2),
+        found,
+        verbose=False,
+    )
+    assert fitted.fitted
+    assert len(fitted.results) == 2
+
+
+def test_log_fits(caplog: pytest.LogCaptureFixture) -> None:
+    results = [
+        {"success": True, "converged": True},
+        {
+            "success": True,
+            "converged": False,
+            "hit_iteration_cap": True,
+            "max_nfev": 20000,
+        },
+        {"success": False},
+    ]
+    peak_fitting._log_fits("cell", results)
+    text = " ".join(caplog.text.split())
+    assert "fitted 2 of 3; converged 1 of 2" in text
+    assert "1 fit(s) ran to the 20,000-evaluation ceiling" in text

@@ -28,13 +28,18 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from loguru import logger
+
 from ratatosk import fitting, quality
+from ratatosk.style import bullet, verdict
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
 
     from ratatosk.classes import Dataset
     from ratatosk.detect import Detection
+    from ratatosk.integrity import IntegrityResult
+    from ratatosk.preprocess import PreprocessResult
     from ratatosk.signal import HalfCycleSignal
 
 __all__ = [
@@ -42,6 +47,7 @@ __all__ = [
     "fit_jobs",
     "reference_jobs",
     "resolvability",
+    "run",
 ]
 
 
@@ -222,3 +228,153 @@ def fit_jobs(
         )
         jobs.append((sig.voltage, sig.dqdv, spec, key))
     return jobs
+
+
+def run(
+    dataset: Dataset,
+    preprocessed: PreprocessResult,
+    checked: IntegrityResult,
+    detection: Detection,
+    *,
+    verbose: bool = True,
+) -> FittingResult:
+    """
+    Run the multi-peak fitting stage on one dataset.
+
+    Reproduces the notebook's Cell 9: the resolvability verdict on the reference cycle; the band regions, found from
+    every half-cycle up to the fit limit; the peak shape, calibrated on the half-cycles to be fitted with the regions
+    seeded; and every fit with that shape held.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset; ``fit_unresolved`` decides whether an unresolvable dataset is still decomposed.
+    preprocessed : PreprocessResult
+        The preprocessing stage's result: the profile and every half-cycle's signal.
+    checked : IntegrityResult
+        The integrity stage's result: the fit limit and the half-cycles that are not measurements.
+    detection : Detection
+        The detected peaks and the reference cycle.
+    verbose : bool
+        Whether to report each step.
+
+    Returns
+    -------
+    FittingResult
+        The verdict, the band regions, the shape, the jobs and their fits.
+    """
+    name = str(dataset.name)
+    profile = preprocessed.profile
+    signals = preprocessed.signals
+    verdict_ = resolvability(dataset, signals, detection, profile, verbose=verbose)
+    if (
+        verdict_.get("verdict") == quality.RESOLVABILITY_UNRESOLVED
+        and not dataset.fit_unresolved
+    ):
+        logger.warning(
+            f"[{name}] : "
+            + verdict(
+                "caution", "this dataset will NOT be decomposed — fit_unresolved is off"
+            )
+            + "\n"
+            + bullet(
+                "Peak positions and the dQ/dV envelope are still reported; the decomposition into per-peak areas is "
+                "not, because the reference cycle says the data does not decide it."
+            )
+        )
+        return FittingResult(resolvability=verdict_, fitted=False)
+    model = verdict_.get("model") or {}
+
+    if verbose:
+        logger.info(f"[{name}] : Step 1 of 3 — where do the peaks fall short?")
+    every = fit_jobs(signals, detection, profile, model, fit_limit=checked.fit_limit)
+    band_set = fitting.band_regions(every, verbose=False)
+    band_set = fitting.reconcile_band_sets(
+        {name: band_set}, {name: str(dataset.composition or name)}, verbose=verbose
+    )[name]
+    if verbose:
+        for line in fitting.describe_band_set(band_set):
+            logger.info(line)
+
+    jobs = fit_jobs(
+        signals,
+        detection,
+        profile,
+        model,
+        fit_limit=checked.fit_limit,
+        skip=checked.not_measurements,
+    )
+    if any(band_set.values()):
+        jobs = [
+            (
+                v,
+                y,
+                sp.replace(
+                    band_seeds=[
+                        (r["centre"], r["span_mV"]) for r in band_set.get(str(k[1]), [])
+                    ]
+                ),
+                k,
+            )
+            for (v, y, sp, k) in jobs
+        ]
+    if verbose:
+        logger.info(f"[{name}] : Step 2 of 3 — calibrate the peak shape")
+    shape = fitting.calibrate_shape(jobs, verbose=verbose)
+    jobs = [
+        (
+            v,
+            y,
+            sp.replace(fraction=shape["fraction"], sigma_ratio=shape["sigma_ratio"]),
+            k,
+        )
+        for (v, y, sp, k) in jobs
+    ]
+    if verbose:
+        logger.info(f"[{name}] : Step 3 of 3 — fit every half-cycle")
+    results = fitting.fit_many(jobs, verbose=verbose, label="fitting")
+    if verbose:
+        _log_fits(name, results)
+    return FittingResult(
+        resolvability=verdict_,
+        band_set=band_set,
+        shape=shape,
+        jobs=jobs,
+        results=results,
+    )
+
+
+def _log_fits(name: str, results: list[fitting.FitResult]) -> None:
+    """
+    Report how many fits returned a result, how many the optimiser was satisfied with, and how many ran out.
+
+    "Converged" has to mean converged: ``success`` is a fit that returned a result, ``converged`` one the optimiser was
+    satisfied with. A fit that ran to the evaluation ceiling is reported, and NOT demoted for it: running out while
+    still descending is not a failure.
+
+    Parameters
+    ----------
+    name : str
+        The dataset, to label the messages.
+    results : list[fitting.FitResult]
+        The fits.
+    """
+    fitted = sum(1 for r in results if r["success"])
+    converged = sum(1 for r in results if r["success"] and r.get("converged", True))
+    logger.info(
+        f"[{name}] : fitted {fitted} of {len(results)}; converged {converged} of {fitted}"
+    )
+    capped = [r for r in results if r.get("hit_iteration_cap")]
+    if capped:
+        logger.warning(
+            f"[{name}] : "
+            + verdict(
+                "caution",
+                f"{len(capped)} fit(s) ran to the {capped[0].get('max_nfev', 0):,}-evaluation ceiling and stopped",
+            )
+            + "\n"
+            + bullet(
+                "Those parameters are where the optimiser ran out of evaluations, not necessarily where it settled. "
+                "They are kept and not demoted: what decides whether a component is a measurement is the component."
+            )
+        )

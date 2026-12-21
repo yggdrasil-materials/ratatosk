@@ -1,8 +1,9 @@
-"""Parity of the multi-peak fitting with the 1.9.0.75 notebook.
+"""Parity of the multi-peak fitting stage with the 1.9.0.75 notebook.
 
 The notebook results in ``tests/resources/notebook/fitting`` were produced by the notebook's own code; see the
 ``README.md`` there. Checked for each test file: the resolvability verdict of the reference cycle, the dataset's band
-regions, the calibrated peak shape, the fit specification of every half-cycle, and every fit result, field by field.
+regions, the calibrated peak shape, the fit specification of every half-cycle, and every fit result, field by field,
+from ``peak_fitting.run`` called as the pipeline calls it.
 P3 fits 430 half-cycles and takes about ten minutes, so it runs only with the ``e2e`` marker.
 """
 
@@ -17,7 +18,15 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from ratatosk import classes, detection, fitting, integrity, io, preprocess, quality
+from ratatosk import (
+    classes,
+    detection,
+    fitting,
+    integrity,
+    io,
+    peak_fitting,
+    preprocess,
+)
 
 BASE_DIR = Path.cwd()
 NOTEBOOK_RESULTS = BASE_DIR / "tests" / "resources" / "notebook" / "fitting"
@@ -87,7 +96,7 @@ class Fitted(NamedTuple):
 
 def _fit(name: str) -> Fitted:
     """
-    Take a test file through the stages before fitting, then fit it as Cell 9 does.
+    Take a test file through the stages before fitting, then through the fitting stage, as the pipeline does.
 
     Parameters
     ----------
@@ -107,104 +116,21 @@ def _fit(name: str) -> Fitted:
     preprocessed = preprocess.run(dataset)
     checked = integrity.run(dataset, preprocessed.signals, preprocessed.window)
     found = detection.run(dataset, preprocessed, checked, verbose=False).detection
-    profile = preprocessed.profile
-    signals = preprocessed.signals
-    ref_jobs, n_sh, n_pk = [], 0, 0
-    for step in ("Charge", "Discharge"):
-        key = (found.reference_cycle, step)
-        sig, peaks = signals.get(key), found.peaks.get(key)
-        if sig is None or sig.voltage.size == 0 or peaks is None or peaks.empty:
-            continue
-        n_pk += len(peaks)
-        n_sh += int(peaks["is_shoulder"].fillna(False).sum())
-        ref_jobs.append(
-            (sig.voltage, sig.dqdv, fitting.spec_for_profile(peaks, profile), key)
-        )
-    resolvability = quality.assess_resolvability(
-        ref_jobs,
-        shoulder_fraction=(n_sh / n_pk) if n_pk else None,
-        n_primaries=(n_pk - n_sh) if n_pk else None,
-        n_components=(n_pk // max(len(ref_jobs), 1)) if n_pk else None,
-        verbose=False,
-    )
-    resolvability = quality.reconcile_mechanisms(
-        {name: resolvability}, {name: name}, verbose=False
-    )[name]
-    model = resolvability.get("model") or {}
-
-    def jobs_for(skip: set[tuple[int, str]]) -> list[Any]:
-        """
-        Build the fit jobs, as Cell 9 does.
-
-        Parameters
-        ----------
-        skip : set[tuple[int, str]]
-            Half-cycles to leave out.
-
-        Returns
-        -------
-        list[Any]
-            ``(voltage, dqdv, spec, key)`` for each half-cycle to fit.
-        """
-        jobs = []
-        for key in sorted(signals):
-            sig, peaks = signals[key], found.peaks.get(key)
-            if sig.voltage.size == 0 or peaks is None or peaks.empty:
-                continue
-            if checked.fit_limit is not None and key[0] > checked.fit_limit:
-                continue
-            if key in skip:
-                continue
-            spec = fitting.spec_for_profile(
-                peaks,
-                profile,
-                band_ceiling_span_fraction=model.get("band_ceiling_span_fraction", 0.0),
-                primaries_only=bool(model.get("primaries_only", False)),
-            )
-            jobs.append((sig.voltage, sig.dqdv, spec, key))
-        return jobs
-
-    band_set = fitting.band_regions(jobs_for(set()), verbose=False)
-    band_set = fitting.reconcile_band_sets(
-        {name: band_set}, {name: name}, verbose=False
-    )[name]
-    jobs = jobs_for(checked.not_measurements)
-    if any(band_set.values()):
-        jobs = [
-            (
-                v,
-                y,
-                sp.replace(
-                    band_seeds=[
-                        (r["centre"], r["span_mV"]) for r in band_set.get(str(k[1]), [])
-                    ]
-                ),
-                k,
-            )
-            for (v, y, sp, k) in jobs
-        ]
-    shape = fitting.calibrate_shape(jobs, verbose=False)
-    jobs = [
-        (
-            v,
-            y,
-            sp.replace(fraction=shape["fraction"], sigma_ratio=shape["sigma_ratio"]),
-            k,
-        )
-        for (v, y, sp, k) in jobs
-    ]
-    results = fitting.fit_many(jobs, verbose=False, label="fitting")
+    result = peak_fitting.run(dataset, preprocessed, checked, found, verbose=False)
     fitting.release_workers()
     specs = {
         f"{k[0]}|{k[1]}": {s: getattr(sp, s) for s in type(sp).__slots__}
-        for (_, _, sp, k) in jobs
+        for (_, _, sp, k) in result.jobs
     }
     return Fitted(
-        _plain(resolvability),
-        _plain(band_set),
-        _plain(shape),
+        _plain(result.resolvability),
+        _plain(result.band_set),
+        _plain(result.shape),
         _plain(specs),
-        [_plain({k: v for k, v in r.items() if k != "seconds"}) for r in results],
+        [
+            _plain({k: v for k, v in r.items() if k != "seconds"})
+            for r in result.results
+        ],
     )
 
 
