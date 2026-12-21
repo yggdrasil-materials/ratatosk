@@ -138,3 +138,28 @@ def test_fit_limit_never_dies(make_dataset: Callable[..., classes.Dataset]) -> N
     )
     assert (last, limit) == (None, None)
     assert reason.startswith("never fell below")
+
+
+def test_run(make_dataset: Callable[..., classes.Dataset]) -> None:
+    dataset, signals, window = _cell(make_dataset, [90.0] * 6, last_end=3.6)
+    dataset.theoretical_capacity.mah_g = 80.0
+    result = integrity.run(dataset, signals, window)
+    assert len(result.report) == 12
+    assert set(result.report["band"]) == {"ANOMALOUS", "suspect"}
+    assert result.band(1, "Charge") == "ANOMALOUS"
+    assert result.in_progress == {(6, "Discharge")}
+    assert result.in_progress_reason.startswith("cycle 6 Discharge ended at 3.6000 V")
+    assert result.early_terminations.empty
+    assert result.not_measurements == {(6, "Discharge")}
+    assert result.last_useful_cycle is None
+    assert result.fit_limit is None
+    assert len(result.termination) == 12
+
+
+def test_run_no_signals(make_dataset: Callable[..., classes.Dataset]) -> None:
+    dataset, _signals, window = _cell(make_dataset, [90.0] * 5)
+    result = integrity.run(dataset, {}, window)
+    assert result.report.empty
+    assert result.band(1, "Charge") == "unknown"
+    assert result.termination.empty
+    assert not result.not_measurements

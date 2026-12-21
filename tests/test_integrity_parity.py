@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from ratatosk import analyse, classes, io, signal
+from ratatosk import analyse, classes, integrity, io, signal
 
 BASE_DIR = Path.cwd()
 NOTEBOOK_RESULTS = BASE_DIR / "tests" / "resources" / "notebook" / "integrity"
@@ -159,3 +159,27 @@ def test_cell_integrity_verdict(name: str) -> None:
             assert np.isnan(mine[key]), key
         else:
             assert mine[key] == value, key
+
+
+@pytest.mark.parametrize("name", CELLS)
+def test_integrity_stage(name: str, cells: dict[str, Cell]) -> None:
+    """The integrity stage, run on a Dataset carrying its theoretical capacity, reproduces the notebook's Cell 5."""
+    cell = cells[name]
+    cell.dataset.theoretical_capacity.mah_g = cell.theoretical
+    result = integrity.run(cell.dataset, cell.signals, cell.window)
+    assert _csv(result.report) == _notebook_csv(name, "integrity_report.csv")
+    assert _csv(result.termination) == _notebook_csv(name, "termination_check.csv")
+    assert _csv(result.early_terminations) == _notebook_csv(
+        name, "early_terminations.csv"
+    )
+    assert (
+        sorted([list(k) for k in result.in_progress])
+        == cell.notebook_results["in_progress"]
+    )
+    assert result.in_progress_reason == cell.notebook_results["in_progress_reason"]
+    assert result.last_useful_cycle == cell.notebook_results["last_useful_cycle"]
+    assert result.last_useful_reason == cell.notebook_results["last_useful_reason"]
+    assert result.fit_limit == cell.notebook_results["last_useful_cycle"]
+    assert result.not_measurements == {
+        tuple(k) for k in cell.notebook_results["in_progress"]
+    }

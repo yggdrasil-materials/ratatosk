@@ -37,10 +37,12 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from ratatosk.classes import Dataset
+    from ratatosk.signal import HalfCycleSignal
 
 __all__ = [
     "IntegrityResult",
     "fit_limit",
+    "run",
     "termination_tolerance",
     "theoretical_capacity",
 ]
@@ -172,3 +174,84 @@ def fit_limit(
             f"[{dataset.name}] : the cell never stopped delivering — {reason}; fitting the whole record"
         )
     return last, reason, limit
+
+
+def run(
+    dataset: Dataset,
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+    window: tuple[float, float],
+) -> IntegrityResult:
+    """
+    Run the cycle-integrity stage on one dataset.
+
+    Bands every half-cycle, finds where the cell stopped delivering, and checks how every half-cycle ended; the
+    termination check is done once and asked both questions. Reproduces the notebook's Cell 5.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset.
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        Every half-cycle's signal from the preprocessing stage, keyed by ``(cycle, step)``.
+    window : tuple[float, float]
+        The voltage window the signals were computed on.
+
+    Returns
+    -------
+    IntegrityResult
+        The integrity report and band lookup, the fit limit, and the half-cycles that are not measurements.
+    """
+    report, band = analyse.integrity_report(
+        signals,
+        window=window,
+        filename=str(dataset.name),
+        verbose=True,
+        theoretical_mAh_g=theoretical_capacity(dataset),
+    )
+    capacities = {key: sig.capacity for key, sig in signals.items()}
+    if not capacities:
+        logger.warning(f"[{dataset.name}] : no half-cycles — nothing to judge")
+        return IntegrityResult(report=report, band=band)
+    last, reason, limit = fit_limit(dataset, capacities)
+
+    tol_mv = termination_tolerance(dataset)
+    checked = analyse.termination_check(dataset, tol_mv=tol_mv)
+    in_progress, in_progress_reason = analyse.half_cycles_in_progress(
+        dataset, tol_mv=tol_mv, checked=checked
+    )
+    if in_progress:
+        logger.warning(
+            f"[{dataset.name}] : the export caught a half-cycle mid-flight — {in_progress_reason}"
+        )
+    else:
+        logger.info(f"[{dataset.name}] : {in_progress_reason}")
+    early = analyse.early_terminations(dataset, tol_mv=tol_mv, checked=checked)
+    if not early.empty:
+        logger.warning(
+            f"[{dataset.name}] : {len(early)} half-cycle(s) ended short of the cut-off WITHOUT being caught "
+            "mid-export; they are excluded from the fit and the capacity tables and kept in every figure"
+        )
+    early_keys: set[tuple[int, str]] = (
+        set()
+        if early.empty
+        else set(
+            zip(
+                early["cycle"].astype(int).tolist(),
+                early["step"].astype(str).tolist(),
+                strict=True,
+            )
+        )
+    )
+    not_measurements = set(in_progress) | early_keys
+    return IntegrityResult(
+        report=report,
+        band=band,
+        last_useful_cycle=last,
+        last_useful_reason=reason,
+        fit_limit=limit,
+        termination=checked,
+        in_progress=in_progress,
+        in_progress_reason=in_progress_reason,
+        early_terminations=early,
+        not_measurements=not_measurements,
+    )
