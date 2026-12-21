@@ -36,7 +36,7 @@ backwards at full current away from a peak, and a sick one passes 34-103.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypedDict
 
 import numpy as np
 import numpy.typing as npt
@@ -45,7 +45,6 @@ from loguru import logger
 from scipy.signal import savgol_filter
 
 from .compat import trapezoid
-from .style import entry
 
 __all__ = [
     "CV_CURRENT_FRACTION",
@@ -63,6 +62,7 @@ __all__ = [
     "TERMINAL_TRIM_FACTOR",
     "TERMINAL_TRIM_FIXED_MV",
     "TERMINAL_TRIM_MAX_FRACTION",
+    "DqDvProfile",
     "HalfCycleSignal",
     "Reversal",
     "apply_terminal_trim",
@@ -101,56 +101,61 @@ _SHARP_IQR_FRACTION = 0.08  # IQR < 8% of range  -> two-phase plateau
 _MODERATE_IQR_FRACTION = 0.20  # IQR < 20% of range -> moderate
 
 
-def classify_dqdv_profile(df: pd.DataFrame, filename: str) -> dict[str, str | float]:
+DqDvProfile = TypedDict(
+    "DqDvProfile",
+    {
+        "class": str,
+        "iqr_fraction": float,
+        "plateau_fraction": float,
+        "description": str,
+    },
+)
+"""The profile classification returned by `classify_dqdv_profile`."""
+
+
+def classify_dqdv_profile(df: pd.DataFrame, filename: str = "") -> DqDvProfile:
     """
-    Classify the electrochemical profile of a dataset to guide dQ/dV
-    preprocessing.
+    Classify the electrochemical profile of a dataset to guide dQ/dV preprocessing.
 
-    Examines the voltage profile shape across representative half-cycles
-    to determine whether the material exhibits sharp two-phase behaviour
-    (e.g. LTO, LFP), moderate peaks, or broad solid-solution behaviour
-    (e.g. NMC, NNM layered oxides).
+    Examines the voltage profile shape across representative half-cycles to determine whether the material exhibits
+    sharp two-phase behaviour (e.g. LTO, LFP), moderate peaks, or broad solid-solution behaviour (e.g. NMC, NNM layered
+    oxides).
 
-    The classification uses the voltage interquartile range (IQR) as a
-    fraction of the total voltage window, averaged across the first few
-    stable half-cycles. This approach is robust because:
+    The classification uses the voltage interquartile range (IQR) as a fraction of the total voltage window, averaged
+    across the first few stable half-cycles. This approach is robust because:
 
-    1. Two-phase materials spend most of their capacity at a nearly
-       constant voltage (the plateau), so the IQR of voltage values
-       within a half-cycle is small — typically <5% of the window.
+    1. Two-phase materials spend most of their capacity at a nearly constant voltage (the plateau), so the IQR of
+       voltage values within a half-cycle is small — typically <5% of the window.
+    2. Solid-solution materials have continuously varying voltage, so the IQR spans a substantial fraction of the
+       window — typically 30-50%.
+    3. Unlike dQ/dV statistics, this method doesn't suffer from the problem of the "peak" being the bulk of the data
+       distribution. The voltage profile is the ground truth that dQ/dV is derived from.
 
-    2. Solid-solution materials have continuously varying voltage, so
-       the IQR spans a substantial fraction of the window — typically
-       30-50%.
-
-    3. Unlike dQ/dV statistics, this method doesn't suffer from the
-       problem of the "peak" being the bulk of the data distribution.
-       The voltage profile is the ground truth that dQ/dV is derived
-       from.
+    Cycles 2-5 are used where available, to avoid first-cycle formation effects; a half-cycle with fewer than 20
+    voltages or a range under 10 mV is skipped. The profile class is the only decision this function makes and it sets
+    the smoothing window, spike removal, rebin width, histogram bin width and kernel, and downstream the baseline degree
+    and sigma bounds, so it is always logged.
 
     Parameters
     ----------
     df : pd.DataFrame
-        Raw electrochemical data with 'Voltage', 'Cycle', and 'Step'
-        columns.
-    verbose : bool
-        Print classification diagnostics.
+        Raw electrochemical data with ``Voltage``, ``Cycle`` and ``Step`` columns.
+    filename : str
+        Name of the dataset, used only to label the log message.
 
     Returns
     -------
-    profile : dict
-        {
-            'class': str ('sharp', 'moderate', or 'broad'),
-            'iqr_fraction': float (mean IQR/range across half-cycles),
-            'plateau_fraction': float (fraction of points within
-                                       +/-20mV of median voltage),
-            'description': str (human-readable summary)
-        }
+    DqDvProfile
+        Dictionary with ``class`` (``"sharp"``, ``"moderate"`` or ``"broad"``), ``iqr_fraction`` (mean IQR/range across
+        half-cycles), ``plateau_fraction`` (mean fraction of points within +/-20 mV of the median voltage) and
+        ``description`` (a human-readable summary). When the columns are missing or no half-cycle can be analysed the
+        class is ``"broad"`` and both fractions are NaN.
     """
     required = ["Voltage", "Cycle", "Step"]
     if not all(c in df.columns for c in required):
-        if verbose:
-            print(entry("profile", "broad", "assumed — no Voltage/Cycle/Step column"))
+        logger.debug(
+            f"[{filename}] : profile broad, assumed — no Voltage/Cycle/Step column"
+        )
         return {
             "class": "broad",
             "iqr_fraction": np.nan,
@@ -204,11 +209,7 @@ def classify_dqdv_profile(df: pd.DataFrame, filename: str) -> dict[str, str | fl
 
     if not iqr_fractions:
         logger.debug(
-            f"\n[{filename}]\n"
-            f"profile          : {profile_class}\n"
-            f"IQR/range        : {mean_iqr_frac:.3f}\n"
-            f"plateau fraction : {mean_plat_frac:.2f}\n"
-            f"description      : {description}"
+            f"[{filename}] : profile broad, assumed — no analysable half-cycles"
         )
         return {
             "class": "broad",
@@ -217,8 +218,8 @@ def classify_dqdv_profile(df: pd.DataFrame, filename: str) -> dict[str, str | fl
             "description": "No analysable half-cycles; using default (broad) profile",
         }
 
-    mean_iqr_frac = np.mean(iqr_fractions)
-    mean_plat_frac = np.mean(plateau_fractions)
+    mean_iqr_frac = float(np.mean(iqr_fractions))
+    mean_plat_frac = float(np.mean(plateau_fractions))
 
     # --- Classify ---
     # Primary criterion: IQR fraction
@@ -245,18 +246,6 @@ def classify_dqdv_profile(df: pd.DataFrame, filename: str) -> dict[str, str | fl
             "Standard preprocessing applied."
         )
 
-    out = {
-        "class": profile_class,
-        "iqr_fraction": mean_iqr_frac,
-        "plateau_fraction": mean_plat_frac,
-        "description": description,
-    }
-    # `verbose` was accepted, documented, and never read. The profile class
-    # is the ONLY decision this function makes and it sets the smoothing
-    # window, the spike removal, the rebin width, the histogram bin width and
-    # kernel, and downstream the baseline degree and the sigma bounds — so a
-    # run that does not say which class it chose does not say how any of its
-    # numbers were produced. It was silent for four releases.
     logger.debug(
         f"\n[{filename}]\n"
         f"profile          : {profile_class}\n"
@@ -264,7 +253,12 @@ def classify_dqdv_profile(df: pd.DataFrame, filename: str) -> dict[str, str | fl
         f"plateau fraction : {mean_plat_frac:.2f}\n"
         f"description      : {description}"
     )
-    return out
+    return {
+        "class": profile_class,
+        "iqr_fraction": mean_iqr_frac,
+        "plateau_fraction": mean_plat_frac,
+        "description": description,
+    }
 
 
 def auto_preprocess_params(
