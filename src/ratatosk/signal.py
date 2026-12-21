@@ -1178,8 +1178,20 @@ def histogram_dqdv(  # pylint: disable=too-many-locals,too-many-statements
     return centres, sign * y, info
 
 
-def binomial_kernel(half_width):
-    """The discrete Gaussian used to smooth a histogram, normalised to 1."""
+def binomial_kernel(half_width: int) -> npt.NDArray[np.float64]:
+    """
+    Build the discrete Gaussian used to smooth a histogram, normalised to 1.
+
+    Parameters
+    ----------
+    half_width : int
+        Half-width of the kernel in bins; the kernel has ``2 * half_width + 1`` taps.
+
+    Returns
+    -------
+    npt.NDArray[np.float64]
+        Binomial coefficients of order ``2 * half_width``, summing to 1.
+    """
     k = np.array([1.0])
     for _ in range(2 * int(half_width)):
         k = np.convolve(k, [0.5, 0.5])

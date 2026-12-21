@@ -554,3 +554,23 @@ def test_histogram_dqdv_counting_assignment(monkeypatch: pytest.MonkeyPatch) -> 
         HIST_V, HIST_Q, bin_width_mV=20.0, smooth_kernel=0
     )
     assert dqdv.sum() * 0.02 == pytest.approx(info["charge_in_window"], rel=0.02)
+
+
+@pytest.mark.parametrize(
+    ("half_width", "expected"),
+    [
+        pytest.param(0, [1.0], id="identity"),
+        pytest.param(1, [0.25, 0.5, 0.25], id="three taps"),
+        pytest.param(2, [1 / 16, 4 / 16, 6 / 16, 4 / 16, 1 / 16], id="five taps"),
+    ],
+)
+def test_binomial_kernel(half_width: int, expected: list[float]) -> None:
+    np.testing.assert_allclose(signal.binomial_kernel(half_width), expected)
+
+
+@pytest.mark.parametrize("half_width", [3, 8, 16])
+def test_binomial_kernel_normalised_and_symmetric(half_width: int) -> None:
+    kernel = signal.binomial_kernel(half_width)
+    assert kernel.size == 2 * half_width + 1
+    assert kernel.sum() == pytest.approx(1.0)
+    np.testing.assert_allclose(kernel, kernel[::-1])
