@@ -65,7 +65,7 @@ from .compat import trapezoid
 from .style import bullet, entry, verdict
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from .signal import HalfCycleSignal
 
@@ -2279,62 +2279,83 @@ REF_WARN = "warn"  # a fallback, or a cycle that could not be checked
 REF_BAD = "bad"  # nothing passed, or the chosen cycle is ANOMALOUS
 
 
-def choose_reference_cycle(
-    available_cycles,
-    exists,
-    *,
-    integrity=None,
-    default=DEFAULT_REFERENCE_CYCLE,
-    auto=REFERENCE_CYCLE_AUTO,
-    exists_step=None,
-    efficiency=None,
-):
+def _every_step(_cycle: int, _step: str) -> bool:
     """
-    Pick the cycle whose peak list will anchor the whole dataset, and say why.
+    Treat every half-cycle as present.
 
     Parameters
     ----------
-    available_cycles : sorted sequence of int
-    exists : callable(cycle) -> bool
-        Whether the cycle has at least one half-cycle to detect on.
-    exists_step : callable(cycle, step) -> bool, optional
-        Whether that particular half-cycle exists. Used so a cycle is judged
-        only on the half-cycles it has; absent, both are required, which is
-        1.8.6 behaviour.
-    integrity : callable(cycle, step) -> str, optional
-        The integrity band. Absent (or `auto=False`) restores 1.8.6 behaviour
-        exactly: the default cycle if present, else the second available one.
-        Passed in rather than looked up, so this function is testable.
-    default : int
-    auto : bool
+    _cycle : int
+        Ignored.
+    _step : str
+        Ignored.
 
     Returns
     -------
-    (cycle, reason)
+    bool
+        Always True.
+    """
+    return True
 
-    efficiency : {cycle: CE percent}, optional
-        Where given, `formation_end` reads it and the search starts from the
-        cycle at which CE settled rather than from `default`. This is the
-        whole point: integrity asks "is this cycle clean?", and a cycle can
-        be perfectly clean and still be the wrong fingerprint because the
-        cell was still forming. Absent, behaviour is unchanged.
 
-    The rule is LOWEST SOUND AND SETTLED, not best. A fingerprint should come
-    from early in the life of the cell — moving further in means tracking
-    against a peak list that has already aged — but not from inside
-    formation, where the feature has not stopped moving. On the LTO
-    triplicate the charge peak sits at 1.520, 1.524, then 1.548 V and stays
-    there: a 24 mV jump between cycle 2 and cycle 3 against a measured drift
-    of about 1 mV per cycle.
+def choose_reference_cycle(
+    available_cycles: Iterable[int],
+    exists: Callable[[int], bool],
+    *,
+    integrity: Callable[[int, str], str] | None = None,
+    default: int = DEFAULT_REFERENCE_CYCLE,
+    auto: bool = REFERENCE_CYCLE_AUTO,
+    exists_step: Callable[[int, str], bool] | None = None,
+    efficiency: Mapping[int, float] | None = None,
+) -> tuple[int, str, str]:
+    """
+    Pick the cycle whose peak list will anchor the whole dataset, and say why.
 
-    Only if nothing at or above the start passes does it look below, and it
-    takes the highest such cycle — the closest it can get.
+    The rule is LOWEST SOUND AND SETTLED, not best. A fingerprint should come from early in the life of the cell —
+    moving further in means tracking against a peak list that has already aged — but not from inside formation, where
+    the feature has not stopped moving. On the LTO triplicate the charge peak sits at 1.520, 1.524, then 1.548 V and
+    stays there: a 24 mV jump between cycle 2 and cycle 3 against a measured drift of about 1 mV per cycle.
+
+    The search starts from the cycle at which CE settled (``formation_end``), or from ``default`` without an efficiency,
+    or from ``REFERENCE_CYCLE_FALLBACK`` where CE never settled. Only if nothing at or above the start passes does it
+    look below, and it takes the highest such cycle — the closest it can get.
+
+    Parameters
+    ----------
+    available_cycles : Iterable[int]
+        The cycles, in ascending order.
+    exists : Callable[[int], bool]
+        Whether the cycle has at least one half-cycle to detect on.
+    integrity : Callable[[int, str], str] | None
+        The integrity band of a half-cycle; a cycle is sound when every half-cycle it has is in ``SOUND_BANDS``. Absent
+        (or ``auto`` False) restores 1.8.6 behaviour exactly: the default cycle if present, else the second available
+        one. Passed in rather than looked up, so this function is testable.
+    default : int
+        The cycle to use, and the earliest to start from, when nothing says otherwise.
+    auto : bool
+        Whether to choose at all; False takes ``default`` as above.
+    exists_step : Callable[[int, str], bool] | None
+        Whether that particular half-cycle exists, so a cycle is judged only on the half-cycles it has; absent, both
+        are judged, which is 1.8.6 behaviour.
+    efficiency : Mapping[int, float] | None
+        Coulombic efficiency in percent by cycle. Where given, the search starts from the end of formation: integrity
+        asks "is this cycle clean?", and a cycle can be perfectly clean and still be the wrong fingerprint because the
+        cell was still forming.
+
+    Returns
+    -------
+    cycle : int
+        The reference cycle.
+    reason : str
+        Why, in a sentence.
+    severity : str
+        ``REF_OK`` for a cycle that passed the integrity check, ``REF_WARN`` for a fallback or an unchecked cycle,
+        ``REF_BAD`` where no cycle passes or none is available.
     """
     cycles = list(available_cycles)
     if not cycles:
         return default, "no cycles available", REF_BAD
-    if exists_step is None:
-        exists_step = lambda c, s: True
+    has_step = exists_step if exists_step is not None else _every_step
 
     start, settled_why, settled_ok = default, None, False
     if auto and efficiency:
@@ -2350,7 +2371,15 @@ def choose_reference_cycle(
             # says so.
             start = max(default, int(REFERENCE_CYCLE_FALLBACK))
 
-    def _fallback():
+    def _fallback() -> tuple[int, str]:
+        """
+        Take the default cycle if present, else the second available one.
+
+        Returns
+        -------
+        tuple[int, str]
+            The cycle, and ``"default"`` or why the default was not used.
+        """
         if default in cycles:
             return default, "default"
         c = cycles[1] if len(cycles) > 1 else cycles[0]
@@ -2365,11 +2394,26 @@ def choose_reference_cycle(
         # severity has to say so too.
         return c, why, REF_WARN
 
-    def _sound(c):
-        # Judge only the half-cycles this cycle ACTUALLY HAS. Requiring both
-        # meant a dataset with one step direction, or a truncated final
-        # cycle, could never pass: the missing half returns "unknown".
-        bands = [integrity(c, s) for s in ("Charge", "Discharge") if exists_step(c, s)]
+    band = integrity
+
+    def _sound(c: int) -> bool:
+        """
+        Judge a cycle on the half-cycles it ACTUALLY HAS.
+
+        Requiring both meant a dataset with one step direction, or a truncated final cycle, could never pass: the
+        missing half returns "unknown".
+
+        Parameters
+        ----------
+        c : int
+            The cycle.
+
+        Returns
+        -------
+        bool
+            Whether it has a half-cycle and every one it has is sound.
+        """
+        bands = [band(c, s) for s in ("Charge", "Discharge") if has_step(c, s)]
         return bool(bands) and all(b in SOUND_BANDS for b in bands)
 
     candidates = [c for c in cycles if c >= start and exists(c) and _sound(c)]
@@ -2446,7 +2490,7 @@ def choose_reference_cycle(
     c, why = _fallback()
     return (
         c,
-        (f"NO cycle passes the integrity check — using {c} unchecked ({why})"),
+        f"NO cycle passes the integrity check — using {c} unchecked ({why})",
         REF_BAD,
     )
 

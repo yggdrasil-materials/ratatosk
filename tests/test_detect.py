@@ -1,10 +1,10 @@
 """Tests of peak detection and the choice of reference cycle in ``ratatosk.detect``."""
 
-# pylint: disable=protected-access
+# pylint: disable=protected-access,too-many-lines
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -12,6 +12,9 @@ import pytest
 
 from ratatosk import detect
 from ratatosk.signal import HalfCycleSignal
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def _settling(
@@ -905,3 +908,178 @@ def test_detect_half_cycle_no_curve() -> None:
         cycle=1, step="Charge", direction=1.0, voltage=FLANK_VOLTAGE, dqdv=np.ones(501)
     )
     assert detect.detect_half_cycle(flat).empty
+
+
+CYCLES = list(range(1, 21))
+
+
+def _bands(unsound: set[int]) -> Callable[[int, str], str]:
+    """
+    Build an integrity check that fails the given cycles.
+
+    Parameters
+    ----------
+    unsound : set[int]
+        Cycles whose half-cycles are anomalous.
+
+    Returns
+    -------
+    Callable[[int, str], str]
+        The band of a half-cycle.
+    """
+    return lambda cycle, _step: "anomalous" if cycle in unsound else "clean"
+
+
+def test_choose_reference_cycle_no_cycles() -> None:
+    assert detect.choose_reference_cycle([], bool) == (
+        2,
+        "no cycles available",
+        detect.REF_BAD,
+    )
+
+
+def test_choose_reference_cycle_unchecked() -> None:
+    assert detect.choose_reference_cycle(CYCLES, bool) == (
+        2,
+        "default (no integrity check available)",
+        detect.REF_WARN,
+    )
+    assert detect.choose_reference_cycle([1, 3, 4], bool) == (
+        3,
+        "default cycle 2 not present",
+        detect.REF_WARN,
+    )
+    assert detect.choose_reference_cycle([5], bool) == (
+        5,
+        "default cycle 2 not present",
+        detect.REF_WARN,
+    )
+    assert (
+        detect.choose_reference_cycle(
+            CYCLES, bool, integrity=_bands(set()), auto=False
+        )[2]
+        == detect.REF_WARN
+    )
+
+
+def test_choose_reference_cycle_default_sound() -> None:
+    assert detect.choose_reference_cycle(CYCLES, bool, integrity=_bands(set())) == (
+        2,
+        "default, and it passes the integrity check",
+        detect.REF_OK,
+    )
+
+
+def test_choose_reference_cycle_first_sound_above() -> None:
+    assert detect.choose_reference_cycle(CYCLES, bool, integrity=_bands({2, 3})) == (
+        4,
+        "cycle 2 failed the integrity check; 4 is the first at or above it that passes",
+        detect.REF_OK,
+    )
+
+
+def test_choose_reference_cycle_formation_end() -> None:
+    efficiency = _settling(30, 5)
+    cycle, reason, severity = detect.choose_reference_cycle(
+        CYCLES, bool, integrity=_bands(set()), efficiency=efficiency
+    )
+    assert (cycle, severity) == (5, detect.REF_OK)
+    assert reason.startswith("formation ended here — CE within 0.1 points")
+    cycle, reason, severity = detect.choose_reference_cycle(
+        CYCLES, bool, integrity=_bands({5}), efficiency=efficiency
+    )
+    assert (cycle, severity) == (6, detect.REF_OK)
+    assert reason.startswith("formation ended at cycle 5 (CE within")
+    assert reason.endswith(
+        "which failed the integrity check; 6 is the first after it that passes"
+    )
+
+
+def test_choose_reference_cycle_settled_before_default() -> None:
+    reason = detect.choose_reference_cycle(
+        CYCLES, bool, integrity=_bands(set()), efficiency=_settling(30, 1)
+    )[1]
+    assert (
+        reason
+        == "default, and it passes the integrity check; CE settled by cycle 1; using the floor of 2"
+    )
+
+
+def test_choose_reference_cycle_formation_not_measured() -> None:
+    efficiency = {c: 99.0 + (c % 2) for c in CYCLES}
+    cycle, reason, severity = detect.choose_reference_cycle(
+        CYCLES, bool, integrity=_bands(set()), efficiency=efficiency
+    )
+    assert (cycle, severity) == (detect.REFERENCE_CYCLE_FALLBACK, detect.REF_WARN)
+    assert reason.startswith("formation could not be measured — ")
+    assert reason.endswith(
+        "fell back to cycle 6 and 6 is the first at or above it that passes"
+    )
+    cycle, reason, severity = detect.choose_reference_cycle(
+        [1, 2, 3, 4], bool, integrity=_bands(set()), efficiency=efficiency
+    )
+    assert (cycle, severity) == (4, detect.REF_WARN)
+    assert reason.endswith(
+        "the record does not reach cycle 6, so 4 is the latest sound cycle available"
+    )
+
+
+def test_choose_reference_cycle_below_start() -> None:
+    assert detect.choose_reference_cycle(
+        CYCLES, bool, integrity=_bands(set(CYCLES) - {1})
+    ) == (
+        1,
+        "no cycle at or above 2 passes the integrity check; fell back to 1",
+        detect.REF_WARN,
+    )
+
+
+def test_choose_reference_cycle_nothing_sound() -> None:
+    assert detect.choose_reference_cycle(
+        CYCLES, bool, integrity=_bands(set(CYCLES))
+    ) == (
+        2,
+        "NO cycle passes the integrity check — using 2 unchecked (default)",
+        detect.REF_BAD,
+    )
+
+
+def test_choose_reference_cycle_judges_existing_half_cycles() -> None:
+    """A cycle with only one half-cycle is judged on that one; one with none fails."""
+
+    def integrity(cycle: int, step: str) -> str:
+        """
+        Fail the discharge of cycle 2.
+
+        Parameters
+        ----------
+        cycle : int
+            The cycle.
+        step : str
+            The step.
+
+        Returns
+        -------
+        str
+            The band.
+        """
+        return "anomalous" if (cycle, step) == (2, "Discharge") else "suspect"
+
+    assert detect.choose_reference_cycle(CYCLES, bool, integrity=integrity)[0] == 3
+    only_charge = detect.choose_reference_cycle(
+        CYCLES,
+        bool,
+        integrity=integrity,
+        exists_step=lambda _cycle, step: step == "Charge",
+    )
+    assert only_charge[0] == 2
+    neither = detect.choose_reference_cycle(
+        CYCLES, bool, integrity=integrity, exists_step=lambda cycle, _step: cycle > 5
+    )
+    assert neither[0] == 6
+    assert (
+        detect.choose_reference_cycle(
+            CYCLES, lambda cycle: cycle > 3, integrity=integrity
+        )[0]
+        == 4
+    )
