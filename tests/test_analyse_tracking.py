@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from ratatosk import analyse
+from ratatosk import analyse, detect
 
 
 def test_flag_reliable_peaks() -> None:
@@ -252,3 +252,97 @@ def test_anomalous_half_cycles() -> None:
         integrity.assign(band="ok"),
     ):
         assert not analyse._anomalous_half_cycles(components, missing).any()
+
+
+def test_normal_cdf() -> None:
+    assert np.allclose(
+        analyse._normal_cdf([0.0, 1.0, -1.0]), [0.5, 0.841344746, 0.158655254]
+    )
+
+
+def _fit(cycle: int, components: list[dict[str, float]]) -> dict[str, object]:
+    """
+    Build one half-cycle's fit result.
+
+    Parameters
+    ----------
+    cycle : int
+        Its cycle; the step is Charge.
+    components : list[dict[str, float]]
+        Each component's centre, sigma and area, in seed order.
+
+    Returns
+    -------
+    dict[str, object]
+        The fit result.
+    """
+    return {
+        "key": (cycle, "Charge"),
+        "success": True,
+        "r_squared": 0.99,
+        "v_min": 3.5,
+        "v_max": 4.2,
+        "sigma_max": 0.1,
+        "sigma_min": 0.001,
+        "components": [
+            {
+                "peak_index": i,
+                "centre": c["centre"],
+                "centre_stderr": 0.001,
+                "sigma": c["sigma"],
+                "amplitude_area": c["area"],
+                "amplitude_stderr": 0.01 * c["area"],
+                "area_in_window": c["area"],
+                "fwhm": 2.3548 * c["sigma"],
+                "band_at_width_bound": False,
+                "fraction_at_bound": False,
+                "component_kind": "peak",
+            }
+            for i, c in enumerate(components)
+        ],
+    }
+
+
+def test_parameters_frame() -> None:
+    """One row per component, joined to the detected peak it was seeded from, with the window and reliability tests."""
+    seeds = pd.DataFrame(
+        {
+            "voltage": [3.70, 4.19],
+            "is_shoulder": [False, True],
+            "is_truncated": [False, True],
+            "is_inferred": [False, False],
+        }
+    )
+    detection = detect.Detection(
+        name="cell",
+        peaks={(2, "Charge"): seeds, (3, "Charge"): seeds.assign(is_inferred=True)},
+    )
+    pair = [
+        {"centre": 3.7, "sigma": 0.02, "area": 10.0},
+        {"centre": 4.2, "sigma": 0.02, "area": 5.0},
+    ]
+    frame = analyse.parameters_frame(
+        [_fit(2, pair), _fit(3, pair), {"components": []}], detection
+    )
+    assert len(frame) == 4
+    assert frame["dataset"].unique().tolist() == ["cell"]
+    assert frame["component_index"].tolist() == [1, 2, 1, 2]
+    assert frame["fit_truncated"].tolist() == [False, True, False, True]
+    assert frame["area_outside_window_frac"].iloc[1] == pytest.approx(0.5)
+    assert frame["area_outside_window_frac"].iloc[0] == pytest.approx(0.0)
+    assert frame["reliability_reason"].iloc[2] == "not detected in this half-cycle"
+    assert not frame["reliable"].iloc[2:].any()
+    assert frame["area_determinacy"].iloc[0] == "determined"
+
+    integrity = pd.DataFrame({"cycle": [2], "step": ["Charge"], "band": ["ANOMALOUS"]})
+    flagged = analyse.parameters_frame(
+        [_fit(2, pair)], detection, name="other", integrity=integrity
+    )
+    assert flagged["dataset"].unique().tolist() == ["other"]
+    assert flagged["half_cycle_anomalous"].all()
+    assert (
+        flagged["reliability_reason"]
+        == "this half-cycle passed more charge than the material can hold"
+    ).all()
+
+    assert analyse.parameters_frame([], detection).empty

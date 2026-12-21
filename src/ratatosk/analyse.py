@@ -92,6 +92,8 @@ if TYPE_CHECKING:
     import numpy.typing as npt
 
     from .classes import Dataset
+    from .detect import Detection
+    from .fitting import FitResult
     from .signal import HalfCycleSignal
 
 __all__ = [
@@ -1021,31 +1023,68 @@ def _anomalous_half_cycles(
     )
 
 
-def parameters_frame(
-    fit_results,
-    detection,
-    *,
-    name=None,
-    sigma_max_mV=FIT_SIGMA_MAX_MV,
-    width_floor_factor=FIT_WIDTH_FLOOR_FACTOR,
-    min_area_fraction=FIT_MIN_AREA_FRACTION,
-    integrity=None,
-):
+def _normal_cdf(z: npt.ArrayLike) -> np.ndarray:
     """
-    The long component table, one row per fitted component.
+    Evaluate the standard normal cumulative distribution.
 
-    `fit_results` is what `fitting.fit_many` returns: a list of plain dicts,
-    each carrying `key=(cycle, step)`. The seeded centres came from
-    `detection.peaks[key]`, in that order, so component `peak_index` i is the
-    fit of detected peak i and inherits its `is_shoulder` / `is_truncated` /
-    `detected_voltage`.
+    Parameters
+    ----------
+    z : npt.ArrayLike
+        Standard scores.
 
-    The reliability columns are 1.8.7's, in 1.8.7's order: `_flag_reliable_peaks`
-    first, then the two RELATIVE floors — width and area, each measured against
-    this dataset's own median reliable component rather than an absolute bound,
-    because an absolute one cannot serve a sharp LTO profile and a broad
-    layered-oxide profile at once. Both are recorded in their own columns so the
-    exclusion is auditable rather than silent.
+    Returns
+    -------
+    np.ndarray
+        The probability of falling below each.
+    """
+    return 0.5 * (1.0 + erf(np.asarray(z, dtype=float) / np.sqrt(2.0)))
+
+
+def parameters_frame(  # pylint: disable=too-many-arguments,too-many-locals,too-many-statements
+    fit_results: Sequence[FitResult],
+    detection: Detection,
+    *,
+    name: str | None = None,
+    sigma_max_mV: float = FIT_SIGMA_MAX_MV,  # pylint: disable=invalid-name
+    width_floor_factor: float = FIT_WIDTH_FLOOR_FACTOR,
+    min_area_fraction: float = FIT_MIN_AREA_FRACTION,
+    integrity: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """
+    Build the long component table, one row per fitted component.
+
+    The reliability columns are 1.8.7's, in 1.8.7's order: ``_flag_reliable_peaks`` first, then the two RELATIVE
+    floors — width and area, each measured against this dataset's own median reliable component rather than an
+    absolute bound, because an absolute one cannot serve a sharp LTO profile and a broad layered-oxide profile at once.
+    Both are recorded in their own columns so the exclusion is auditable rather than silent.
+
+    Parameters
+    ----------
+    fit_results : Sequence[FitResult]
+        What ``fitting.fit_many`` returns: plain dicts, each carrying ``key=(cycle, step)``; those without a key are
+        skipped.
+    detection : Detection
+        The detection the fits were seeded from. The seeded centres came from ``detection.peaks[key]``, in that order,
+        so a component's ``seed_index`` i is the fit of detected peak i and inherits its ``is_shoulder`` /
+        ``is_truncated`` / ``detected_voltage``.
+    name : str | None
+        The dataset name written in each row; ``detection.name`` when None.
+    sigma_max_mV : float
+        Width bound passed to ``_flag_reliable_peaks`` for rows without their own.
+    width_floor_factor : float
+        A reliable component narrower than the median reliable width divided by this is ``too_narrow``; 4 when not
+        positive.
+    min_area_fraction : float
+        A component smaller than this fraction of the median reliable area is ``area_collapsed`` and unreliable; off
+        when not positive. Both relative floors need at least 20 reliable components.
+    integrity : pd.DataFrame | None
+        ``cell_integrity``'s table; components of its ANOMALOUS half-cycles are marked and unreliable.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per component with the fit, its quality, every reliability flag, ``reliability_reason`` and
+        ``area_determinacy``; empty when nothing was fitted.
     """
     rows = []
     for fr in fit_results:
@@ -1195,9 +1234,9 @@ def parameters_frame(
                 row[c] = comp.get(c, np.nan)
             rows.append(row)
 
-    P = pd.DataFrame(rows)
-    if P.empty:
-        return P
+    params = pd.DataFrame(rows)
+    if params.empty:
+        return params
 
     # --- the truncation test, from the fit rather than from geometry ----
     # EACH FLANK MEASURED WITH ITS OWN WIDTH. `sigma` is the LOW-side
@@ -1211,17 +1250,17 @@ def parameters_frame(
     # both corrected to read both flanks in earlier builds; this block was
     # missed. Where there is no `sigma_r` the shape is symmetric and the two
     # widths are the same number, so single-flank fits are unaffected.
-    _sig_l = P["sigma"].abs()
-    if "sigma_r" in P.columns:
-        _sig_r = pd.to_numeric(P["sigma_r"], errors="coerce").abs()
+    _sig_l = params["sigma"].abs()
+    if "sigma_r" in params.columns:
+        _sig_r = pd.to_numeric(params["sigma_r"], errors="coerce").abs()
         _sig_r = _sig_r.where(_sig_r.notna() & (_sig_r > 0), _sig_l)
     else:
         _sig_r = _sig_l
-    _lo = P["centre"] - TRUNCATION_SIGMAS * _sig_l
-    _hi = P["centre"] + TRUNCATION_SIGMAS * _sig_r
-    P["fit_truncated"] = ((_lo < P["window_v_min"]) | (_hi > P["window_v_max"])).fillna(
-        False
-    )
+    _lo = params["centre"] - TRUNCATION_SIGMAS * _sig_l
+    _hi = params["centre"] + TRUNCATION_SIGMAS * _sig_r
+    params["fit_truncated"] = (
+        (_lo < params["window_v_min"]) | (_hi > params["window_v_max"])
+    ).fillna(False)
     # How much of the modelled peak fell outside the window, as a fraction of
     # its analytic area. This is the number to quote when an area is a lower
     # bound — "truncated" alone does not say whether it matters.
@@ -1236,30 +1275,35 @@ def parameters_frame(
     #
     # with ^- clipped at or below zero and ^+ at or above it, which reduces to
     # the symmetric expression when s_l == s_r.
-    _z_lo = ((P["window_v_min"] - P["centre"]) / _sig_l).astype(float)
-    _z_hi = ((P["window_v_max"] - P["centre"]) / _sig_r).astype(float)
+    _z_lo = ((params["window_v_min"] - params["centre"]) / _sig_l).astype(float)
+    _z_hi = ((params["window_v_max"] - params["centre"]) / _sig_r).astype(float)
     # The same two edges expressed in the OTHER flank's width, needed where an
     # edge falls on the far side of the centre from the flank it belongs to.
-    _z_lo_r = ((P["window_v_min"] - P["centre"]) / _sig_r).astype(float)
-    _z_hi_l = ((P["window_v_max"] - P["centre"]) / _sig_l).astype(float)
-    _phi = lambda z: 0.5 * (1.0 + erf(z / np.sqrt(2.0)))
+    _z_lo_r = ((params["window_v_min"] - params["centre"]) / _sig_r).astype(float)
+    _z_hi_l = ((params["window_v_max"] - params["centre"]) / _sig_l).astype(float)
     _w = (_sig_l + _sig_r).replace(0.0, np.nan)
-    _below = _sig_l * (_phi(np.minimum(_z_hi_l, 0.0)) - _phi(np.minimum(_z_lo, 0.0)))
-    _above = _sig_r * (_phi(np.maximum(_z_hi, 0.0)) - _phi(np.maximum(_z_lo_r, 0.0)))
+    _below = _sig_l * (
+        _normal_cdf(np.minimum(_z_hi_l, 0.0)) - _normal_cdf(np.minimum(_z_lo, 0.0))
+    )
+    _above = _sig_r * (
+        _normal_cdf(np.maximum(_z_hi, 0.0)) - _normal_cdf(np.maximum(_z_lo_r, 0.0))
+    )
     _inside = (2.0 / _w) * (_below + _above)
-    P["area_outside_window_frac"] = (1.0 - _inside).clip(lower=0.0, upper=1.0)
-    P["area_is_lower_bound"] = P["fit_truncated"]
-    P["centre_stderr_ratio"] = P["centre_stderr"] / P["sigma"].abs()
-    P["centre_poorly_determined"] = (
-        P["centre_stderr_ratio"] > TRUNCATION_CENTRE_STDERR_RATIO
+    params["area_outside_window_frac"] = (1.0 - _inside).clip(lower=0.0, upper=1.0)
+    params["area_is_lower_bound"] = params["fit_truncated"]
+    params["centre_stderr_ratio"] = params["centre_stderr"] / params["sigma"].abs()
+    params["centre_poorly_determined"] = (
+        params["centre_stderr_ratio"] > TRUNCATION_CENTRE_STDERR_RATIO
     ).fillna(False)
 
-    P["reliable"] = _flag_reliable_peaks(P, sigma_max_mV=sigma_max_mV).to_numpy()
+    params["reliable"] = _flag_reliable_peaks(
+        params, sigma_max_mV=sigma_max_mV
+    ).to_numpy()
     # A component that was never DETECTED in the cycle it is reported for is
     # kept in the table and tracked, but is not evidence: it is excluded from
     # every headline trend by the one flag those trends already read. See
     # `detect.INFER_MISSING_SEEDS`.
-    P["reliable"] = P["reliable"] & ~P["is_inferred"].fillna(False)
+    params["reliable"] = params["reliable"] & ~params["is_inferred"].fillna(False)
 
     # A COMPONENT OF A HALF-CYCLE THAT PASSED MORE CHARGE THAN THE MATERIAL
     # CAN HOLD IS NOT EVIDENCE EITHER.
@@ -1288,8 +1332,8 @@ def parameters_frame(
     # NOTHING IS DELETED, exactly as for `is_inferred`: the components stay in
     # the table, stay tracked, and stay in every figure. They are marked, and
     # the one flag the headline trends read excludes them.
-    P["half_cycle_anomalous"] = _anomalous_half_cycles(P, integrity)
-    P["reliable"] = P["reliable"] & ~P["half_cycle_anomalous"]
+    params["half_cycle_anomalous"] = _anomalous_half_cycles(params, integrity)
+    params["reliable"] = params["reliable"] & ~params["half_cycle_anomalous"]
     # THE CONVERGENCE GATE IS GONE. It was added here by the reporting audit
     # on an argument that was right — do not quote numbers from a fit that did
     # not work — applied to a quantity that could not carry it. `converged` is
@@ -1305,49 +1349,45 @@ def parameters_frame(
     # counts as a measurement.
 
     # Is the AREA determined? Flagged, not enforced — see the constant.
-    _se = (
-        pd.to_numeric(P.get("amplitude_stderr"), errors="coerce")
-        if "amplitude_stderr" in P
-        else pd.Series(np.nan, index=P.index)
-    )
-    _ar = pd.to_numeric(P.get("amplitude_area"), errors="coerce").abs()
+    _se = pd.to_numeric(params["amplitude_stderr"], errors="coerce")
+    _ar = pd.to_numeric(params["amplitude_area"], errors="coerce").abs()
     with np.errstate(divide="ignore", invalid="ignore"):
         _ratio = _se / _ar.where(_ar > 0)
-    P["area_stderr_ratio"] = _ratio
+    params["area_stderr_ratio"] = _ratio
     # A MISSING standard error is not a small one. lmfit leaves it None when
     # the covariance could not be estimated, which is the plainest statement
     # available that the data did not determine this parameter.
-    P["area_stderr_missing"] = _se.isna() & _ar.notna()
-    P["area_poorly_determined"] = (_ratio > AREA_STDERR_RATIO_MAX).fillna(False) | P[
-        "area_stderr_missing"
-    ]
+    params["area_stderr_missing"] = _se.isna() & _ar.notna()
+    params["area_poorly_determined"] = (_ratio > AREA_STDERR_RATIO_MAX).fillna(
+        False
+    ) | params["area_stderr_missing"]
     if ENFORCE_AREA_DETERMINACY:
-        P["reliable"] = P["reliable"] & ~P["area_poorly_determined"]
+        params["reliable"] = params["reliable"] & ~params["area_poorly_determined"]
     # BOTH PLACES OR NEITHER. `track_peaks` builds its own table and recomputes
     # `reliable` from scratch, so a demotion applied only here reaches the
     # parameter CSV and nothing else — the trap this module's own
     # SIGMA_BOUND_PROXIMITY note warns about, walked into twice already. The
     # matching clause is in `_reliable`.
-    if ENFORCE_AREA_COMPLETENESS and "area_outside_window_frac" in P:
-        P["reliable"] = P["reliable"] & ~(
-            P["area_is_lower_bound"].fillna(False).astype(bool)
+    if ENFORCE_AREA_COMPLETENESS and "area_outside_window_frac" in params:
+        params["reliable"] = params["reliable"] & ~(
+            params["area_is_lower_bound"].fillna(False).astype(bool)
             & (
-                pd.to_numeric(P["area_outside_window_frac"], errors="coerce")
+                pd.to_numeric(params["area_outside_window_frac"], errors="coerce")
                 > AREA_LOWER_BOUND_REPORTABLE
             ).fillna(False)
         )
     # A band that has run to its width ceiling is a pedestal, not a
     # composition window — the same failure as a component at its sigma
     # bound, and demoted the same way.
-    if "band_at_width_bound" in P:
-        P["reliable"] = P["reliable"] & ~(
-            P["band_at_width_bound"].fillna(False).astype(bool)
+    if "band_at_width_bound" in params:
+        params["reliable"] = params["reliable"] & ~(
+            params["band_at_width_bound"].fillna(False).astype(bool)
         )
-    P["too_narrow"] = False
-    P["area_collapsed"] = False
-    base = P["reliable"]
+    params["too_narrow"] = False
+    params["area_collapsed"] = False
+    base = params["reliable"]
     if int(base.sum()) >= 20:
-        typ_s = P.loc[base, "sigma"].median()
+        typ_s = params.loc[base, "sigma"].median()
         # `width_floor_factor` is the MULTIPLE below the median width that
         # counts as narrow, so 4.0 means "narrower than a quarter of the
         # median" — the same test the fallback below always applied. The
@@ -1357,12 +1397,12 @@ def parameters_frame(
         # Both branches now flag only; enforcement is a separate decision.
         _wf = width_floor_factor if width_floor_factor > 0 else 4.0
         if np.isfinite(typ_s):
-            P["too_narrow"] = base & (P["sigma"] * _wf < typ_s)
-        typ_a = P.loc[base, "amplitude_area"].median()
+            params["too_narrow"] = base & (params["sigma"] * _wf < typ_s)
+        typ_a = params.loc[base, "amplitude_area"].median()
         if np.isfinite(typ_a) and min_area_fraction > 0:
-            collapsed = P["amplitude_area"].abs() < typ_a * min_area_fraction
-            P["area_collapsed"] = base & collapsed
-            P["reliable"] = P["reliable"] & ~collapsed
+            collapsed = params["amplitude_area"].abs() < typ_a * min_area_fraction
+            params["area_collapsed"] = base & collapsed
+            params["reliable"] = params["reliable"] & ~collapsed
     # --- two statements about the MEASUREMENT, not about the peak ---------
     #
     # `_flag_reliable_peaks` tests only the UPPER sigma bound, and its
@@ -1380,24 +1420,24 @@ def parameters_frame(
     # floor in the discharge direction and the HIGH-voltage flank does on the
     # charge direction. 44 of 61 components had a flank on the floor and 26
     # were flagged; the 19 charge cases were silent. Item 32.
-    P["at_sigma_floor"] = False
-    if "sigma_min_fitted" in P:
-        _floor = pd.to_numeric(P["sigma_min_fitted"], errors="coerce")
+    params["at_sigma_floor"] = False
+    if "sigma_min_fitted" in params:
+        _floor = pd.to_numeric(params["sigma_min_fitted"], errors="coerce")
         _lo = (
-            pd.to_numeric(P["sigma"], errors="coerce")
+            pd.to_numeric(params["sigma"], errors="coerce")
             <= _floor * (1.0 + SIGMA_BOUND_PROXIMITY)
         ).fillna(False)
-        _hi = pd.Series(False, index=P.index)
-        if "sigma_r" in P:
+        _hi = pd.Series(False, index=params.index)
+        if "sigma_r" in params:
             _hi = (
-                pd.to_numeric(P["sigma_r"], errors="coerce")
+                pd.to_numeric(params["sigma_r"], errors="coerce")
                 <= _floor * (1.0 + SIGMA_BOUND_PROXIMITY)
             ).fillna(False)
-        P["at_sigma_floor"] = _lo | _hi
+        params["at_sigma_floor"] = _lo | _hi
         # ...and WHICH flank, because they mean different things: the low side
         # on the floor is a leading edge steeper than the sampling, the high
         # side is a trailing edge.
-        P["sigma_floor_side"] = np.where(
+        params["sigma_floor_side"] = np.where(
             _lo & _hi, "both", np.where(_lo, "low", np.where(_hi, "high", ""))
         )
     # ITEM 36. A component at its UPPER width bound is acting as baseline and
@@ -1412,48 +1452,48 @@ def parameters_frame(
     # lineshape was symmetric; with a split one it goes silent on exactly the
     # components this flag exists to catch. NNM's terminal component reaches
     # the ceiling on its HIGH flank, which is the flank that was not tested.
-    P["at_sigma_max"] = False
-    P["sigma_max_side"] = ""
-    if "sigma_max_fitted" in P:
-        _ceil = pd.to_numeric(P["sigma_max_fitted"], errors="coerce")
+    params["at_sigma_max"] = False
+    params["sigma_max_side"] = ""
+    if "sigma_max_fitted" in params:
+        _ceil = pd.to_numeric(params["sigma_max_fitted"], errors="coerce")
         _clo = (
-            pd.to_numeric(P["sigma"], errors="coerce")
+            pd.to_numeric(params["sigma"], errors="coerce")
             >= _ceil * SIGMA_BOUND_PROXIMITY_COMPLEMENT
         ).fillna(False)
-        _chi = pd.Series(False, index=P.index)
-        if "sigma_r" in P:
+        _chi = pd.Series(False, index=params.index)
+        if "sigma_r" in params:
             _chi = (
-                pd.to_numeric(P["sigma_r"], errors="coerce")
+                pd.to_numeric(params["sigma_r"], errors="coerce")
                 >= _ceil * SIGMA_BOUND_PROXIMITY_COMPLEMENT
             ).fillna(False)
-        P["at_sigma_max"] = _clo | _chi
+        params["at_sigma_max"] = _clo | _chi
         # WHICH flank, on the same reasoning as `sigma_floor_side`: the high
         # side at the ceiling is a trailing edge the window did not contain,
         # the low side is a leading one.
-        P["sigma_max_side"] = np.where(
+        params["sigma_max_side"] = np.where(
             _clo & _chi, "both", np.where(_clo, "low", np.where(_chi, "high", ""))
         )
     # And the width that no sampling could have measured. LTO cell C's
     # discharge peak is 2.6 mV wide sampled at 1 mV — three points across the
     # full width at half maximum.
-    P["width_undersampled"] = False
-    if "sample_mV" in P and "fwhm" in P:
-        _samp = pd.to_numeric(P["sample_mV"], errors="coerce") / 1000.0
-        P["width_undersampled"] = (
-            pd.to_numeric(P["fwhm"], errors="coerce") < _samp * WIDTH_MIN_SAMPLES
+    params["width_undersampled"] = False
+    if "sample_mV" in params and "fwhm" in params:
+        _samp = pd.to_numeric(params["sample_mV"], errors="coerce") / 1000.0
+        params["width_undersampled"] = (
+            pd.to_numeric(params["fwhm"], errors="coerce") < _samp * WIDTH_MIN_SAMPLES
         ).fillna(False)
 
     # ...and the per-half-cycle test, which runs whatever the above decided.
     # See EMPTY_COMPONENT_FRACTION.
-    P["area_empty"] = False
-    if EMPTY_COMPONENT_FRACTION > 0 and {"cycle", "step"} <= set(P.columns):
-        _biggest = P.groupby(["cycle", "step"])["amplitude_area"].transform(
+    params["area_empty"] = False
+    if EMPTY_COMPONENT_FRACTION > 0 and {"cycle", "step"} <= set(params.columns):
+        _biggest = params.groupby(["cycle", "step"])["amplitude_area"].transform(
             lambda a: a.abs().max()
         )
-        _empty = P["amplitude_area"].abs() < _biggest * EMPTY_COMPONENT_FRACTION
+        _empty = params["amplitude_area"].abs() < _biggest * EMPTY_COMPONENT_FRACTION
         _empty = _empty.fillna(False) & np.isfinite(_biggest) & (_biggest > 0)
-        P["area_empty"] = _empty
-        P["reliable"] = P["reliable"] & ~_empty
+        params["area_empty"] = _empty
+        params["reliable"] = params["reliable"] & ~_empty
 
     # --- WHY a component is not reliable, and a separate axis for whether
     # --- its area is determined at all.
@@ -1485,15 +1525,31 @@ def parameters_frame(
     #
     # So: `reliable` keeps EXACTLY its present value — this changes what the
     # tool says, not what it does — and two new columns say what it means.
-    _reason = pd.Series("ok", index=P.index, dtype=object)
-    _B = lambda c: (
-        P[c].fillna(False).astype(bool) if c in P else pd.Series(False, index=P.index)
-    )
+    _reason = pd.Series("ok", index=params.index, dtype=object)
+
+    def _marked(column: str) -> pd.Series:
+        """
+        Read a flag column, all False where it is absent.
+
+        Parameters
+        ----------
+        column : str
+            The flag.
+
+        Returns
+        -------
+        pd.Series
+            The flag as bool, a missing value read as unset.
+        """
+        if column in params:
+            return params[column].fillna(False).astype(bool)
+        return pd.Series(False, index=params.index)
+
     # Named here rather than in the ladder so the threshold has one home and
     # the report can quote the same number. Flag only: this does not demote
     # anything, it says why something already demoted is not usable.
-    P["area_mostly_outside_window"] = _B("area_is_lower_bound") & (
-        pd.to_numeric(P.get("area_outside_window_frac"), errors="coerce")
+    params["area_mostly_outside_window"] = _marked("area_is_lower_bound") & (
+        pd.to_numeric(params["area_outside_window_frac"], errors="coerce")
         > AREA_LOWER_BOUND_REPORTABLE
     ).fillna(False)
     # Most specific first: a component that was never detected here is not a
@@ -1526,23 +1582,26 @@ def parameters_frame(
         ),
         ("at_sigma_max", "width at its ceiling"),
     ):
-        _reason = _reason.mask((_reason == "ok") & _B(_flag) & ~P["reliable"], _word)
+        _reason = _reason.mask(
+            (_reason == "ok") & _marked(_flag) & ~params["reliable"], _word
+        )
     _reason = _reason.mask(
-        (_reason == "ok") & ~P["reliable"], "width at its ceiling or area not finite"
+        (_reason == "ok") & ~params["reliable"],
+        "width at its ceiling or area not finite",
     )
-    _reason = _reason.mask(P["reliable"], "ok")
-    P["reliability_reason"] = _reason
+    _reason = _reason.mask(params["reliable"], "ok")
+    params["reliability_reason"] = _reason
     # Orthogonal to `reliable`, and printed beside it rather than folded in.
-    P["area_determinacy"] = np.where(
-        _B("area_stderr_missing"),
+    params["area_determinacy"] = np.where(
+        _marked("area_stderr_missing"),
         "not estimated",
         np.where(
-            (P["area_stderr_ratio"] > AREA_STDERR_RATIO_MAX).fillna(False),
+            (params["area_stderr_ratio"] > AREA_STDERR_RATIO_MAX).fillna(False),
             "imprecise",
             "determined",
         ),
     )
-    return P
+    return params
 
 
 # =============================================================================
