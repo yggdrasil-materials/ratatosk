@@ -2078,72 +2078,79 @@ TERMINAL_TRIM_BAND_MV = 20.0
 TERMINAL_TRIM_INTERIOR = (0.2, 0.8)
 
 
-def trim_terminals(
-    signal_report: dict[tuple[int, str], signal.HalfCycleSignal],
+def trim_terminals(  # pylint: disable=too-many-arguments
+    signal_report: dict[tuple[int, str], HalfCycleSignal],
     terminal_trim_fixed_mv: float | None,
-    states: tuple[str, str] = ("Charge", "Discharge"),
-    voltage_threshold: float = 20.0,
-) -> Any:
+    states: tuple[str, ...] = ("Charge", "Discharge"),
+    min_points: int = 20,
+    *,
+    factor: float | None = None,
+    max_fraction: float | None = None,
+    band_mV: float | None = None,  # pylint: disable=invalid-name
+) -> dict[str, tuple[float, float]]:
     """
-    Trim the fixed span off each half-cycle's terminating end (high for charge, low for discharge).
+    Trim the cut-off approach off each half-cycle's terminating end, per step, in place.
 
-    This function corresponds to the "Cell 4 - Q, V, I, t -> dQ/dV" (in the `1.9.075
-    inline.ipynb`), specifically the section after `TRIM THE CUT-OFF APPROACH`.
+    A half-cycle ends on a voltage, and as the cell reaches it dV/dQ collapses so dQ/dV climbs; that rise is protocol,
+    not chemistry. Charge terminates high and discharge low, so the trim is decided per step. With a fixed span that
+    span is removed from the terminating end; otherwise `terminal_trim` is measured on every half-cycle with more than
+    ``min_points`` points and the step's MEDIAN is applied to all of them, so the voltage axis stays common within a
+    step. This is Cell 4 of the notebook, after ``TRIM THE CUT-OFF APPROACH``; see ``TERMINAL_TRIM`` for why it is off
+    by default.
 
     Parameters
     ----------
-    signal_report : dict[tuple[int, str], signal.HalfCycleSignal]
-        Dictionary of `HalfCycleSignal` reports.
-    terminal_trim_fixed_mv : float
-        Quantity to trim by.
-    states: tuple[str, str]
-        The states over which to perform trimming, default is `("Charge", "Discharge")` and shouldn't need changing.
-    voltage_threshold: float
-        Voltage threshold.
+    signal_report : dict[tuple[int, str], HalfCycleSignal]
+        Signals keyed by ``(cycle, step)``; trimmed signals replace the originals.
+    terminal_trim_fixed_mv : float | None
+        Fixed span to trim in mV; None or 0 to measure it.
+    states : tuple[str, ...]
+        Steps to trim.
+    min_points : int
+        A half-cycle needs more than this many points to contribute to the measured trim.
+    factor : float | None
+        Passed to `terminal_trim`.
+    max_fraction : float | None
+        Passed to `terminal_trim`.
+    band_mV : float | None
+        Passed to `terminal_trim`.
+
+    Returns
+    -------
+    dict[str, tuple[float, float]]
+        The ``(low, high)`` span in V trimmed for each step that has half-cycles and, when measuring, at least one long
+        enough to measure.
     """
-    trimmed_cycles = {}
-    # Mapping from notebook
-    #
-    # |Notebook | Here      | Comment
-    # | _st     | state     |
-    # | _mine   | something | Rename : subset of signal_report that matches state, state_matches?
-    # | _fx (= TERMINAL_TRIM_FIXED_MV)    | terminal_trim_fixed_mv |
-    # | _lo     | low_v     | Low voltage
-    # | _lo     | high_v     | High voltage
-    # | _m      | _tmp      | Rename : trimmed voltages above threshold
-    # | dict comp | _subset | Easier to read by assigning first
-    # |
+    trims: dict[str, tuple[float, float]] = {}
     for state in states:
-        something = [
-            _signal
-            for cycle_step, _signal in signal_report.items()
-            if cycle_step[1] == state
-        ]
+        mine = [sig for (_cycle, step), sig in signal_report.items() if step == state]
+        if not mine:
+            continue
         if terminal_trim_fixed_mv:
-            low_v = (terminal_trim_fixed_mv / 1000) if state == "Discharge" else 0.0
-            high_v = (terminal_trim_fixed_mv / 1000) if state == "Charge" else 0.0
+            low_v = (terminal_trim_fixed_mv / 1000.0) if state == "Discharge" else 0.0
+            high_v = (terminal_trim_fixed_mv / 1000.0) if state == "Charge" else 0.0
         else:
-            _tmp = [
-                terminal_trim(x.voltage, x.dqdv)
-                for x in something
-                if np.size(x.voltage) > voltage_threshold
+            measured = [
+                terminal_trim(
+                    sig.voltage,
+                    sig.dqdv,
+                    factor=factor,
+                    max_fraction=max_fraction,
+                    band_mV=band_mV,
+                )
+                for sig in mine
+                if np.size(sig.voltage) > min_points
             ]
-            if not _tmp:
+            if not measured:
                 continue
-            low_v = np.median([low_volt for low_volt, _ in _tmp])
-            high_v = np.median([high_volt for _, high_volt in _tmp])
-        trimmed_cycles[state] = (low_v, high_v)
+            low_v = float(np.median([low for low, _ in measured]))
+            high_v = float(np.median([high for _, high in measured]))
+        trims[state] = (low_v, high_v)
         if low_v <= 0.0 and high_v <= 0.0:
             continue
-        _subset = {
-            cycle_step: _signal
-            for cycle_step, _signal in signal_report.items()
-            if cycle_step[1] == state
-        }
-        for cycle_step, _signal in _subset.items():
-            signal_report[cycle_step] = apply_terminal_trim(
-                sig=_signal, low_V=low_v, high_V=high_v
-            )
+        for key in [key for key in signal_report if key[1] == state]:
+            signal_report[key] = apply_terminal_trim(signal_report[key], low_v, high_v)
+    return trims
 
 
 def terminal_trim(

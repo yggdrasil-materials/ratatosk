@@ -1165,3 +1165,98 @@ def test_reversals_acquisition_order() -> None:
 )
 def test_reversals_none(df: pd.DataFrame) -> None:
     assert not signal.reversals(df, 1.0)
+
+
+TRIM_V = np.linspace(3.0, 4.0, 201)
+
+
+def _curve(
+    cycle: int, step: str, dqdv: np.ndarray | None = None
+) -> signal.HalfCycleSignal:
+    """
+    Build a half-cycle signal on ``TRIM_V``.
+
+    Parameters
+    ----------
+    cycle : int
+        Cycle number.
+    step : str
+        Step label.
+    dqdv : np.ndarray | None
+        The dQ/dV; flat at 100 if None.
+
+    Returns
+    -------
+    signal.HalfCycleSignal
+        The signal.
+    """
+    y = np.full(TRIM_V.size, 100.0) if dqdv is None else dqdv
+    return signal.HalfCycleSignal(
+        cycle=cycle,
+        step=step,
+        direction=1.0,
+        voltage=TRIM_V.copy(),
+        dqdv=y.copy(),
+        dqdv_raw=y.copy(),
+    )
+
+
+def _rising_top() -> np.ndarray:
+    """
+    Build a dQ/dV that is flat but triples over the top 40 mV (two 20 mV bands), like the approach to a cut-off.
+
+    Returns
+    -------
+    np.ndarray
+        The dQ/dV on ``TRIM_V``.
+    """
+    return np.where(TRIM_V > 3.96, 300.0, 100.0)
+
+
+def test_trim_terminals_fixed() -> None:
+    report = {
+        (1, "Charge"): _curve(1, "Charge"),
+        (1, "Discharge"): _curve(1, "Discharge"),
+    }
+    trims = signal.trim_terminals(report, terminal_trim_fixed_mv=50.0)
+    assert trims == {"Charge": (0.0, 0.05), "Discharge": (0.05, 0.0)}
+    assert report[(1, "Charge")].voltage.max() == pytest.approx(3.95)
+    assert report[(1, "Charge")].voltage.min() == 3.0
+    assert report[(1, "Discharge")].voltage.min() == pytest.approx(3.05)
+    assert report[(1, "Discharge")].voltage.max() == 4.0
+
+
+def test_trim_terminals_measured() -> None:
+    """Measured, the step's median trim is applied to every half-cycle of that step."""
+    report = {
+        (1, "Charge"): _curve(1, "Charge", _rising_top()),
+        (2, "Charge"): _curve(2, "Charge", _rising_top()),
+        (3, "Charge"): _curve(3, "Charge"),
+    }
+    trims = signal.trim_terminals(report, terminal_trim_fixed_mv=None)
+    assert trims["Charge"][0] == 0.0
+    assert trims["Charge"][1] == pytest.approx(0.04)
+    assert "Discharge" not in trims
+    for sig in report.values():
+        assert sig.voltage.max() <= 4.0 - 0.04 + 1e-9
+
+
+def test_trim_terminals_measured_options() -> None:
+    """A factor above the rise finds nothing to trim, and nothing is changed."""
+    report = {(1, "Charge"): _curve(1, "Charge", _rising_top())}
+    original = report[(1, "Charge")]
+    trims = signal.trim_terminals(report, terminal_trim_fixed_mv=None, factor=5.0)
+    assert trims == {"Charge": (0.0, 0.0)}
+    assert report[(1, "Charge")] is original
+
+
+def test_trim_terminals_min_points() -> None:
+    """Half-cycles too short to measure are not measured; with none left the step is skipped."""
+    report = {(1, "Charge"): _curve(1, "Charge", _rising_top())}
+    assert not signal.trim_terminals(
+        report, terminal_trim_fixed_mv=None, min_points=500
+    )
+
+
+def test_trim_terminals_no_half_cycles() -> None:
+    assert not signal.trim_terminals({}, terminal_trim_fixed_mv=75.0)
