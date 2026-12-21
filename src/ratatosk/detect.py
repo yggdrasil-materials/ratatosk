@@ -55,7 +55,7 @@ import itertools
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import numpy as np
 import numpy.typing as npt
@@ -2660,26 +2660,92 @@ RECURRENCE_SEED_SHARE_FRACTION = 0.5
 RECURRENCE_SEED_GUARD_AT_PLACEMENT = False
 
 
-def recurrent_maxima(
-    signals,
-    *,
-    tolerance_mV=RECURRENCE_TOLERANCE_MV,
-    min_occupancy=RECURRENCE_MIN_OCCUPANCY,
-    min_share=RECURRENCE_MIN_SHARE,
-    max_density=RECURRENCE_MAX_DENSITY,
-    edge_exclusion_mV=EDGE_EXCLUSION_MV,
-    enabled=RECURRENCE_SEEDS,
-):
+class RecurrentFeature(TypedDict):
     """
-    Voltages at which a local maximum recurs across a dataset.
+    A voltage at which a local maximum recurs across a step's half-cycles.
 
-    `signals` is `{(cycle, step): HalfCycleSignal}`. Returns
-    `{step: {"features": [...], "density": float, "declined": str or None}}`,
-    where each feature is a dict of `voltage`, `occupancy`, `share` and
-    `n_cycles`. Nothing is added to any peak table here — see
-    `add_recurrent_seeds`.
+    Attributes
+    ----------
+    voltage : float
+        The cluster's centre, in volts.
+    occupancy : float
+        Fraction of the step's half-cycles with a maximum in the cluster.
+    share : float
+        Median height of those maxima as a fraction of their own curve's maximum.
+    n_cycles : int
+        Number of cycles with a maximum in the cluster.
     """
-    out = {}
+
+    voltage: float
+    occupancy: float
+    share: float
+    n_cycles: int
+
+
+class Recurrence(TypedDict):
+    """
+    One step's recurrent features, or why recurrence could not be measured.
+
+    Attributes
+    ----------
+    features : list[RecurrentFeature]
+        The features that pass both clauses, in voltage order.
+    density : float
+        Local maxima per half-cycle.
+    declined : str | None
+        Why the pass declined (the maxima are too dense to be structure), or None.
+    n_half_cycles : int
+        Half-cycles long enough to measure.
+    """
+
+    features: list[RecurrentFeature]
+    density: float
+    declined: str | None
+    n_half_cycles: int
+
+
+def recurrent_maxima(
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+    *,
+    tolerance_mV: float = RECURRENCE_TOLERANCE_MV,  # pylint: disable=invalid-name
+    min_occupancy: float = RECURRENCE_MIN_OCCUPANCY,
+    min_share: float = RECURRENCE_MIN_SHARE,
+    max_density: float = RECURRENCE_MAX_DENSITY,
+    edge_exclusion_mV: float = EDGE_EXCLUSION_MV,  # pylint: disable=invalid-name
+    enabled: bool = RECURRENCE_SEEDS,
+) -> dict[str, Recurrence]:
+    """
+    Find the voltages at which a local maximum recurs across a dataset.
+
+    Every local maximum of every half-cycle of a step is collected (half-cycles under 20 samples are skipped, and
+    maxima within ``edge_exclusion_mV`` of the window's ends are artefacts of where the scan stopped), clustered by
+    voltage within ``tolerance_mV`` of a settled local median, and kept where it recurs in at least ``min_occupancy``
+    of the half-cycles AND stands at least ``min_share`` of its curve's height. Clusters that settle closer than the
+    tolerance keep only the better occupied. Nothing is added to any peak table here — see ``add_recurrent_seeds``.
+
+    Parameters
+    ----------
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        The half-cycles, keyed by ``(cycle, step)``.
+    tolerance_mV : float
+        How close two maxima must be to be the same feature.
+    min_occupancy : float
+        Least fraction of half-cycles a feature must appear in.
+    min_share : float
+        Least median height of a feature, as a fraction of its curve's maximum.
+    max_density : float
+        Local maxima per half-cycle above which the pass declines.
+    edge_exclusion_mV : float
+        Maxima within this distance of either end of a half-cycle's window are ignored.
+    enabled : bool
+        Whether to run at all; an empty result when False.
+
+    Returns
+    -------
+    dict[str, Recurrence]
+        By step, for each step with a measurable half-cycle and at least one maximum.
+    """
+    out: dict[str, Recurrence] = {}
     if not enabled:
         return out
     tol = float(tolerance_mV) / 1000.0
@@ -2694,7 +2760,7 @@ def recurrent_maxima(
                 continue
             n_hc += 1
             idx, _ = find_peaks(y)
-            if not len(idx):
+            if len(idx) == 0:
                 continue
             hmax = float(np.nanmax(y))
             if not np.isfinite(hmax) or hmax <= 0:
@@ -2706,31 +2772,31 @@ def recurrent_maxima(
             _lo = float(v[0]) + float(edge_exclusion_mV) / 1000.0
             _hi = float(v[-1]) - float(edge_exclusion_mV) / 1000.0
             for j in idx:
-                if not (_lo <= v[j] <= _hi):
+                if not _lo <= v[j] <= _hi:
                     continue
                 rows.append((int(k[0]), float(v[j]), float(y[j]) / hmax))
         if not n_hc or not rows:
             continue
         density = len(rows) / float(n_hc)
-        entry = {
+        result: Recurrence = {
             "features": [],
             "density": density,
             "declined": None,
             "n_half_cycles": n_hc,
         }
         if density > float(max_density):
-            entry["declined"] = (
+            result["declined"] = (
                 f"{density:.0f} local maxima per half-cycle — this curve's "
                 f"maxima are sampling noise rather than structure, so "
                 f"recurrence cannot be measured on it"
             )
-            out[step] = entry
+            out[step] = result
             continue
         vs = np.array([r[1] for r in rows], float)
         order = np.argsort(vs)
         vs_sorted = vs[order]
         claimed = np.zeros(vs_sorted.size, bool)
-        feats = []
+        feats: list[RecurrentFeature] = []
         for i in range(vs_sorted.size):
             if claimed[i]:
                 continue
@@ -2749,22 +2815,22 @@ def recurrent_maxima(
             claimed |= (vs_sorted >= c - tol) & (vs_sorted <= c + tol)
             if occ >= float(min_occupancy) and share >= float(min_share):
                 feats.append(
-                    dict(
-                        voltage=c,
-                        occupancy=occ,
-                        share=share,
-                        n_cycles=len({g[0] for g in grp}),
-                    )
+                    {
+                        "voltage": c,
+                        "occupancy": occ,
+                        "share": share,
+                        "n_cycles": len({g[0] for g in grp}),
+                    }
                 )
         # Two clusters can settle on centres closer than the tolerance; keep
         # the better-occupied one so a feature is not seeded twice.
         feats.sort(key=lambda d: -d["occupancy"])
-        keep = []
+        keep: list[RecurrentFeature] = []
         for f in feats:
             if all(abs(f["voltage"] - g["voltage"]) > tol for g in keep):
                 keep.append(f)
-        entry["features"] = sorted(keep, key=lambda d: d["voltage"])
-        out[step] = entry
+        result["features"] = sorted(keep, key=lambda d: d["voltage"])
+        out[step] = result
     return out
 
 

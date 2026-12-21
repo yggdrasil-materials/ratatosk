@@ -1110,3 +1110,121 @@ def test_detect_spec_for_profile_overrides() -> None:
     assert spec.min_width_mV == 7.0
     assert spec.min_distance_mV == 30.0
     assert spec.prominence_fraction == 0.1
+
+
+def _signals(
+    curves: dict[tuple[int, str], np.ndarray],
+) -> dict[tuple[int, str], HalfCycleSignal]:
+    """
+    Wrap curves on ``FLANK_VOLTAGE`` as half-cycles.
+
+    Parameters
+    ----------
+    curves : dict[tuple[int, str], np.ndarray]
+        dQ/dV by ``(cycle, step)``.
+
+    Returns
+    -------
+    dict[tuple[int, str], HalfCycleSignal]
+        The half-cycles.
+    """
+    return {
+        (cycle, step): HalfCycleSignal(
+            cycle=cycle, step=step, direction=1.0, voltage=FLANK_VOLTAGE, dqdv=dqdv
+        )
+        for (cycle, step), dqdv in curves.items()
+    }
+
+
+def _recurring_run(n: int = 10) -> dict[tuple[int, str], HalfCycleSignal]:
+    """
+    Build a charge run: a main peak always, a 40% feature in 60% of cycles, a 50% one in 30% and a 10% one always.
+
+    Parameters
+    ----------
+    n : int
+        Number of cycles.
+
+    Returns
+    -------
+    dict[tuple[int, str], HalfCycleSignal]
+        The half-cycles, with an empty discharge for cycle 1.
+    """
+    curves = {}
+    for cycle in range(1, n + 1):
+        parts = [(3.3, 10.0, 0.02), (3.8, 1.0, 0.01)]
+        if cycle <= 0.6 * n:
+            parts.append((3.6, 4.0, 0.01))
+        if cycle <= 0.3 * n:
+            parts.append((3.45, 5.0, 0.01))
+        curves[(cycle, "Charge")] = _gaussians(FLANK_VOLTAGE, *parts)
+    signals = _signals(curves)
+    signals[(1, "Discharge")] = HalfCycleSignal(
+        cycle=1, step="Discharge", direction=-1.0
+    )
+    return signals
+
+
+def test_recurrent_maxima() -> None:
+    result = detect.recurrent_maxima(_recurring_run())
+    assert set(result) == {"Charge"}
+    charge = result["Charge"]
+    assert charge["declined"] is None
+    assert charge["n_half_cycles"] == 10
+    assert charge["density"] == pytest.approx(2.9)
+    features = charge["features"]
+    assert [f["voltage"] for f in features] == pytest.approx([3.3, 3.6])
+    assert [f["occupancy"] for f in features] == pytest.approx([1.0, 0.6])
+    assert [f["n_cycles"] for f in features] == [10, 6]
+    assert features[1]["share"] == pytest.approx(0.4, rel=0.01)
+
+
+def test_recurrent_maxima_thresholds() -> None:
+    run = _recurring_run()
+    loose = detect.recurrent_maxima(run, min_occupancy=0.3, min_share=0.05)["Charge"][
+        "features"
+    ]
+    assert [f["voltage"] for f in loose] == pytest.approx([3.3, 3.45, 3.6, 3.8])
+    assert not detect.recurrent_maxima(run, enabled=False)
+
+
+def test_recurrent_maxima_declines_dense_curves() -> None:
+    result = detect.recurrent_maxima(_recurring_run(), max_density=2.0)["Charge"]
+    assert not result["features"]
+    assert result["declined"] == (
+        "3 local maxima per half-cycle — this curve's maxima are sampling noise rather than structure, so "
+        "recurrence cannot be measured on it"
+    )
+
+
+def test_recurrent_maxima_edge_excluded() -> None:
+    """A maximum at the window's end recurs perfectly and is not a feature."""
+    curve = _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.02), (3.98, 8.0, 0.01))
+    signals = _signals({(c, "Charge"): curve for c in range(1, 6)})
+    features = detect.recurrent_maxima(signals)["Charge"]["features"]
+    assert [f["voltage"] for f in features] == pytest.approx([3.3])
+    edge_kept = detect.recurrent_maxima(signals, edge_exclusion_mV=0)["Charge"][
+        "features"
+    ]
+    assert [f["voltage"] for f in edge_kept] == pytest.approx([3.3, 3.98])
+
+
+def test_recurrent_maxima_close_clusters_merge() -> None:
+    """Two clusters settling closer than the tolerance are one feature, the better occupied."""
+    centres = [3.300, 3.304, 3.308] * 4
+    curves = {
+        (c, "Charge"): _gaussians(FLANK_VOLTAGE, (v, 10.0, 0.02))
+        for c, v in enumerate(centres, start=1)
+    }
+    features = detect.recurrent_maxima(
+        _signals(curves), tolerance_mV=5.0, min_occupancy=0.1
+    )["Charge"]["features"]
+    assert len(features) == 1
+    assert features[0]["voltage"] == pytest.approx(3.302)
+    assert features[0]["occupancy"] == pytest.approx(8 / 12)
+
+
+def test_recurrent_maxima_nothing_to_measure() -> None:
+    flat = _signals({(c, "Charge"): np.zeros(FLANK_VOLTAGE.size) for c in range(1, 4)})
+    assert not detect.recurrent_maxima(flat)
+    assert not detect.recurrent_maxima({})
