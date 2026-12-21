@@ -501,3 +501,14 @@ def test_assign_components_chained() -> None:
     merged = _components({2: [3.70]})
     both = [(1, 3.70, False), (2, 3.705, True)]
     assert analyse._assign_components(merged, both, [2], "Charge", 0.02) == {(2, 1): 0}
+
+
+def test_cycle_column() -> None:
+    single = pd.DataFrame({"Cycle": [1], "Discharge_mAh_g": [150.0], "A_CE_%": [99.0]})
+    assert analyse.cycle_column(single, ("Discharge_mAh_g",)) == "Discharge_mAh_g"
+    assert analyse.cycle_column(single, iter(["Missing", "CE_%"])) == "A_CE_%"
+    combined = pd.DataFrame({"A_CE_%": [99.0], "C_CE_%": [98.0]})
+    assert analyse.cycle_column(combined, ("CE_%",)) is None
+    assert analyse.cycle_column(single, ("Missing",)) is None
+    assert analyse.cycle_column(None, ("CE_%",)) is None
+    assert analyse.cycle_column(pd.DataFrame(), ("CE_%",)) is None

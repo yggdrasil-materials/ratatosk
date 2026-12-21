@@ -2059,16 +2059,27 @@ INTEGRAL_FIDELITY_CEILING = 1.20
 # text now says which.
 
 
-def cycle_column(t, wanted):
-    """Find a cycling-table column by bare name, then by cell-prefixed name.
-
-    The per-cell table uses the bare name (`Discharge_mAh_g`); the combined
-    export prefixes it with the cell id. A COMBINED table carrying more than
-    one cell returns None rather than the first match, because taking the
-    first would put cell A's capacities in cell C's report.
+def cycle_column(t: pd.DataFrame | None, wanted: Iterable[str]) -> str | None:
     """
-    if t is None or getattr(t, "empty", True):
+    Find a cycling-table column by bare name, then by cell-prefixed name.
+
+    Parameters
+    ----------
+    t : pd.DataFrame | None
+        A cycling table. The per-cell table uses the bare name (``Discharge_mAh_g``); the combined export prefixes it
+        with the cell id.
+    wanted : Iterable[str]
+        Acceptable names, most preferred first.
+
+    Returns
+    -------
+    str | None
+        The column; None when there is no table, no match, or a COMBINED table carrying more than one cell matches,
+        because taking the first would put cell A's capacities in cell C's report.
+    """
+    if t is None or t.empty:
         return None
+    wanted = tuple(wanted)
     for w in wanted:
         if w in t.columns:
             return w
