@@ -17,15 +17,14 @@ import pandas as pd
 import pytest
 
 from ratatosk import (
-    analyse,
     assessment,
     classes,
-    cycling,
     detection,
     integrity,
     io,
     peak_fitting,
     preprocess,
+    tracking,
 )
 
 BASE_DIR = Path.cwd()
@@ -125,26 +124,6 @@ def _csv(frame: pd.DataFrame) -> str:
     return buffer.getvalue()
 
 
-def cycle_table(dataset: classes.Dataset) -> pd.DataFrame:
-    """
-    Build what Cell 11 reads of the Cell 6a cycling table: delivered capacity and the protocol-level incomplete flag.
-
-    Parameters
-    ----------
-    dataset : classes.Dataset
-        The dataset.
-
-    Returns
-    -------
-    pd.DataFrame
-        ``Cycle``, ``Discharge_mAh_g`` and ``Incomplete`` (a discharge missing or not positive).
-    """
-    table = cycling.delivered_capacity(dataset.df)
-    discharge = pd.to_numeric(table["Discharge_mAh_g"], errors="coerce")
-    table["Incomplete"] = (discharge.isna() | (discharge <= 0.0)).to_numpy()
-    return table
-
-
 class Tracked(NamedTuple):
     """One test file taken through Cell 11 by the package."""
 
@@ -154,7 +133,7 @@ class Tracked(NamedTuple):
 
 def _track(name: str) -> Tracked:
     """
-    Take a test file through every processing stage before tracking, then track it as Cell 11 does.
+    Take a test file through every processing stage, tracking last.
 
     Parameters
     ----------
@@ -176,55 +155,29 @@ def _track(name: str) -> Tracked:
     found = detection.run(dataset, preprocessed, checked, verbose=False).detection
     fitted = peak_fitting.run(dataset, preprocessed, checked, found, verbose=False)
     assessed = assessment.run(dataset, preprocessed.signals, fitted, verbose=False)
-    frame = analyse.parameters_frame(
-        fitted.results, found, name=str(dataset.name), integrity=checked.report
+    stage = tracking.run(
+        dataset, preprocessed, checked, found, fitted, assessed, verbose=False
     )
-    tracking = analyse.track_peaks(frame, found, verbose=False)
-    low = analyse.flag_low_fidelity(tracking, assessed.fidelity)
-    retention = analyse.capacity_retention_pct(
-        cycle_table(dataset), found.reference_cycle
-    )
-    growth = analyse.flag_area_growth(tracking, retention)
-    pairs = analyse.delta_v(
-        tracking,
-        is_anode=dataset.labels_swapped,
-        first_cycle=found.reference_cycle,
-        verbose=False,
-    )
-    attribution = analyse.capacity_attribution(
-        tracking,
-        closure_intervals=assessed.intervals,
-        unattributed=assessed.unattributed,
-        verbose=False,
-    )
-    coherence = analyse.coherence_audit(
-        frame,
-        found,
-        profile=preprocessed.profile["class"],
-        verbose=False,
-        rate_protocol=None,
-    )
+    tracked, pairs = stage.tracking, stage.delta_v
     summary = {
-        "rate_protocol": None,
-        "tracking_overrides": {},
-        "retention_pct": retention,
-        "low_fidelity": low,
-        "area_growth": growth,
+        "retention_pct": stage.retention_pct,
+        "low_fidelity": stage.low_fidelity,
+        "area_growth": stage.area_growth,
         "tracking": {
-            "summary": _keyed(tracking.summary),
-            "reference_cycle": tracking.reference_cycle,
-            "ghost_peaks": tracking.ghost_peaks,
-            "tolerance_mV": tracking.tolerance_mV,
-            "capacity_retention_pct": tracking.capacity_retention_pct,
-            "integral_fidelity": tracking.integral_fidelity,
-            "summary_text": tracking.summary_text(),
+            "summary": _keyed(tracked.summary),
+            "reference_cycle": tracked.reference_cycle,
+            "ghost_peaks": tracked.ghost_peaks,
+            "tolerance_mV": tracked.tolerance_mV,
+            "capacity_retention_pct": tracked.capacity_retention_pct,
+            "integral_fidelity": tracked.integral_fidelity,
+            "summary_text": tracked.summary_text(),
             "reference_peaks": {
                 k: (
                     v["voltage"].tolist()
                     if hasattr(v, "columns") and "voltage" in v
                     else repr(v)
                 )
-                for k, v in tracking.reference_peaks.items()
+                for k, v in tracked.reference_peaks.items()
             },
         },
         "delta_v": {
@@ -233,13 +186,13 @@ def _track(name: str) -> Tracked:
             "windows": pairs.windows,
             "summary_text": pairs.summary_text(),
         },
-        "attribution": _keyed(attribution),
+        "attribution": _keyed(stage.attribution),
     }
     tables = {
-        "parameters.csv": _csv(frame),
-        "tracked.csv": _csv(tracking.tracked_df),
+        "parameters.csv": _csv(stage.parameters),
+        "tracked.csv": _csv(tracked.tracked_df),
         "delta_v.csv": _csv(pairs.df),
-        "coherence.csv": _csv(coherence),
+        "coherence.csv": _csv(stage.coherence),
     }
     return Tracked(tables, _plain(summary))
 
