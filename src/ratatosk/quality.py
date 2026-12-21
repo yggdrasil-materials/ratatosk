@@ -42,7 +42,7 @@ spinel systems it was measured on — see the project notes.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, SupportsFloat
+from typing import TYPE_CHECKING, SupportsFloat, TypedDict
 
 import numpy as np
 
@@ -71,6 +71,7 @@ __all__ = [
     "RESOLVABILITY_UNRESOLVED",
     "RESOLVED_CLOSURE_FLOOR",
     "UNATTRIBUTED_QUALIFIED_ABOVE",
+    "Reconstruction",
     "assess_closure",
     "assess_resolvability",
     "classify_mechanism",
@@ -281,42 +282,80 @@ def integral_fidelity(
 # ---------------------------------------------------------------------------
 
 
-def voltage_reconstruction(voltage, dqdv, q_measured, v_measured):
+class Reconstruction(TypedDict):
     """
-    The objective test of a dQ/dV curve: can it give the voltage curve back?
+    How well a dQ/dV curve gives its voltage curve back. A perfect reconstruction is ``ape_pct = 0`` and ``rmse_V = 0``.
 
-    A derivative is reversible, so the cumulative integral of dQ/dV plotted
-    against V should reproduce the (Q, V) curve it came from. Many
-    combinations of smoothing and binning produce a dQ/dV that LOOKS right;
-    far fewer reconstruct the voltage. That is the criterion Flores and Clark
-    (J. Electrochem. Soc. 173, 120520, 2026) propose for choosing between IC
-    computation methods, and it is the one used here to choose Ratatosk's
-    default.
+    Attributes
+    ----------
+    ape_pct : float
+        Absolute percentage error in the maximum reconstructed capacity: `integral_fidelity` expressed as an error, the
+        capacity half of the test.
+    rmse_V : float
+        Root-mean-square difference between the original voltage curve and the reconstructed one, over the capacity
+        interval they share, in volts: the half `integral_fidelity` cannot see — a curve can recover the right TOTAL
+        charge and still put it at the wrong voltages.
+    q_reconstructed : float
+        The capacity the curve integrates to.
+    q_measured : float
+        The span of the measured capacity over the curve's voltage range.
+    n : int
+        Points the voltage difference was taken over.
+    """
 
-    Returns `{"ape_pct", "rmse_V", "q_reconstructed", "n"}`:
+    ape_pct: float
+    rmse_V: float  # pylint: disable=invalid-name
+    q_reconstructed: float
+    q_measured: float
+    n: int
 
-      ape_pct   absolute percentage error in the maximum reconstructed
-                capacity. This is `integral_fidelity` expressed as an error:
-                the capacity half of the test.
-      rmse_V    root-mean-square difference between the original voltage
-                curve and the reconstructed one, over the capacity interval
-                they share. This is the half `integral_fidelity` cannot see —
-                a curve can recover the right TOTAL charge and still put it
-                at the wrong voltages.
 
-    A perfect reconstruction is ape_pct = 0 and rmse_V = 0.
+def voltage_reconstruction(
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    q_measured: npt.ArrayLike,
+    v_measured: npt.ArrayLike,
+) -> Reconstruction:
+    """
+    Apply the objective test of a dQ/dV curve: whether it gives the voltage curve back.
+
+    A derivative is reversible, so the cumulative integral of dQ/dV plotted against V should reproduce the (Q, V) curve
+    it came from. Many combinations of smoothing and binning produce a dQ/dV that LOOKS right; far fewer reconstruct
+    the voltage. That is the criterion Flores and Clark (J. Electrochem. Soc. 173, 120520, 2026) propose for choosing
+    between IC computation methods, and it is the one used here to choose Ratatosk's default.
+
+    The comparison is over the voltage range the curve describes, not the whole half-cycle: a curve trimmed to a
+    common window legitimately says nothing about charge passed outside it. A falling half-cycle accumulates capacity
+    as voltage drops, so its capacity axis is flipped before the two curves are compared.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The voltage grid of the curve, in volts.
+    dqdv : npt.ArrayLike
+        The dQ/dV on that grid; its magnitude is integrated.
+    q_measured : npt.ArrayLike
+        The measured capacity of the half-cycle's records.
+    v_measured : npt.ArrayLike
+        The measured voltage of the same records, in volts.
+
+    Returns
+    -------
+    Reconstruction
+        The capacity error, the voltage error and what they were measured from; NaN errors and ``n = 0`` for fewer
+        than three finite points on either side.
     """
     v = np.asarray(voltage, float)
     y = np.abs(np.asarray(dqdv, float))
     qm = np.asarray(q_measured, float)
     vm = np.asarray(v_measured, float)
-    out = dict(
-        ape_pct=float("nan"),
-        rmse_V=float("nan"),
-        q_reconstructed=float("nan"),
-        q_measured=float("nan"),
-        n=0,
-    )
+    out: Reconstruction = {
+        "ape_pct": float("nan"),
+        "rmse_V": float("nan"),
+        "q_reconstructed": float("nan"),
+        "q_measured": float("nan"),
+        "n": 0,
+    }
     ok = np.isfinite(v) & np.isfinite(y)
     v, y = v[ok], y[ok]
     okm = np.isfinite(qm) & np.isfinite(vm)

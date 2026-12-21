@@ -96,7 +96,7 @@ class PreprocessResult:
         The dataset-wide voltage window every curve was computed on.
     signals : dict[tuple[int, str], signal.HalfCycleSignal]
         Each half-cycle's curve and measurements, keyed by ``(cycle, step)``, after any terminal trim.
-    reconstruction : list[dict[str, float]]
+    reconstruction : list[quality.Reconstruction]
         How well each half-cycle's curve reconstructs its voltage curve, from `quality.voltage_reconstruction`, measured
         before any terminal trim.
     trims : dict[str, tuple[float, float]]
@@ -108,7 +108,7 @@ class PreprocessResult:
     overrides_ignored: dict[str, object]
     window: tuple[float, float]
     signals: dict[tuple[int, str], signal.HalfCycleSignal]
-    reconstruction: list[dict[str, float]] = field(default_factory=list)
+    reconstruction: list[quality.Reconstruction] = field(default_factory=list)
     trims: dict[str, tuple[float, float]] = field(default_factory=dict)
 
 
@@ -259,7 +259,7 @@ def half_cycle_signals(
 
 def voltage_reconstructions(
     dataset: Dataset, signals: Mapping[tuple[int, str], signal.HalfCycleSignal]
-) -> list[dict[str, float]]:
+) -> list[quality.Reconstruction]:
     """
     Measure how well each half-cycle's curve gives its voltage curve back.
 
@@ -272,10 +272,10 @@ def voltage_reconstructions(
 
     Returns
     -------
-    list[dict[str, float]]
+    list[quality.Reconstruction]
         `quality.voltage_reconstruction` for each half-cycle that has a curve and a capacity column, in order.
     """
-    out: list[dict[str, float]] = []
+    out: list[quality.Reconstruction] = []
     for (cycle, step), sig in signals.items():
         if not sig.voltage.size:
             continue
