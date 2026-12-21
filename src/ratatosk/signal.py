@@ -2647,15 +2647,45 @@ def preprocess_half_cycle(  # pylint: disable=too-many-locals
     )
 
 
-def half_cycle_report(dataset, cycle, step, params, *, window=None, voltage_trim_mV=50):
+def half_cycle_report(  # pylint: disable=too-many-arguments
+    dataset: Dataset,
+    cycle: int,
+    step: str,
+    params: PreprocessParams,
+    *,
+    window: tuple[float, float] | None = None,
+    voltage_trim_mV: float = 50,  # pylint: disable=invalid-name
+) -> HalfCycleSignal:
     """
     Assemble a `HalfCycleSignal`: the curve, plus what was measured on it.
 
-    `window` should be computed once with `voltage_window(dataset)` and
-    reused for every half-cycle — see that function for why.
+    ``window`` should be computed once with `voltage_window` and reused for every half-cycle — see that function for
+    why. The reversals are read from the raw records before any processing.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset the half-cycle belongs to.
+    cycle : int
+        Cycle number.
+    step : str
+        ``Charge`` or ``Discharge``.
+    params : PreprocessParams
+        Preprocessing parameters, as from `auto_preprocess_params` plus ``dqdv_method``.
+    window : tuple[float, float] | None
+        Dataset-wide voltage window; computed from ``dataset`` when None.
+    voltage_trim_mV : float
+        Trim used when ``window`` has to be computed.
+
+    Returns
+    -------
+    HalfCycleSignal
+        The half-cycle's curve and measurements; with empty arrays and a ``note`` when no curve could be made.
     """
     if window is None:
         window = voltage_window(dataset, voltage_trim_mV)
+    # Dataset exposes its per half-cycle accessors only as private bound functions.
+    # pylint: disable=protected-access
     df = dataset._extract_cycle_step_fn(cycle, step)
     direction = dataset._step_direction_fn(cycle, step)
     cap_col = (

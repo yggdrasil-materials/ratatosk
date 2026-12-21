@@ -1584,3 +1584,88 @@ def test_preprocess_half_cycle_bad_method() -> None:
         signal.preprocess_half_cycle(
             _raw_step(), {"dqdv_method": "fourier"}, direction=1.0, window=(3.0, 4.0)
         )
+
+
+def _two_half_cycles(make_dataset: Callable[..., classes.Dataset]) -> classes.Dataset:
+    """
+    Build a dataset of one charge (3.0 -> 4.0 V) and one discharge (4.0 -> 3.0 V), 200 records each.
+
+    Parameters
+    ----------
+    make_dataset : Callable[..., classes.Dataset]
+        The ``make_dataset`` fixture.
+
+    Returns
+    -------
+    classes.Dataset
+        The dataset.
+    """
+    up = np.linspace(3.0, 4.0, 200)
+    return make_dataset(
+        _half_cycle_rows(1, "Charge", up) + _half_cycle_rows(1, "Discharge", up[::-1])
+    )
+
+
+@pytest.mark.parametrize(("step", "direction"), [("Charge", 1.0), ("Discharge", -1.0)])
+def test_half_cycle_report_histogram(
+    step: str, direction: float, make_dataset: Callable[..., classes.Dataset]
+) -> None:
+    dataset = _two_half_cycles(make_dataset)
+    sig = signal.half_cycle_report(
+        dataset, 1, step, {"dqdv_method": "histogram", "histogram_bin_mV": 10.0}
+    )
+    assert (sig.cycle, sig.step, sig.direction) == (1, step, direction)
+    assert sig.n_records_raw == 200
+    assert sig.dqdv_method == "histogram"
+    assert sig.bin_width_mV == 10.0
+    assert sig.voltage.size == sig.dqdv.size == sig.occupancy.size > 5
+    assert np.sign(np.median(sig.dqdv)) == direction
+    assert sig.voltage.min() >= 3.05
+    assert sig.voltage.max() <= 3.95
+    assert sig.rebin_at_phase is not None
+    assert sig.charge_outside_window > 0
+    assert not sig.reversals
+    assert sig.note == ""
+
+
+def test_half_cycle_report_derivative(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    dataset = _two_half_cycles(make_dataset)
+    sig = signal.half_cycle_report(
+        dataset,
+        1,
+        "Charge",
+        {"dqdv_method": "derivative", "smoothing_window": 5},
+        window=(3.2, 3.8),
+    )
+    assert sig.dqdv_method == "derivative"
+    assert sig.voltage.min() >= 3.2
+    assert sig.voltage.max() <= 3.8
+    assert sig.occupancy.size == 0
+    assert sig.rebin_at_phase is None
+    assert np.isnan(sig.bin_width_mV)
+    assert sig.smoothed
+
+
+def test_half_cycle_report_no_curve(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    dataset = _two_half_cycles(make_dataset)
+    sig = signal.half_cycle_report(
+        dataset, 1, "Charge", {"dqdv_method": "derivative"}, window=(5.0, 6.0)
+    )
+    assert sig.voltage.size == 0
+    assert sig.note == "fewer than 5 points after trimming"
+    assert sig.n_records_raw == 200
+
+
+def test_half_cycle_report_reversals(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    voltage = np.linspace(3.0, 4.0, 200)
+    voltage[100] = voltage[98]  # one step backwards
+    dataset = make_dataset(_half_cycle_rows(1, "Charge", voltage))
+    sig = signal.half_cycle_report(dataset, 1, "Charge", {"dqdv_method": "histogram"})
+    assert len(sig.reversals) == 1
+    assert sig.reversals[0].i0 == 99
