@@ -1307,3 +1307,42 @@ def test_terminal_trim_degenerate(
     voltage: np.ndarray, dqdv: np.ndarray, band: float | None
 ) -> None:
     assert signal.terminal_trim(voltage, dqdv, band_mV=band) == (0.0, 0.0)
+
+
+def test_apply_terminal_trim() -> None:
+    sig = _curve(1, "Charge", _rising_top())
+    sig.capacity = 123.0
+    trimmed = signal.apply_terminal_trim(sig, 0.1, 0.04)
+    assert trimmed is not sig
+    assert trimmed.voltage.min() == pytest.approx(3.1)
+    assert trimmed.voltage.max() == pytest.approx(3.96)
+    assert trimmed.voltage.size == trimmed.dqdv.size == trimmed.dqdv_raw.size
+    np.testing.assert_array_equal(trimmed.dqdv, 100.0)
+    assert trimmed.capacity == 123.0
+    assert sig.voltage.size == TRIM_V.size  # original untouched
+
+
+def test_apply_terminal_trim_misaligned_raw() -> None:
+    """A raw curve not aligned with the voltage is left as it is."""
+    sig = _curve(1, "Charge")
+    sig.dqdv_raw = np.arange(5.0)
+    trimmed = signal.apply_terminal_trim(sig, 0.0, 0.1)
+    np.testing.assert_array_equal(trimmed.dqdv_raw, np.arange(5.0))
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "empty"),
+    [
+        pytest.param(0.0, 0.0, False, id="nothing to trim"),
+        pytest.param(-0.1, 0.0, False, id="negative span"),
+        pytest.param(0.5, 0.48, False, id="fewer than ten points left"),
+        pytest.param(0.1, 0.1, True, id="no curve"),
+    ],
+)
+def test_apply_terminal_trim_unchanged(low: float, high: float, empty: bool) -> None:
+    sig = (
+        signal.HalfCycleSignal(cycle=1, step="Charge", direction=1.0)
+        if empty
+        else _curve(1, "Charge")
+    )
+    assert signal.apply_terminal_trim(sig, low, high) is sig

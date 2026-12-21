@@ -36,7 +36,7 @@ backwards at full current away from a peak, and a sick one passes 34-103.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, TypedDict, cast
 
 import numpy as np
@@ -2239,24 +2239,39 @@ def terminal_trim(
     return _walk(True), _walk(False)
 
 
-def apply_terminal_trim(sig, low_V, high_V):
-    """A copy of `sig` with the cut-off approach removed from its curve.
-
-    `capacity` is NOT changed. It is the cycler's count of what the cell
-    delivered, and the whole point of trimming is that some of that charge is
-    no longer represented in the curve — which is exactly what
-    `quality.integral_fidelity` then reports. Silently reducing the capacity
-    to match would hide the thing this is meant to surface.
+def apply_terminal_trim(
+    sig: HalfCycleSignal, low_v: float, high_v: float
+) -> HalfCycleSignal:
     """
-    import dataclasses
+    Remove the cut-off approach from a half-cycle's curve.
 
+    ``capacity`` is NOT changed. It is the cycler's count of what the cell delivered, and the whole point of trimming is
+    that some of that charge is no longer represented in the curve — which is exactly what
+    ``quality.integral_fidelity`` then reports. Silently reducing the capacity to match would hide the thing this is
+    meant to surface.
+
+    Parameters
+    ----------
+    sig : HalfCycleSignal
+        The half-cycle to trim.
+    low_v : float
+        Span in V to remove above the lowest voltage.
+    high_v : float
+        Span in V to remove below the highest voltage.
+
+    Returns
+    -------
+    HalfCycleSignal
+        A copy with ``voltage``, ``dqdv`` and (when aligned) ``dqdv_raw`` trimmed; ``sig`` itself when it has no curve,
+        both spans are non-positive, or fewer than 10 points would be left.
+    """
     v = np.asarray(sig.voltage, float)
-    if v.size == 0 or (low_V <= 0 and high_V <= 0):
+    if v.size == 0 or (low_v <= 0 and high_v <= 0):
         return sig
-    keep = (v >= v.min() + low_V) & (v <= v.max() - high_V)
+    keep = (v >= v.min() + low_v) & (v <= v.max() - high_v)
     if keep.sum() < 10:  # nothing usable would be left
         return sig
-    out = dataclasses.replace(
+    return replace(
         sig,
         voltage=v[keep],
         dqdv=np.asarray(sig.dqdv, float)[keep],
@@ -2266,7 +2281,6 @@ def apply_terminal_trim(sig, low_V, high_V):
             else sig.dqdv_raw
         ),
     )
-    return out
 
 
 def voltage_window(
