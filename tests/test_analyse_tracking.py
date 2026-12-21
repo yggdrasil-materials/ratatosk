@@ -445,3 +445,59 @@ def test_tracking_summary_text() -> None:
         assert note in text
     assert "—" in text.splitlines()[-1]
     assert "Charge_peak" not in text
+
+
+def test_claim() -> None:
+    centres = np.array([3.70, 3.80, 3.71])
+    assert analyse._claim(centres, [(1, 3.705), (2, 3.79)], [0, 1, 2], 0.02) == [
+        (1, 0),
+        (2, 1),
+    ]
+    assert analyse._claim(centres, [(1, 3.705)], [1, 2], 0.02) == [(1, 2)]
+    assert not analyse._claim(centres, [(1, 3.5)], [0, 1, 2], 0.02)
+
+
+def _components(centres: dict[int, list[float]]) -> pd.DataFrame:
+    """
+    Build Charge components per cycle.
+
+    Parameters
+    ----------
+    centres : dict[int, list[float]]
+        Each cycle's fitted centres.
+
+    Returns
+    -------
+    pd.DataFrame
+        The component table.
+    """
+    rows = [
+        {"cycle": c, "step": "Charge", "centre": v}
+        for c, vs in centres.items()
+        for v in vs
+    ]
+    return pd.DataFrame(rows)
+
+
+def test_assign_components_chained() -> None:
+    """A drifting peak is followed outward from the reference; a primary is claimed before its shoulder."""
+    components = _components({1: [3.68], 2: [3.70], 3: [3.72], 4: [3.74], 5: []})
+    refs = [(1, 3.70, False)]
+    assigned = analyse._assign_components(
+        components,
+        refs,
+        [1, 2, 3, 4, 5],
+        "Charge",
+        0.025,
+        reference_cycle=2,
+        chain=True,
+    )
+    assert assigned == {(2, 1): 0, (3, 1): 0, (4, 1): 0, (1, 1): 0}
+    fixed = analyse._assign_components(
+        components, refs, [1, 2, 3, 4], "Charge", 0.025, reference_cycle=2, chain=False
+    )
+    assert (4, 1) not in fixed
+
+    merged = _components({2: [3.70]})
+    both = [(1, 3.70, False), (2, 3.705, True)]
+    assert analyse._assign_components(merged, both, [2], "Charge", 0.02) == {(2, 1): 0}

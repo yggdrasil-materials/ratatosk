@@ -87,7 +87,7 @@ from .quality import PARTITION_DETERMINED_BELOW, UNATTRIBUTED_QUALIFIED_ABOVE
 from .style import CAPACITY_COLUMN_ALIASES, bullet, entry, section, verdict
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     import numpy.typing as npt
 
@@ -1814,64 +1814,118 @@ class Tracking:  # pylint: disable=too-many-instance-attributes
         return "\n".join(lines)
 
 
-def _assign_components(
-    params_df,
-    ref_list,
-    step_cycles,
-    step,
-    tolerance_V,
-    reference_cycle=None,
-    chain=None,
-):
+def _claim(
+    centres: np.ndarray,
+    expected: Sequence[tuple[int, float]],
+    free: Sequence[int],
+    tolerance_v: float,
+) -> list[tuple[int, int]]:
     """
-    One-to-one assignment of fitted components to reference peaks, per cycle.
+    Assign components to peaks one-to-one, minimising the total distance, within the window.
 
-    Ported from 1.8.7 Module 5. Each component is claimed once, by optimal
-    assignment, with PRIMARIES matched before shoulders — so when a primary and
-    its shoulder merge into one component it is the shoulder that is recorded
-    as disappeared, and the primary's centre history stays continuous. The
-    earlier per-peak nearest-neighbour scheme let two reference ids take the
-    same component and orphan a real one.
+    Parameters
+    ----------
+    centres : np.ndarray
+        Every fitted centre in the half-cycle.
+    expected : Sequence[tuple[int, float]]
+        ``(reference id, expected centre)`` of the peaks to match.
+    free : Sequence[int]
+        Indices into ``centres`` not yet claimed.
+    tolerance_v : float
+        The furthest a component may be from its peak, in volts.
 
-    WHAT THE WINDOW IS MEASURED FROM (1.9.0.23)
-    -------------------------------------------
-    Until now every cycle was matched against the REFERENCE CYCLE's fitted
-    positions, so `tolerance_V` was a LIFETIME allowance: a peak drifting
-    2 mV/cycle used it up in forty cycles and was then matched to whichever
-    component was nearest, which on a crowded curve is a different peak. That
-    made the tolerance a ceiling on the drift the tracker could measure —
-    which is the one quantity ICA is usually read for.
+    Returns
+    -------
+    list[tuple[int, int]]
+        ``(reference id, index into centres)`` of each match.
+    """
+    unmatched = 1.0e6
+    cost = np.full((len(expected), len(free)), unmatched)
+    for i, (_rid, centre) in enumerate(expected):
+        for j, ci in enumerate(free):
+            distance = abs(centres[ci] - centre)
+            if distance <= tolerance_v:
+                cost[i, j] = distance
+    rows, cols = linear_sum_assignment(cost)
+    return [
+        (expected[int(i)][0], free[int(j)])
+        for i, j in zip(rows, cols, strict=True)
+        if cost[i, j] < unmatched
+    ]
 
-    The expectation now MOVES WITH THE PEAK: each reference id carries a
-    running centre, initialised to its reference-cycle position and updated to
-    the fitted centre every time it is matched. `tolerance_V` becomes a
-    PER-CYCLE step limit — how far a feature may move between consecutive
-    cycles and still be the same feature — which is what the number was always
-    a sensible size for, and the lifetime drift is then unbounded.
+
+def _assign_components(  # pylint: disable=too-many-arguments
+    params_df: pd.DataFrame,
+    ref_list: Sequence[tuple[int, float, bool]],
+    step_cycles: Iterable[int],
+    step: str,
+    tolerance_v: float,
+    reference_cycle: int | None = None,
+    chain: bool | None = None,
+) -> dict[tuple[int, int], int]:
+    """
+    Assign fitted components to reference peaks one-to-one, per cycle.
+
+    Ported from 1.8.7 Module 5. Each component is claimed once, by optimal assignment, with PRIMARIES matched before
+    shoulders — so when a primary and its shoulder merge into one component it is the shoulder that is recorded as
+    disappeared, and the primary's centre history stays continuous. The earlier per-peak nearest-neighbour scheme let
+    two reference ids take the same component and orphan a real one.
+
+    Parameters
+    ----------
+    params_df : pd.DataFrame
+        The component table, with ``cycle``, ``step`` and ``centre``.
+    ref_list : Sequence[tuple[int, float, bool]]
+        ``(reference id, reference voltage, is shoulder)`` per reference peak.
+    step_cycles : Iterable[int]
+        The cycles to match, in order.
+    step : str
+        The step.
+    tolerance_v : float
+        The window, in volts: per cycle when chaining, from the reference otherwise.
+    reference_cycle : int | None
+        The cycle the expectations start from; chaining runs from the first cycle when None.
+    chain : bool | None
+        Whether the expectation moves with the peak; ``TRACK_AGAINST_PREVIOUS_CYCLE`` when None.
+
+    Returns
+    -------
+    dict[tuple[int, int], int]
+        ``(cycle, reference id)`` to the component's position among that cycle's components for the step.
+
+    Notes
+    -----
+    **What the window is measured from (1.9.0.23).** Until then every cycle was matched against the REFERENCE CYCLE's
+    fitted positions, so ``tolerance_v`` was a LIFETIME allowance: a peak drifting 2 mV/cycle used it up in forty
+    cycles and was then matched to whichever component was nearest, which on a crowded curve is a different peak. That
+    made the tolerance a ceiling on the drift the tracker could measure — which is the one quantity ICA is usually read
+    for.
+
+    The expectation now MOVES WITH THE PEAK: each reference id carries a running centre, initialised to its
+    reference-cycle position and updated to the fitted centre every time it is matched. ``tolerance_v`` becomes a
+    PER-CYCLE step limit — how far a feature may move between consecutive cycles and still be the same feature — which
+    is what the number was always a sensible size for, and the lifetime drift is then unbounded.
 
     Two properties this has to keep, and does:
 
-    * A peak that is MISSING for some cycles keeps its last matched position
-      as the expectation rather than reverting to the reference. Reverting
-      would make a gap into a jump and, on the far side of a long gap, hand
-      the peak to a neighbour.
-    * Matching walks OUTWARD FROM THE REFERENCE CYCLE in both directions,
-      never from cycle 1. The reference is the measured end of formation, and
-      the cycles before it are where the curve moves fastest; chaining
-      forwards from cycle 1 would arrive at the reference having already
-      wandered, and the reference cycle is the one position we are certain of.
+    * A peak that is MISSING for some cycles keeps its last matched position as the expectation rather than reverting
+      to the reference. Reverting would make a gap into a jump and, on the far side of a long gap, hand the peak to a
+      neighbour.
+    * Matching walks OUTWARD FROM THE REFERENCE CYCLE in both directions, never from cycle 1. The reference is the
+      measured end of formation, and the cycles before it are where the curve moves fastest; chaining forwards from
+      cycle 1 would arrive at the reference having already wandered, and the reference cycle is the one position we
+      are certain of.
 
-    The cost of chaining is that an error made in one cycle is inherited by
-    the next. That is bounded here by the per-cycle window and reported: a
-    single-cycle step larger than the window is a discontinuity, is counted as
-    one, and the summary says so.
+    The cost of chaining is that an error made in one cycle is inherited by the next. That is bounded here by the
+    per-cycle window and reported: a single-cycle step larger than the window is a discontinuity, is counted as one,
+    and the summary says so.
 
-    `chain=False` restores the fixed-reference behaviour, which is how the
-    two are compared on the synthetic ground truth.
+    ``chain=False`` restores the fixed-reference behaviour, which is how the two are compared on the synthetic ground
+    truth.
     """
     if chain is None:
         chain = TRACK_AGAINST_PREVIOUS_CYCLE
-    assignment = {}
+    assignment: dict[tuple[int, int], int] = {}
 
     ordered = list(step_cycles)
     if chain and reference_cycle is not None and ordered:
@@ -1884,16 +1938,16 @@ def _assign_components(
     else:
         passes = [ordered]
 
-    for _pass in passes:
+    for cycles in passes:
         # The running expectation. Fixed for the whole pass when chaining is
         # off, which reproduces the pre-1.9.0.23 assignment exactly.
         expect = {rid: rv for rid, rv, _sh in ref_list}
-        for cyc in _pass:
+        for cyc in cycles:
             cps = params_df[(params_df["cycle"] == cyc) & (params_df["step"] == step)]
             if cps.empty:
                 continue
-            centres = cps["centre"].values
-            used = set()
+            centres = cps["centre"].to_numpy()
+            used: set[int] = set()
             for shoulder_pass in (False, True):
                 ids = [
                     (rid, expect[rid])
@@ -1903,23 +1957,13 @@ def _assign_components(
                 free = [ci for ci in range(len(centres)) if ci not in used]
                 if not ids or not free:
                     continue
-                BIG = 1e6
-                cost = np.full((len(ids), len(free)), BIG)
-                for i, (_rid, rv) in enumerate(ids):
-                    for j, ci in enumerate(free):
-                        d = abs(centres[ci] - rv)
-                        if d <= tolerance_V:
-                            cost[i, j] = d
-                ri, cj = linear_sum_assignment(cost)
-                for i, j in zip(ri, cj):
-                    if cost[i, j] >= BIG:
-                        continue
-                    assignment[(cyc, ids[i][0])] = free[j]
-                    used.add(free[j])
+                for rid, ci in _claim(centres, ids, free, tolerance_v):
+                    assignment[(cyc, rid)] = ci
+                    used.add(ci)
                     if chain:
                         # Carry the position forward. An unmatched id keeps
                         # the expectation it already had.
-                        expect[ids[i][0]] = float(centres[free[j]])
+                        expect[rid] = float(centres[ci])
     return assignment
 
 
