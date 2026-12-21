@@ -2209,22 +2209,34 @@ def flag_low_fidelity(
 
 
 def flag_area_growth(
-    tracking, capacity_retention, *, headroom_pct=AREA_GROWTH_HEADROOM_PCT
-):
+    tracking: Tracking,
+    capacity_retention: float,
+    *,
+    headroom_pct: float = AREA_GROWTH_HEADROOM_PCT,
+) -> list[str]:
     """
     Mark tracked peaks whose area grew by more than the cell's capacity allows.
 
-    Writes `area_exceeds_capacity` and `area_growth_excess_pct` into every
-    entry of `tracking.summary` and records the bound on the `Tracking`, so
-    the flag travels with the object rather than being recomputed by whoever
-    prints it. Returns the list of offending keys.
+    Nothing is deleted and no fit is rejected: this is a WARNING that the decomposition in that step is not supported
+    by the cell's own charge balance, and the right response is to look at the fit, not to drop it.
 
-    Nothing is deleted and no fit is rejected: this is a WARNING that the
-    decomposition in that step is not supported by the cell's own charge
-    balance, and the right response is to look at the fit, not to drop it.
+    Parameters
+    ----------
+    tracking : Tracking
+        Every summary entry gains ``area_exceeds_capacity`` and ``area_growth_excess_pct``, and the retention is
+        recorded on it, so the flag travels with the object rather than being recomputed by whoever prints it.
+    capacity_retention : float
+        The cell's discharge-capacity retention, in percent; NaN flags nothing.
+    headroom_pct : float
+        How far above it, in points, a peak's area retention may go. Ghost peaks are never flagged.
+
+    Returns
+    -------
+    list[str]
+        The offending summary keys.
     """
     tracking.capacity_retention_pct = float(capacity_retention)
-    flagged = []
+    flagged: list[str] = []
     if not np.isfinite(capacity_retention):
         for s in tracking.summary.values():
             s["area_exceeds_capacity"] = False

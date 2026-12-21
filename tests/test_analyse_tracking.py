@@ -589,3 +589,29 @@ def test_flag_low_fidelity() -> None:
     ]
     assert not analyse.flag_low_fidelity(tracking, None)
     assert not tracking.integral_fidelity
+
+
+def test_flag_area_growth() -> None:
+    tracking = analyse.Tracking(
+        name="cell",
+        summary={
+            "grew": _peak(area_retention_pct=120.0),
+            "fine": _peak(area_retention_pct=100.0),
+            "ghost": _peak(area_retention_pct=300.0, is_ghost=True),
+            "unknown": _peak(area_retention_pct=np.nan),
+        },
+    )
+    assert analyse.flag_area_growth(tracking, 90.0) == ["grew"]
+    assert tracking.capacity_retention_pct == 90.0
+    assert tracking.summary["grew"]["area_growth_excess_pct"] == pytest.approx(15.0)
+    assert tracking.summary["fine"]["area_growth_excess_pct"] == pytest.approx(-5.0)
+    assert not tracking.summary["ghost"]["area_exceeds_capacity"]
+    assert np.isnan(tracking.summary["unknown"]["area_growth_excess_pct"])
+    assert analyse.flag_area_growth(tracking, 90.0, headroom_pct=0.0) == [
+        "grew",
+        "fine",
+    ]
+    assert not analyse.flag_area_growth(tracking, np.nan)
+    assert not any(
+        entry["area_exceeds_capacity"] for entry in tracking.summary.values()
+    )
