@@ -7,7 +7,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from ratatosk import quality
+from ratatosk import fitting, quality
 
 VOLTAGE = np.linspace(3.0, 4.0, 1001)
 
@@ -117,3 +117,9 @@ def test_voltage_reconstruction_too_short() -> None:
 )
 def test_closure(result: dict[str, float], expected: float) -> None:
     np.testing.assert_equal(quality.closure(result), expected)
+
+
+def test_degrees_for() -> None:
+    assert quality.degrees_for(fitting.FitSpec([3.5])) == (1, 2, 3)
+    assert quality.degrees_for(fitting.FitSpec([3.5]), degrees=[2]) == (2,)
+    assert quality.degrees_for(fitting.FitSpec([3.5], baseline_degree=None)) == (None,)

@@ -51,7 +51,7 @@ from .fitting import FitSpec, fit_half_cycle, fit_many
 from .style import bullet, entry, section, verdict
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     import numpy.typing as npt
 
@@ -437,10 +437,23 @@ def closure(fit_result: Mapping[str, Any]) -> float:
     return float(fit_result.get("component_area_sum", np.nan) / curve)
 
 
-def degrees_for(spec, degrees=DEFAULT_DEGREES):
+def degrees_for(
+    spec: FitSpec, degrees: Sequence[int] = DEFAULT_DEGREES
+) -> tuple[int | None, ...]:
     """
-    Which baseline degrees to refit at. `(None,)` when the model has no
-    baseline, because there is then nothing arbitrary to sweep.
+    Choose the baseline degrees to refit at.
+
+    Parameters
+    ----------
+    spec : FitSpec
+        The half-cycle's specification.
+    degrees : Sequence[int]
+        The degrees to sweep where there is a baseline.
+
+    Returns
+    -------
+    tuple[int | None, ...]
+        ``degrees``; ``(None,)`` when the model has no baseline, because there is then nothing arbitrary to sweep.
     """
     if getattr(spec, "baseline_degree", None) is None:
         return (None,)
