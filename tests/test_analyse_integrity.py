@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from ratatosk import analyse, signal
@@ -365,3 +366,112 @@ def test_half_cycle_integrity_thresholds() -> None:
     assert record.band == "ANOMALOUS"
     assert record.over_theoretical_fraction == 1.05
     assert record.over_theoretical
+
+
+def _table(flagged: dict[int, float], n_cycles: int = 100) -> pd.DataFrame:
+    """
+    Build an integrity table of charge half-cycles, the flagged ones at the given capacity ratios.
+
+    Parameters
+    ----------
+    flagged : dict[int, float]
+        Capacity ratio by cycle for the flagged cycles; a ratio of at most 1 is banded ANOMALOUS instead.
+    n_cycles : int
+        Cycles in the table.
+
+    Returns
+    -------
+    pd.DataFrame
+        The table, with ``cycle``, ``step``, ``band`` and ``capacity_ratio``.
+    """
+    rows = []
+    for cycle in range(1, n_cycles + 1):
+        ratio = flagged.get(cycle, 0.9)
+        band = "ANOMALOUS" if cycle in flagged and ratio <= 1.0 else "clean"
+        rows.append(
+            {"cycle": cycle, "step": "Charge", "band": band, "capacity_ratio": ratio}
+        )
+    return pd.DataFrame(rows)
+
+
+@pytest.mark.parametrize(
+    ("integrity", "sentence"),
+    [
+        pytest.param(None, "There is no cycle-integrity table", id="None"),
+        pytest.param(pd.DataFrame(), "There is no cycle-integrity table", id="empty"),
+        pytest.param(
+            pd.DataFrame({"cycle": [1]}), "missing the columns", id="no band column"
+        ),
+    ],
+)
+def test_cell_integrity_verdict_unknown(
+    integrity: pd.DataFrame | None, sentence: str
+) -> None:
+    verdict = analyse.cell_integrity_verdict(integrity)
+    assert verdict["verdict"] == "unknown"
+    assert sentence in verdict["sentence"]
+
+
+def test_cell_integrity_verdict_sound() -> None:
+    verdict = analyse.cell_integrity_verdict(_table({}))
+    assert verdict["verdict"] == "sound"
+    assert verdict["n_total"] == 100
+    assert verdict["n_flagged"] == 0
+    assert verdict["sentence"].startswith("No half-cycle of 100 was flagged")
+
+
+def test_cell_integrity_verdict_formation() -> None:
+    verdict = analyse.cell_integrity_verdict(_table({1: 1.5, 3: 0.9}))
+    assert verdict["verdict"] == "formation"
+    assert (verdict["first"], verdict["last"], verdict["span"], verdict["gaps"]) == (
+        1,
+        3,
+        2,
+        (2,),
+    )
+    assert (verdict["worst_ratio"], verdict["worst_cycle"]) == (1.5, 1)
+    assert verdict["steps"] == ("Charge",)
+    assert "up to 1.50x the theoretical capacity (cycle 1)" in verdict["sentence"]
+
+
+def test_cell_integrity_verdict_recurring() -> None:
+    verdict = analyse.cell_integrity_verdict(_table({10: 0.9, 40: 0.9, 70: 0.9}))
+    assert verdict["verdict"] == "recurring"
+    assert (
+        "every 30 cycles or so, across 60% of the life of the cell"
+        in verdict["sentence"]
+    )
+
+
+def test_cell_integrity_verdict_clustered() -> None:
+    verdict = analyse.cell_integrity_verdict(_table({10: 0.9, 12: 0.9, 14: 0.9}))
+    assert verdict["verdict"] == "clustered"
+    assert "for the remaining 86 cycles" in verdict["sentence"]
+
+
+def test_cell_integrity_verdict_isolated() -> None:
+    verdict = analyse.cell_integrity_verdict(_table({50: 0.9}))
+    assert verdict["verdict"] == "isolated"
+    assert "at cycle(s) 50" in verdict["sentence"]
+
+
+def test_cell_integrity_verdict_tolerance_counts() -> None:
+    """Over theoretical by less than the tolerance is flagged, counted separately and explained."""
+    verdict = analyse.cell_integrity_verdict(_table({50: 1.05, 60: 1.5}))
+    assert verdict["n_over_theoretical"] == 2
+    assert verdict["n_over_theoretical_escalated"] == 1
+    assert verdict["n_over_theoretical_within_tolerance"] == 1
+    assert (
+        "1 of them is over the theoretical capacity by less than the 20%"
+        in verdict["sentence"]
+    )
+
+
+def test_cell_integrity_verdict_reference_and_cycles() -> None:
+    """A later reference cycle extends formation; a longer record changes the span test."""
+    assert (
+        analyse.cell_integrity_verdict(_table({10: 0.9}), reference_cycle=20)["verdict"]
+        == "formation"
+    )
+    table = _table({10: 0.9, 40: 0.9, 70: 0.9})
+    assert analyse.cell_integrity_verdict(table, n_cycles=200)["verdict"] == "clustered"

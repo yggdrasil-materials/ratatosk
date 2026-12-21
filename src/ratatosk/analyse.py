@@ -3460,63 +3460,97 @@ RECURRENCE_MIN_SPAN_FRACTION = 0.5  # of the cycles analysed
 RECURRENCE_FORMATION_CYCLES = 5  # "early" if it is all inside this
 
 
-def cell_integrity_verdict(integrity, *, reference_cycle=None, n_cycles=None):
+class CellVerdict(TypedDict, total=False):
     """
-    One verdict for the CELL, from the per-half-cycle integrity table.
+    One verdict for a cell, from `cell_integrity_verdict`.
 
-    Returns a dict with `verdict` (one of "sound", "formation", "isolated",
-    "recurring"), the numbers behind it, and `sentence` — the thing a person
-    should be told. Never raises on an empty or partial table.
+    The ``n_over_theoretical`` keys are present once the integrity table has been read.
+    """
+
+    verdict: str
+    n_flagged: int
+    n_total: int
+    first: int | None
+    last: int | None
+    span: int
+    gaps: tuple[int, ...]
+    worst_ratio: float
+    worst_cycle: int | None
+    steps: tuple[str, ...]
+    sentence: str
+    n_over_theoretical: int
+    n_over_theoretical_escalated: int
+    n_over_theoretical_within_tolerance: int
+
+
+def cell_integrity_verdict(  # pylint: disable=too-many-locals,too-many-statements
+    integrity: pd.DataFrame | None,
+    *,
+    reference_cycle: int | None = None,
+    n_cycles: int | None = None,
+) -> CellVerdict:
+    """
+    Give one verdict for the CELL, from the per-half-cycle integrity table.
+
+    Three cases have to be told apart, and the table holds everything needed to do it: ``formation`` (flagged cycles
+    all early, none after the cell settled), ``isolated`` (one or two, scattered, no pattern) and ``recurring`` (enough
+    of them, spread across the life of the cell); ``clustered`` is a pattern that stopped. ``sound`` means nothing was
+    flagged and ``unknown`` that the table could not be read — never a false all-clear.
+
+    A half-cycle is FLAGGED if it is ANOMALOUS or passed any charge beyond the theoretical capacity (``capacity_ratio >
+    1.0``). That is deliberately lower than ``OVER_THEORETICAL_FRACTION``, at which a half-cycle is escalated, and the
+    sentence says how many were flagged within that tolerance.
+
+    Parameters
+    ----------
+    integrity : pd.DataFrame | None
+        The table from `integrity_report`, with at least ``band`` and ``cycle``.
+    reference_cycle : int | None
+        Last cycle counted as formation; ``RECURRENCE_FORMATION_CYCLES`` when None.
+    n_cycles : int | None
+        Cycles in the record; the highest cycle in the table when None.
+
+    Returns
+    -------
+    CellVerdict
+        The ``verdict``, the numbers behind it, and ``sentence`` — the thing a person should be told. Never raises on
+        an empty or partial table.
     """
     # "UNKNOWN" IS THE DEFAULT, NOT "SOUND". A table this cannot read must not
-    # come back looking like a clean cell: the first version returned "sound"
-    # for an absent or malformed table, and the page rendered nothing for
-    # "sound", so a failure to assess and a cell with nothing wrong produced
-    # the same silence. That is the shape of a false all-clear.
-    out = dict(
-        verdict="unknown",
-        n_flagged=0,
-        n_total=0,
-        first=None,
-        last=None,
-        span=0,
-        gaps=(),
-        worst_ratio=np.nan,
-        worst_cycle=None,
-        steps=(),
-        sentence="There is no cycle-integrity table for this dataset, "
+    # come back looking like a clean cell.
+    out: CellVerdict = {
+        "verdict": "unknown",
+        "n_flagged": 0,
+        "n_total": 0,
+        "first": None,
+        "last": None,
+        "span": 0,
+        "gaps": (),
+        "worst_ratio": np.nan,
+        "worst_cycle": None,
+        "steps": (),
+        "sentence": "There is no cycle-integrity table for this dataset, "
         "so whether its cycles are sound has not been "
         "assessed. That is not the same as nothing being "
         "wrong.",
-    )
+    }
     if integrity is None or getattr(integrity, "empty", True):
         return out
     d = integrity.copy()
     if "band" not in d or "cycle" not in d:
         out["sentence"] = (
-            "the cycle-integrity table is missing the columns "
-            "this reads, so it could not be assessed"
+            "the cycle-integrity table is missing the columns this reads, so it could not be assessed"
         )
         return out
     out["n_total"] = len(d)
-    # FLAGGED means the run itself said something was wrong here — the bands
-    # it escalates on, plus anything over theoretical, which is the physical
-    # impossibility and is not always escalated (see `classify_integrity`).
     # TWO THRESHOLDS, DELIBERATELY, AND THE SENTENCE MUST SAY WHICH IT USED.
     # This tripwire is `capacity_ratio > 1.0` — any charge at all beyond what
     # the material can hold — while `Integrity.over_theoretical`, and the
     # report finding built on it, escalate only past
-    # `OVER_THEORETICAL_FRACTION` (1.2), a tolerance for the uncertainty in the
-    # theoretical capacity and in the electrode mass. Both are wanted, and
-    # `test_cell_verdict` pins this one at 1.0. What was wrong was that one
-    # page carried both lists under the same words: NNM cell A read "4
-    # half-cycle(s) passed more charge than the material can hold ... Cycles:
-    # 1, 13, 19, 69" three findings above "5 cycles were flagged on charge —
-    # 1, 13, 19, 26, 69", and nothing reconciled them. Cycle 26 was at 1.026x:
-    # over one, inside the tolerance. The counts are separated below so the
+    # `OVER_THEORETICAL_FRACTION` (1.2). The counts are separated below so the
     # sentence can name the difference instead of hiding it.
     _ratio = (
-        pd.to_numeric(d.get("capacity_ratio"), errors="coerce")
+        pd.to_numeric(d["capacity_ratio"], errors="coerce")
         if "capacity_ratio" in d
         else pd.Series(np.nan, index=d.index)
     )
@@ -3543,30 +3577,32 @@ def cell_integrity_verdict(integrity, *, reference_cycle=None, n_cycles=None):
     )
     out["first"], out["last"] = cyc[0], cyc[-1]
     out["span"] = cyc[-1] - cyc[0]
-    out["gaps"] = tuple(np.diff(cyc).tolist())
-    out["steps"] = tuple(sorted(set(f["step"].astype(str))))
+    gaps: tuple[int, ...] = tuple(int(g) for g in np.diff(cyc))
+    out["gaps"] = gaps
+    steps: tuple[str, ...] = tuple(sorted(set(f["step"].astype(str))))
+    out["steps"] = steps
+    worst_ratio = np.nan
     if "capacity_ratio" in f:
         _r = pd.to_numeric(f["capacity_ratio"], errors="coerce")
         if _r.notna().any():
-            out["worst_ratio"] = float(_r.max())
-            out["worst_cycle"] = int(f.loc[_r.idxmax(), "cycle"])
+            worst_ratio = float(_r.max())
+            out["worst_ratio"] = worst_ratio
+            # Position of the first maximum, NaN skipped, exactly as `idxmax` picks it.
+            out["worst_cycle"] = int(
+                f["cycle"].to_numpy()[int(np.nanargmax(_r.to_numpy(dtype=float)))]
+            )
     _n = int(n_cycles or (pd.to_numeric(d["cycle"], errors="coerce").max() or 0))
     _ref = int(reference_cycle or RECURRENCE_FORMATION_CYCLES)
     _late = [c for c in cyc if c > max(_ref, RECURRENCE_FORMATION_CYCLES)]
-    # TWO DECIMALS, BECAUSE THE GATE IS AT THE SECOND ONE. This clause exists
-    # only where `worst_ratio > 1.0`, and at one decimal place a cycle flagged
-    # at 1.0265x printed as "up to 1.0x the theoretical capacity" — a sentence
-    # that says nothing exceeded theoretical, inside a sentence about a
-    # half-cycle that did.
+    # TWO DECIMALS, BECAUSE THE GATE IS AT THE SECOND ONE: at one decimal place
+    # a cycle flagged at 1.0265x printed as "up to 1.0x the theoretical
+    # capacity", a sentence that says nothing exceeded theoretical.
     _worst = (
-        f" and up to {out['worst_ratio']:.2f}x the theoretical capacity"
-        f" (cycle {out['worst_cycle']})"
-        if np.isfinite(out["worst_ratio"]) and out["worst_ratio"] > 1.0
+        f" and up to {worst_ratio:.2f}x the theoretical capacity (cycle {out['worst_cycle']})"
+        if np.isfinite(worst_ratio) and worst_ratio > 1.0
         else ""
     )
-    _where = (
-        f" on {' and '.join(s.lower() for s in out['steps'])}" if out["steps"] else ""
-    )
+    _where = f" on {' and '.join(s.lower() for s in steps)}" if steps else ""
     # WHY THIS LIST IS LONGER THAN THE ONE ABOVE IT. Said here rather than left
     # for the reader to work out from two sets of cycle numbers.
     _tol_n = int(out.get("n_over_theoretical_within_tolerance") or 0)
@@ -3595,7 +3631,7 @@ def cell_integrity_verdict(integrity, *, reference_cycle=None, n_cycles=None):
 
     _long = _n and out["span"] >= RECURRENCE_MIN_SPAN_FRACTION * _n
     if len(cyc) >= RECURRENCE_MIN_EVENTS and _long:
-        _gap = int(np.median(out["gaps"])) if out["gaps"] else 0
+        _gap = int(np.median(gaps)) if gaps else 0
         out["verdict"] = "recurring"
         out["sentence"] = (
             f"{len(cyc)} of {_n} cycles were flagged{_where}, from cycle "
@@ -3610,14 +3646,12 @@ def cell_integrity_verdict(integrity, *, reference_cycle=None, n_cycles=None):
         )
         return out
 
-    # THREE OR MORE EVENTS IS A PATTERN EVEN IF IT STOPPED. NNM cell B was
-    # flagged at cycles 1, 12, 16, 20 and 25 on a record running to 67 —
-    # "too few to call a pattern" was plainly the wrong sentence for that. A
-    # run of events that ends is its own finding, and often a more interesting
-    # one than a fault that simply continues.
+    # THREE OR MORE EVENTS IS A PATTERN EVEN IF IT STOPPED. A run of events
+    # that ends is its own finding, and often a more interesting one than a
+    # fault that simply continues.
     _list = ", ".join(str(c) for c in cyc[:8]) + (" ..." if len(cyc) > 8 else "")
     if len(cyc) >= RECURRENCE_MIN_EVENTS:
-        _gap = int(np.median(out["gaps"])) if out["gaps"] else 0
+        _gap = int(np.median(gaps)) if gaps else 0
         out["verdict"] = "clustered"
         out["sentence"] = (
             f"{len(cyc)} cycles were flagged{_where} — {_list} — every "
