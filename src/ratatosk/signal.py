@@ -1744,17 +1744,40 @@ def strip_cv_hold(df_step: pd.DataFrame) -> tuple[pd.DataFrame, int, str]:
 
 
 @dataclass
-class Reversal:
-    """One contiguous run where the potential moved the wrong way."""
+class Reversal:  # pylint: disable=invalid-name
+    """
+    One contiguous run where the potential moved the wrong way.
+
+    Attributes
+    ----------
+    i0 : int
+        Index of the first reversed step, in acquisition order.
+    i1 : int
+        Inclusive index of the last reversed step.
+    charge : float
+        Charge passed during the run, in mAh/g.
+    v_start : float
+        Voltage at the start of the run.
+    v_end : float
+        Voltage at the end of the run.
+    span_mV : float
+        Widest excursion, ``|v_end - v_start|``, in mV.
+    seconds : float
+        Duration of the run; NaN without a ``Time`` column.
+    at_full_current : bool
+        Whether |I| was still at the step median, i.e. not a constant-voltage taper.
+    n_records : int
+        Number of reversed steps.
+    """
 
     i0: int
-    i1: int  # inclusive index of the last reversed step
-    charge: float  # mAh/g passed during it
+    i1: int
+    charge: float
     v_start: float
     v_end: float
-    span_mV: float  # widest excursion, |v_end - v_start|
+    span_mV: float
     seconds: float
-    at_full_current: bool  # |I| still at the step median -> not a CV taper
+    at_full_current: bool
     n_records: int
 
 

@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -1009,3 +1011,42 @@ def test_strip_cv_hold_off(exclude: bool, monkeypatch: pytest.MonkeyPatch) -> No
     out, n, how = signal.strip_cv_hold(df)
     assert (n, how) == (0, "off")
     assert out is df
+
+
+def _reversal(
+    charge: float, span_mv: float, *, at_full_current: bool
+) -> signal.Reversal:
+    """
+    Build a reversal with the given charge, span and current state.
+
+    Parameters
+    ----------
+    charge : float
+        Charge passed, in mAh/g.
+    span_mv : float
+        Voltage excursion in mV.
+    at_full_current : bool
+        Whether the current was at full constant current.
+
+    Returns
+    -------
+    signal.Reversal
+        The reversal.
+    """
+    return signal.Reversal(
+        i0=0,
+        i1=1,
+        charge=charge,
+        v_start=3.0,
+        v_end=3.0 - span_mv / 1000.0,
+        span_mV=span_mv,
+        seconds=1.0,
+        at_full_current=at_full_current,
+        n_records=2,
+    )
+
+
+def test_reversal_fields() -> None:
+    reversal = _reversal(0.5, 2.0, at_full_current=True)
+    assert reversal.v_end == pytest.approx(2.998)
+    assert dataclasses.asdict(reversal)["span_mV"] == 2.0
