@@ -866,3 +866,20 @@ def test_degenerate_component() -> None:
 )
 def test_degenerate_component_none(rows: list[dict[str, float]]) -> None:
     assert fitting._degenerate_component(rows) is None
+
+
+@pytest.mark.parametrize(
+    ("shoulder_of", "drop", "expected"),
+    [
+        pytest.param([None, 0, None, 2], 1, (None, None, 1), id="shoulder dropped"),
+        pytest.param([None, 0, None, 2], 0, (None, None, 1), id="parent dropped"),
+        pytest.param([None, None, 1, 1], 0, (None, 0, 0), id="indices shift"),
+    ],
+)
+def test_drop_shoulder_index(
+    shoulder_of: list[int | None], drop: int, expected: tuple[int | None, ...]
+) -> None:
+    spec = fitting.FitSpec(
+        [3.0 + 0.1 * k for k in range(len(shoulder_of))], shoulder_of=shoulder_of
+    )
+    assert fitting._drop_shoulder_index(spec, drop) == expected

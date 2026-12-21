@@ -2802,18 +2802,29 @@ def _degenerate_component(rows: Sequence[Mapping[str, Any]]) -> int | None:
     return None
 
 
-def _drop_shoulder_index(spec: FitSpec, drop):
+def _drop_shoulder_index(spec: FitSpec, drop: int) -> tuple[int | None, ...]:
     """
-    `shoulder_of` for `spec` with component `drop` removed.
+    Give ``shoulder_of`` for ``spec`` with component ``drop`` removed.
 
-    Every index above the dropped one shifts down by one; a shoulder whose
-    PARENT was dropped is released rather than re-parented, because the peak
-    it was a shoulder OF no longer exists and inventing a new parent would be
-    inventing physics.
+    Every index above the dropped one shifts down by one; a shoulder whose PARENT was dropped is released rather than
+    re-parented, because the peak it was a shoulder OF no longer exists and inventing a new parent would be inventing
+    physics.
+
+    Parameters
+    ----------
+    spec : FitSpec
+        The half-cycle's specification.
+    drop : int
+        Index of the component removed.
+
+    Returns
+    -------
+    tuple[int | None, ...]
+        One entry per remaining component.
     """
     n = len(spec.centres)
     raw = getattr(spec, "shoulder_of", None) or ((None,) * n)
-    out = []
+    out: list[int | None] = []
     for i in range(n):
         if i == drop:
             continue
