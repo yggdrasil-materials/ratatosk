@@ -3054,38 +3054,87 @@ def coherence_audit(
 
 
 @dataclass
-class Integrity:
-    """What the charge that went backwards in one half-cycle was doing."""
+class Integrity:  # pylint: disable=invalid-name,too-many-instance-attributes
+    """
+    What the charge that went backwards in one half-cycle was doing.
+
+    Attributes
+    ----------
+    cycle : int
+        Cycle number.
+    step : str
+        Step label.
+    capacity : float
+        Capacity from the cycler's counter, in mAh/g.
+    n_records : int
+        Number of raw records in the half-cycle.
+    plateau_charge : float
+        Charge reversed on a two-phase plateau, in mAh/g.
+    cv_charge : float
+        Charge reversed at the voltage limit with the current tapering, in mAh/g.
+    parasitic_charge : float
+        Charge reversed at full current with no redox process to explain it, in mAh/g.
+    n_reversals : int
+        Number of reversals classified.
+    theoretical_mAh_g : float
+        Theoretical capacity of the material, or NaN if none was usable.
+    capacity_ratio : float
+        ``capacity / theoretical_mAh_g``.
+    over_theoretical_fraction : float
+        The threshold ACTUALLY USED, so the `over_theoretical` property and the banding cannot disagree. Reading the
+        module constant in the property while the banding read the argument let a half-cycle be simultaneously
+        not-ANOMALOUS and over_theoretical=True.
+    n_unknown_charge : int
+        Reversals that carry no charge figure because the capacity column is missing.
+    outside_window_charge : float
+        Charge reversed outside the analysed voltage window, in mAh/g.
+    band : str
+        ``clean``, ``suspect``, ``ANOMALOUS``, ``too few records`` or ``unknown``.
+    reason : str
+        Why the half-cycle is in its band.
+    """
 
     cycle: int
     step: str
     capacity: float
     n_records: int
-    plateau_charge: float = 0.0  # mAh/g, on a two-phase plateau
-    cv_charge: float = 0.0  # mAh/g, at the limit with current tapering
-    parasitic_charge: float = 0.0  # mAh/g, full current, no redox to explain it
+    plateau_charge: float = 0.0
+    cv_charge: float = 0.0
+    parasitic_charge: float = 0.0
     n_reversals: int = 0
     theoretical_mAh_g: float = float("nan")
-    capacity_ratio: float = float("nan")  # capacity / theoretical
-    # The threshold ACTUALLY USED, so the `over_theoretical` property and the
-    # banding cannot disagree. Reading the module constant in the property
-    # while the banding read the argument let a half-cycle be simultaneously
-    # not-ANOMALOUS and over_theoretical=True.
+    capacity_ratio: float = float("nan")
     over_theoretical_fraction: float = OVER_THEORETICAL_FRACTION
     n_unknown_charge: int = 0
-    outside_window_charge: float = 0.0  # mAh/g, reversed outside the window
+    outside_window_charge: float = 0.0
     band: str = "unknown"
     reason: str = ""
 
     @property
-    def over_theoretical(self):
-        return (
+    def over_theoretical(self) -> bool:
+        """
+        Whether more charge passed than the material can hold, beyond the tolerance.
+
+        Returns
+        -------
+        bool
+            True if ``capacity_ratio`` is finite and above ``over_theoretical_fraction``.
+        """
+        return bool(
             np.isfinite(self.capacity_ratio)
             and self.capacity_ratio > self.over_theoretical_fraction
         )
 
     @property
-    def parasitic_fraction(self):
+    def parasitic_fraction(self) -> float:
+        """
+        Parasitic charge as a fraction of this half-cycle's own capacity.
+
+        Returns
+        -------
+        float
+            ``parasitic_charge / capacity``, or NaN without a positive capacity.
+        """
         if not np.isfinite(self.capacity) or self.capacity <= 0:
             return np.nan
         return self.parasitic_charge / self.capacity
