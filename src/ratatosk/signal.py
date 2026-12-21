@@ -35,7 +35,7 @@ backwards at full current away from a peak, and a sick one passes 34-103.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypedDict, cast
 
@@ -1782,60 +1782,108 @@ class Reversal:  # pylint: disable=invalid-name
 
 
 @dataclass
-class HalfCycleSignal:
-    """Everything one half-cycle contributes, measured and processed."""
+class HalfCycleSignal:  # pylint: disable=invalid-name,too-many-instance-attributes
+    """
+    Everything one half-cycle contributes, measured and processed.
+
+    Attributes
+    ----------
+    cycle : int
+        Cycle number.
+    step : str
+        Step label, ``Charge`` or ``Discharge``.
+    direction : float
+        +1 if the voltage rose, -1 if it fell. MEASURED, never read off the label.
+    voltage : npt.NDArray[np.float64]
+        Voltage axis of the processed curve.
+    dqdv_raw : npt.NDArray[np.float64]
+        The dQ/dV before despiking and smoothing (the same as ``dqdv`` on the histogram path).
+    dqdv : npt.NDArray[np.float64]
+        The processed dQ/dV.
+    capacity : float
+        Capacity from the cycler's counter, in mAh/g.
+    n_records_raw : int
+        Number of raw records in the half-cycle.
+    cv_points_removed : int
+        Records removed as a constant-voltage hold.
+    cv_method : str
+        How the hold was identified; see `strip_cv_hold`.
+    n_spikes : int
+        Spikes replaced on the derivative path.
+    n_oriented : int
+        Records whose dQ/dV sign was corrected because the plateau sent the recorded voltage backwards while the cell
+        kept charging; see `orient_dqdv`. A large number is a flat plateau, not a fault.
+    dqdv_method : str
+        Which path produced the curve, ``histogram`` or ``derivative``.
+    bin_width_mV : float
+        Histogram bin width actually used (it is widened where the records are sparser than requested).
+    n_empty_bins : int
+        Histogram bins that came back empty. With ``bin_width_mV``, how to tell a well-chosen binning from one too fine.
+    charge_outside_window : float
+        HOW MUCH CHARGE THE ANALYSIS WINDOW LEFT OUT, in mAh/g. The first thing to look at when integral fidelity is
+        below one: it separates "the curve cannot represent this charge" from "this charge is outside the voltage range
+        analysed", and only the second is something the operator can do anything about.
+    occupancy : npt.NDArray[np.float64]
+        Raw records per bin, aligned with ``voltage``; empty on the derivative path. Says whether a wiggle is a
+        measurement.
+    rebin_at_phase : Callable[[float], tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]] | None
+        Rebuilds the curve with the bin edges moved by a fraction of a bin; None off the histogram path. See
+        ``detect.PHASE_INVARIANCE``.
+    smoothed : bool
+        Whether smoothing was applied.
+    reversals : list[Reversal]
+        Every contiguous run where the potential moved against the half-cycle's direction.
+    note : str
+        Why no curve was produced, if none was.
+    """
 
     cycle: int
     step: str
-    direction: float  # +1 rising, -1 falling. MEASURED.
-    voltage: np.ndarray = field(default_factory=lambda: np.empty(0))
-    dqdv_raw: np.ndarray = field(default_factory=lambda: np.empty(0))
-    dqdv: np.ndarray = field(default_factory=lambda: np.empty(0))
-    capacity: float = float("nan")  # from the cycler's counter
+    direction: float
+    voltage: npt.NDArray[np.float64] = field(default_factory=lambda: np.empty(0))
+    dqdv_raw: npt.NDArray[np.float64] = field(default_factory=lambda: np.empty(0))
+    dqdv: npt.NDArray[np.float64] = field(default_factory=lambda: np.empty(0))
+    capacity: float = float("nan")
     n_records_raw: int = 0
     cv_points_removed: int = 0
     cv_method: str = "off"
     n_spikes: int = 0
-    # Records whose dQ/dV sign was corrected because the plateau sent the
-    # recorded voltage backwards while the cell kept charging. See
-    # `orient_dqdv`; a large number is a flat plateau, not a fault.
     n_oriented: int = 0
-    # Which path produced this curve, and — on the histogram path — the bin
-    # width actually used (it is widened where the records are sparser than
-    # the requested bin) and how many bins came back empty. Both are how you
-    # tell a well-chosen binning from one that is too fine.
     dqdv_method: str = ""
     bin_width_mV: float = float("nan")
     n_empty_bins: int = 0
-    # HOW MUCH CHARGE THE ANALYSIS WINDOW LEFT OUT, in mAh/g.
-    # `preprocess_half_cycle` has computed this since the histogram rewrite —
-    # `charge_total - charge_in_window` — and dropped it on the floor: no
-    # field held it, nothing read the key. It is the first thing to look at
-    # when integral fidelity is below one, because it separates "the curve
-    # cannot represent this charge" (a flat plateau, no dV to divide by) from
-    # "this charge is outside the voltage range we chose to analyse", and only
-    # the second is something the operator can do anything about.
     charge_outside_window: float = float("nan")
-    # Raw records per bin, aligned with `voltage`. Empty on the derivative
-    # path, where there are no bins. See the occupancy note in
-    # `histogram_dqdv`: this is what says whether a wiggle is a measurement.
-    occupancy: np.ndarray = field(default_factory=lambda: np.empty(0))
-    # Rebuilds this half-cycle's curve with the bin EDGES moved by a fraction
-    # of a bin: same records, same width, same kernel. `None` off the
-    # histogram path, where there are no edges to move. See
-    # `detect.PHASE_INVARIANCE` for what detection does with it.
-    rebin_at_phase: object = None
+    occupancy: npt.NDArray[np.float64] = field(default_factory=lambda: np.empty(0))
+    rebin_at_phase: (
+        Callable[[float], tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]]
+        | None
+    ) = None
     smoothed: bool = False
-    reversals: list = field(default_factory=list)
+    reversals: list[Reversal] = field(default_factory=list)
     note: str = ""
 
     @property
     def reversed_charge_at_current(self) -> float:
-        """mAh/g passed backwards while the current was still at full CC."""
+        """
+        Charge passed backwards while the current was still at full constant current.
+
+        Returns
+        -------
+        float
+            Total charge of the reversals at full current, in mAh/g.
+        """
         return float(sum(r.charge for r in self.reversals if r.at_full_current))
 
     @property
     def widest_reversal_mV(self) -> float:
+        """
+        Widest voltage excursion of any reversal.
+
+        Returns
+        -------
+        float
+            Largest ``span_mV`` of the reversals, or 0 if there are none.
+        """
         return float(max((r.span_mV for r in self.reversals), default=0.0))
 
 

@@ -1050,3 +1050,39 @@ def test_reversal_fields() -> None:
     reversal = _reversal(0.5, 2.0, at_full_current=True)
     assert reversal.v_end == pytest.approx(2.998)
     assert dataclasses.asdict(reversal)["span_mV"] == 2.0
+
+
+def test_half_cycle_signal_defaults() -> None:
+    sig = signal.HalfCycleSignal(cycle=1, step="Charge", direction=1.0)
+    for name in ("voltage", "dqdv_raw", "dqdv", "occupancy"):
+        assert getattr(sig, name).size == 0
+    assert np.isnan(sig.capacity)
+    assert np.isnan(sig.bin_width_mV)
+    assert np.isnan(sig.charge_outside_window)
+    assert sig.cv_method == "off"
+    assert sig.rebin_at_phase is None
+    assert not sig.reversals
+    assert sig.reversed_charge_at_current == 0.0
+    assert sig.widest_reversal_mV == 0.0
+
+
+def test_half_cycle_signal_defaults_not_shared() -> None:
+    """Each instance gets its own default list."""
+    first = signal.HalfCycleSignal(cycle=1, step="Charge", direction=1.0)
+    first.reversals.append(_reversal(1.0, 1.0, at_full_current=True))
+    assert not signal.HalfCycleSignal(cycle=2, step="Charge", direction=1.0).reversals
+
+
+def test_half_cycle_signal_reversal_summaries() -> None:
+    sig = signal.HalfCycleSignal(
+        cycle=1,
+        step="Charge",
+        direction=1.0,
+        reversals=[
+            _reversal(0.5, 2.0, at_full_current=True),
+            _reversal(0.25, 7.5, at_full_current=False),
+            _reversal(1.0, 1.0, at_full_current=True),
+        ],
+    )
+    assert sig.reversed_charge_at_current == pytest.approx(1.5)
+    assert sig.widest_reversal_mV == 7.5
