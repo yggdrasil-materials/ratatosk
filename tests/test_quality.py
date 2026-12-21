@@ -161,3 +161,17 @@ def test_closure_interval_unfittable() -> None:
     assert np.isnan(result["lo"])
     assert np.isnan(result["width"])
     assert result["n_degrees"] == 0
+
+
+def test_sample_half_cycles() -> None:
+    keys = [(c, "Charge") for c in range(1, 101)]
+    sample = quality.sample_half_cycles(keys, n=5)
+    assert sample == [
+        (1, "Charge"),
+        (26, "Charge"),
+        (51, "Charge"),
+        (75, "Charge"),
+        (100, "Charge"),
+    ]
+    assert quality.sample_half_cycles(iter(keys[:3]), n=5) == keys[:3]
+    assert len(quality.sample_half_cycles(keys)) == quality.CLOSURE_SAMPLE_DEFAULT

@@ -51,7 +51,7 @@ from .fitting import FitSpec, fit_half_cycle, fit_many
 from .style import bullet, entry, section, verdict
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     import numpy.typing as npt
 
@@ -592,21 +592,33 @@ def closure_interval(
 CLOSURE_SAMPLE_DEFAULT = 40
 
 
-def sample_half_cycles(keys, n=CLOSURE_SAMPLE_DEFAULT):
+def sample_half_cycles[K](
+    keys: Iterable[K], n: int = CLOSURE_SAMPLE_DEFAULT
+) -> list[K]:
     """
-    Choose a spread of half-cycles for the interval measurement.
+    Choose an even spread of half-cycles for the interval measurement.
 
-    Stability is a property of the data's shape and is consistent within a
-    dataset and step — measured spreads of 0.35/0.40 (NMC111), 0.05/0.09 (P3),
-    0.00/0.01 (LTO) on pairs of cycles far apart. So it does not need
-    computing on all four hundred half-cycles; an evenly spaced sample of ten
-    costs three fits each and answers the same question.
+    Stability is a property of the data's shape and is consistent within a dataset and step — measured spreads of
+    0.35/0.40 (NMC111), 0.05/0.09 (P3), 0.00/0.01 (LTO) on pairs of cycles far apart. So it does not need computing on
+    all four hundred half-cycles; an evenly spaced sample answers the same question.
+
+    Parameters
+    ----------
+    keys : Iterable[K]
+        The half-cycles, in order.
+    n : int
+        The most to choose.
+
+    Returns
+    -------
+    list[K]
+        Every key if there are no more than ``n``, else ``n`` evenly spaced ones (fewer where rounding meets), in order.
     """
-    keys = list(keys)
-    if len(keys) <= n:
-        return keys
-    idx = np.linspace(0, len(keys) - 1, n).round().astype(int)
-    return [keys[i] for i in sorted(set(idx.tolist()))]
+    chosen = list(keys)
+    if len(chosen) <= n:
+        return chosen
+    idx = np.linspace(0, len(chosen) - 1, n).round().astype(int)
+    return [chosen[i] for i in sorted(set(idx.tolist()))]
 
 
 def assess_closure(jobs, *, degrees=DEFAULT_DEGREES, n_jobs=None, verbose=True):
