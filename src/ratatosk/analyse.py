@@ -3026,55 +3026,146 @@ def delta_v(  # pylint: disable=too-many-locals
     return out
 
 
-def capacity_attribution(
-    tracking,
+# `(cycle, step) -> (lo, hi)`, from `quality.closure_interval`.
+type ClosureIntervals = Mapping[tuple[int, str], tuple[float, float] | None]
+
+
+def _log_attribution(
+    name: str, attribution: Mapping[str, pd.DataFrame], withhold_above: float
+) -> None:
+    """
+    Log what ``capacity_attribution`` found: per step, what was withheld and why, and the last attributed cycle.
+
+    Parameters
+    ----------
+    name : str
+        The dataset.
+    attribution : Mapping[str, pd.DataFrame]
+        Its result.
+    withhold_above : float
+        The closure-interval width it withheld above.
+    """
+    lines = [section("  Capacity attribution (basis = summed reference-cycle area)")]
+    for step, table in attribution.items():
+        if table.empty:
+            continue
+        n_w = int(table["attribution_withheld"].sum())
+        last = table.iloc[-1]
+        lines.append(
+            f"    {step} (basis cycle {int(last['basis_cycle'])}, {len(table)} cycles)"
+        )
+        if bool(table["fidelity_withheld"].any()):
+            lines.append(
+                f"      WITHHELD on every cycle — the dQ/dV curve "
+                f"accounts for only "
+                f"{100 * float(table['integral_fidelity'].iloc[0]):.0f}% of "
+                f"this step's delivered capacity, so there is no "
+                f"capacity here to attribute. The fitted AREAS are "
+                f"kept and so are the peak positions."
+            )
+        if n_w:
+            w = table.loc[table["attribution_withheld"], "closure_interval_width"]
+            lines.append(
+                f"      WITHHELD on {n_w}/{len(table)} cycles — closure "
+                f"interval {w.min():.2f}-{w.max():.2f} wide, above the "
+                f"{withhold_above:.2f} at which the peak/background "
+                f"split stops being determined by the data."
+            )
+            lines.append(
+                "      The fitted areas are still in the table; the SHARE of capacity is not a measurement here."
+            )
+        rep = table[~table["attribution_withheld"]]
+        if rep.empty:
+            continue
+        last = rep.iloc[-1]
+        lines.append(
+            f"      cycle {int(last['cycle'])}: {last['retained_fraction'] * 100:.0f}% of basis retained"
+        )
+        for pid in sorted(
+            {
+                int(c.split("_")[0][4:])
+                for c in table.columns
+                if c.startswith("peak") and c.endswith("_fraction")
+            }
+        ):
+            f = last.get(f"peak{pid}_fraction", np.nan)
+            if pd.notna(f) and f > 0:
+                tr = (
+                    " [truncated — area is a lower bound]"
+                    if last.get(f"peak{pid}_is_truncated", False)
+                    else ""
+                )
+                lines.append(
+                    f"        peak {pid} ({last[f'peak{pid}_ref_V']:.3f} V): {f * 100:.1f}% of basis{tr}"
+                )
+    logger.info(f"[{name}] : capacity attribution\n" + "\n".join(lines))
+
+
+def capacity_attribution(  # pylint: disable=too-many-arguments,too-many-locals,too-many-statements
+    tracking: Tracking,
     *,
-    closure_intervals=None,
-    unattributed=None,
-    withhold_above=ATTRIBUTION_WITHHOLD_ABOVE,
-    fidelity_floor=INTEGRAL_FIDELITY_FLOOR,
-    fidelity_ceiling=INTEGRAL_FIDELITY_CEILING,
-    verbose=True,
-):
+    closure_intervals: ClosureIntervals | None = None,
+    unattributed: Mapping[tuple[int, str], float] | None = None,
+    withhold_above: float = ATTRIBUTION_WITHHOLD_ABOVE,
+    fidelity_floor: float = INTEGRAL_FIDELITY_FLOOR,
+    fidelity_ceiling: float = INTEGRAL_FIDELITY_CEILING,
+    verbose: bool = True,
+) -> dict[str, pd.DataFrame]:
     """
-    Each peak's area as a fraction of a FIXED reference total — where that
-    fraction is a measurement, and NaN where it is not.
+    Express each peak's area as a fraction of a FIXED reference total, where that fraction is a measurement.
 
-    The basis is the summed fitted area of every peak tracked at the reference
-    cycle: the same baseline tracking uses for drift and retention. A per-cycle
-    denominator shrinks as peaks drop out, which redistributes lost capacity
-    onto the survivors; a fixed one lets the stack fall below 100%, which is
-    what actually happened.
+    The basis is the summed fitted area of every peak tracked at the reference cycle: the same baseline tracking uses
+    for drift and retention. A per-cycle denominator shrinks as peaks drop out, which redistributes lost capacity onto
+    the survivors; a fixed one lets the stack fall below 100%, which is what actually happened.
 
-    NEW IN 1.9.0 — attribution is withheld where the split is not determined.
-    `closure_intervals` maps (cycle, step) -> (lo, hi) from
-    `quality.closure_interval`. Where hi - lo exceeds `withhold_above`, a
-    pseudo-Voigt and the polynomial baseline are near-degenerate over that
-    window: refitting with a different baseline degree moves the "peak" share
-    of the capacity by more than the number being reported. The AREA is kept —
-    it is what the fit found — but the FRACTION is set to NaN and the row
-    carries `attribution_withheld` and the interval that caused it. On NMC111
-    that suppresses the whole dataset, which is the correct answer; on LTO and
-    P3 it suppresses nothing.
+    Parameters
+    ----------
+    tracking : Tracking
+        The tracked peaks, with ``integral_fidelity`` per step once ``flag_low_fidelity`` has run.
+    closure_intervals : ClosureIntervals | None
+        ``(cycle, step) -> (lo, hi)`` from ``quality.closure_interval``. A half-cycle without one takes its step's
+        widest.
+    unattributed : Mapping[tuple[int, str], float] | None
+        ``(cycle, step) ->`` the fraction of the curve the fit left unattributed.
+    withhold_above : float
+        The widest closure interval at which the split is still determined.
+    fidelity_floor : float
+        A step whose curve carries less of the delivered charge than this is withheld.
+    fidelity_ceiling : float
+        ...and one carrying more than this.
+    verbose : bool
+        Log the attribution.
 
-    NEW IN 1.9.1 — attribution is ALSO withheld where the curve does not
-    account for the cell's charge. Closure asks "do the fitted peaks account
-    for the CURVE"; integral fidelity asks "does the curve account for the
-    CELL". A dataset can pass the first perfectly and fail the second
-    completely, and the LTO triplicate does: closure 0.98-1.00, fidelity
-    0.58-0.68. Attributing capacity to peaks on a curve carrying 60% of the
-    charge would be attributing a capacity that is not there. The reason is
-    recorded per step in `fidelity_withheld`, so the two grounds stay
-    distinguishable in the CSV.
+    Returns
+    -------
+    dict[str, pd.DataFrame]
+        Per step, one row per cycle: the countable total and every peak's area, fraction of the basis and reference
+        voltage, with why any fraction was withheld. Empty when nothing was tracked.
+
+    Notes
+    -----
+    **New in 1.9.0 — attribution is withheld where the split is not determined.** Where hi - lo exceeds
+    ``withhold_above``, a pseudo-Voigt and the polynomial baseline are near-degenerate over that window: refitting with
+    a different baseline degree moves the "peak" share of the capacity by more than the number being reported. The
+    AREA is kept — it is what the fit found — but the FRACTION is set to NaN and the row carries
+    ``attribution_withheld`` and the interval that caused it. On NMC111 that suppresses the whole dataset, which is the
+    correct answer; on LTO and P3 it suppresses nothing.
+
+    **New in 1.9.1 — attribution is ALSO withheld where the curve does not account for the cell's charge.** Closure
+    asks "do the fitted peaks account for the CURVE"; integral fidelity asks "does the curve account for the CELL". A
+    dataset can pass the first perfectly and fail the second completely, and the LTO triplicate does: closure
+    0.98-1.00, fidelity 0.58-0.68. Attributing capacity to peaks on a curve carrying 60% of the charge would be
+    attributing a capacity that is not there. The reason is recorded per step in ``fidelity_withheld``, so the two
+    grounds stay distinguishable in the CSV.
     """
-    T = tracking.tracked_df
+    tracked = tracking.tracked_df
     # `Tracking.tracked_df` defaults to a bare DataFrame, and `track_peaks`
     # returns exactly that when nothing was tracked — reachable whenever the
     # reference cycle has no detected peaks. `coherence_audit` already
     # handled it; these two raised KeyError: 'step'.
-    if T is None or T.empty or "step" not in T:
+    if tracked is None or tracked.empty or "step" not in tracked:
         return {}
-    ref_v_lookup = {}
+    ref_v_lookup: dict[tuple[str, int], float] = {}
     for step in ("Charge", "Discharge"):
         rp = tracking.reference_peaks.get(step, pd.DataFrame())
         if rp is not None and not rp.empty:
@@ -3088,7 +3179,7 @@ def capacity_attribution(
     # cycle a NaN width and a quiet "not withheld" — the safeguard was inert
     # on ~97% of the run. The sample is propagated the same way it was
     # taken: the widest interval seen for a step stands for that step.
-    _step_width = {}
+    _step_width: dict[str, float] = {}
     for (_c, _s), _iv in (closure_intervals or {}).items():
         if _iv is None:
             continue
@@ -3098,9 +3189,9 @@ def capacity_attribution(
         _w = float(_hi - _lo) if np.isfinite(_lo) and np.isfinite(_hi) else np.inf
         _step_width[_s] = max(_step_width.get(_s, -np.inf), _w)
 
-    out = {}
+    out: dict[str, pd.DataFrame] = {}
     for step in ("Charge", "Discharge"):
-        st = T[(T["step"] == step) & (T["status"] == "tracked")]
+        st = tracked[(tracked["step"] == step) & (tracked["status"] == "tracked")]
         if st.empty:
             continue
         _sw = _step_width.get(step, np.nan)
@@ -3123,7 +3214,7 @@ def capacity_attribution(
         pids = sorted(st["tracked_peak_id"].unique())
         basis_area, basis_cycle = _attribution_basis(st, tracking.reference_cycle)
         basis = basis_area if (pd.notna(basis_area) and basis_area > 0) else np.nan
-        rows = []
+        rows: list[dict[str, Any]] = []
         for cycle in sorted(st["cycle"].unique()):
             cd = st[st["cycle"] == cycle]
             iv = (closure_intervals or {}).get((int(cycle), step))
@@ -3200,66 +3291,7 @@ def capacity_attribution(
         out[step] = pd.DataFrame(rows)
 
     if verbose:
-        print(
-            "\n"
-            + section("  Capacity attribution (basis = summed reference-cycle area)")
-        )
-        for step, A in out.items():
-            if A.empty:
-                continue
-            n_w = int(A["attribution_withheld"].sum())
-            last = A.iloc[-1]
-            print(
-                f"    {step} (basis cycle {int(last['basis_cycle'])}, {len(A)} cycles)"
-            )
-            if bool(A["fidelity_withheld"].any()):
-                print(
-                    f"      WITHHELD on every cycle — the dQ/dV curve "
-                    f"accounts for only "
-                    f"{100 * float(A['integral_fidelity'].iloc[0]):.0f}% of "
-                    f"this step's delivered capacity, so there is no "
-                    f"capacity here to attribute. The fitted AREAS are "
-                    f"kept and so are the peak positions."
-                )
-            if n_w:
-                w = A.loc[A["attribution_withheld"], "closure_interval_width"]
-                print(
-                    f"      WITHHELD on {n_w}/{len(A)} cycles — closure "
-                    f"interval {w.min():.2f}-{w.max():.2f} wide, above the "
-                    f"{withhold_above:.2f} at which the peak/background "
-                    f"split stops being determined by the data."
-                )
-                print(
-                    "      The fitted areas are still in the table; the "
-                    "SHARE of capacity is not a measurement here."
-                )
-            rep = A[~A["attribution_withheld"]]
-            if rep.empty:
-                continue
-            last = rep.iloc[-1]
-            print(
-                f"      cycle {int(last['cycle'])}: "
-                f"{last['retained_fraction'] * 100:.0f}% of basis retained"
-            )
-            for pid in sorted(
-                {
-                    int(c.split("_")[0][4:])
-                    for c in A.columns
-                    if c.startswith("peak") and c.endswith("_fraction")
-                }
-            ):
-                f = last.get(f"peak{pid}_fraction", np.nan)
-                if pd.notna(f) and f > 0:
-                    tr = (
-                        " [truncated — area is a lower bound]"
-                        if last.get(f"peak{pid}_is_truncated", False)
-                        else ""
-                    )
-                    print(
-                        f"        peak {pid} "
-                        f"({last[f'peak{pid}_ref_V']:.3f} V): "
-                        f"{f * 100:.1f}% of basis{tr}"
-                    )
+        _log_attribution(tracking.name, out, withhold_above)
     return out
 
 

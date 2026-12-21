@@ -808,3 +808,107 @@ def test_delta_v_nothing_tracked() -> None:
     assert pairs.pairs
     assert pairs.df.empty
     assert not pairs.changes
+
+
+def _attributable() -> analyse.Tracking:
+    """
+    Track two Charge peaks over cycles 2-4, the second fading and truncated, with peak 2 untracked at cycle 4.
+
+    Returns
+    -------
+    analyse.Tracking
+        Referenced to cycle 2, whose summed area is 10.
+    """
+    rows = []
+    for cycle, (first, second) in {
+        2: (6.0, 4.0),
+        3: (6.0, 3.0),
+        4: (5.0, None),
+    }.items():
+        rows.append(
+            {
+                "step": "Charge",
+                "cycle": cycle,
+                "tracked_peak_id": 1,
+                "status": "tracked",
+                "area_in_window": first,
+                "amplitude_area": first,
+                "is_truncated": False,
+            }
+        )
+        rows.append(
+            {
+                "step": "Charge",
+                "cycle": cycle,
+                "tracked_peak_id": 2,
+                "status": "tracked" if second else "disappeared",
+                "area_in_window": second,
+                "amplitude_area": second,
+                "is_truncated": True,
+            }
+        )
+    reference = {"Charge": _ref([3.7, 4.0])}
+    return analyse.Tracking(
+        name="cell",
+        tracked_df=pd.DataFrame(rows),
+        reference_peaks=reference,
+        reference_cycle=2,
+    )
+
+
+def test_capacity_attribution() -> None:
+    """Each peak's area over the fixed reference total, withheld where the split or the curve is not a measurement."""
+    tracking = _attributable()
+    table = analyse.capacity_attribution(tracking, verbose=False)["Charge"]
+    assert table["cycle"].tolist() == [2, 3, 4]
+    assert table["basis_area"].unique().tolist() == [10.0]
+    assert table["retained_fraction"].tolist() == pytest.approx([1.0, 0.9, 0.5])
+    assert table["peak2_fraction"].iloc[1] == pytest.approx(0.3)
+    assert np.isnan(table["peak2_fraction"].iloc[2])
+    assert table["peak1_ref_V"].iloc[0] == 3.7
+    assert table["peak2_is_truncated"].iloc[0]
+    assert not table["attribution_withheld"].any()
+    assert not table["closure_interval_measured"].any()
+
+    split = analyse.capacity_attribution(
+        tracking,
+        closure_intervals={(3, "Charge"): (0.9, 1.0), (4, "Charge"): (0.5, 1.0)},
+        unattributed={(2, "Charge"): 0.5},
+        verbose=False,
+    )["Charge"]
+    assert split["attribution_withheld"].tolist() == [True, False, True]
+    assert split["unattributed_withheld"].tolist() == [True, False, False]
+    assert split["closure_interval_measured"].tolist() == [False, True, True]
+    assert np.isnan(split["peak1_fraction"].iloc[2])
+
+    tracking.integral_fidelity = {"Charge": 0.5}
+    curve = analyse.capacity_attribution(tracking, verbose=False)["Charge"]
+    assert curve["fidelity_withheld"].all()
+    assert curve["retained_fraction"].isna().all()
+    assert curve["total_area"].tolist() == [10.0, 9.0, 5.0]
+
+
+def test_capacity_attribution_logged(caplog: pytest.LogCaptureFixture) -> None:
+    tracking = _attributable()
+    measured = {
+        (2, "Charge"): (0.9, 1.0),
+        (3, "Charge"): (0.9, 1.0),
+        (4, "Charge"): (0.5, 1.0),
+    }
+    analyse.capacity_attribution(tracking, closure_intervals=measured)
+    assert "[cell] : capacity attribution" in caplog.text
+    assert "WITHHELD on 1/3 cycles" in caplog.text
+    assert "cycle 3: 90% of basis retained" in caplog.text
+    assert (
+        "peak 2 (4.000 V): 30.0% of basis [truncated — area is a lower bound]"
+        in caplog.text
+    )
+    tracking.integral_fidelity = {"Charge": 0.5}
+    analyse.capacity_attribution(tracking)
+    assert "accounts for only 50%" in caplog.text
+
+
+def test_capacity_attribution_nothing_tracked() -> None:
+    tracking = _attributable()
+    tracking.tracked_df = pd.DataFrame()
+    assert not analyse.capacity_attribution(tracking, verbose=False)
