@@ -210,3 +210,158 @@ def test_classify_reversals_thresholds() -> None:
 )
 def test_classify_reversals_none(sig: signal.HalfCycleSignal) -> None:
     assert not analyse.classify_reversals(sig, window=WINDOW)
+
+
+@pytest.mark.parametrize(
+    ("sig", "band", "reason"),
+    [
+        pytest.param(
+            _signal([], n_records=5),
+            "too few records",
+            "5 records",
+            id="too few records",
+        ),
+        pytest.param(
+            _signal([], voltage=np.empty(0), dqdv=np.empty(0)),
+            "too few records",
+            "no usable curve",
+            id="no curve",
+        ),
+        pytest.param(_signal([]), "clean", "no charge passed backwards", id="clean"),
+        pytest.param(
+            _signal([_reversal(3.5, charge=5.0)]),
+            "clean",
+            "5.0 mAh/g did go backwards",
+            id="clean with plateau",
+        ),
+        pytest.param(
+            _signal([_reversal(3.3, charge=1.0)]),
+            "suspect",
+            "1.00 mAh/g (1.00%)",
+            id="suspect",
+        ),
+        pytest.param(
+            _signal([_reversal(3.3, charge=3.0)]),
+            "ANOMALOUS",
+            "3.0 mAh/g (3.0% of",
+            id="anomalous",
+        ),
+        pytest.param(
+            _signal([_reversal(3.3, charge=np.nan)]),
+            "unknown",
+            "1 of 1 reversal(s)",
+            id="no charge figure",
+        ),
+        pytest.param(
+            _signal([], capacity=np.nan),
+            "unknown",
+            "no counter capacity",
+            id="no capacity",
+        ),
+    ],
+)
+def test_half_cycle_integrity_bands(
+    sig: signal.HalfCycleSignal, band: str, reason: str
+) -> None:
+    record = analyse.half_cycle_integrity(sig, window=WINDOW)
+    assert record.band == band
+    assert reason in record.reason
+    assert (record.cycle, record.step, record.capacity) == (2, "Charge", sig.capacity)
+
+
+def test_half_cycle_integrity_charges() -> None:
+    sig = _signal(
+        [
+            _reversal(3.5, charge=2.0),
+            _reversal(3.94, charge=0.5),
+            _reversal(3.3, charge=0.25),
+        ]
+    )
+    record = analyse.half_cycle_integrity(sig, window=WINDOW)
+    assert (record.plateau_charge, record.cv_charge, record.parasitic_charge) == (
+        2.0,
+        0.5,
+        0.25,
+    )
+    assert record.n_reversals == 3
+    assert record.parasitic_fraction == pytest.approx(0.0025)
+
+
+def test_half_cycle_integrity_outside_window_charge() -> None:
+    sig = _signal(
+        [_reversal(3.3, charge=2.0)], voltage=CURVE_V[100:], dqdv=CURVE_Y[100:]
+    )
+    record = analyse.half_cycle_integrity(sig, window=(3.0, 4.0))
+    assert record.outside_window_charge == 2.0
+    assert record.band == "clean"
+
+
+@pytest.mark.parametrize(
+    ("theoretical", "band", "reason"),
+    [
+        pytest.param(
+            50.0,
+            "ANOMALOUS",
+            "2.0x the theoretical capacity of 50 mAh/g",
+            id="over the tolerance",
+        ),
+        pytest.param(
+            90.0,
+            "suspect",
+            "1.11x the theoretical 90 mAh/g",
+            id="over theoretical within tolerance",
+        ),
+        pytest.param(
+            200.0, "clean", "no charge passed backwards", id="within theoretical"
+        ),
+    ],
+)
+def test_half_cycle_integrity_theoretical(
+    theoretical: float, band: str, reason: str
+) -> None:
+    record = analyse.half_cycle_integrity(
+        _signal([]), window=WINDOW, theoretical_mAh_g=theoretical
+    )
+    assert record.band == band
+    assert reason in record.reason
+    assert record.theoretical_mAh_g == theoretical
+    assert record.capacity_ratio == pytest.approx(100.0 / theoretical)
+
+
+def test_half_cycle_integrity_suspect_names_reversed_charge() -> None:
+    record = analyse.half_cycle_integrity(
+        _signal([_reversal(3.5, charge=5.0)]), window=WINDOW, theoretical_mAh_g=90.0
+    )
+    assert record.band == "suspect"
+    assert "5.0 mAh/g of it passed backwards" in record.reason
+
+
+@pytest.mark.parametrize("theoretical", [None, 0.0, -5.0, "abc", np.nan])
+def test_half_cycle_integrity_unusable_theoretical(
+    theoretical: float | str | None,
+) -> None:
+    """Anything but a positive number disables the over-theoretical test rather than tripping it."""
+    record = analyse.half_cycle_integrity(
+        _signal([]), window=WINDOW, theoretical_mAh_g=theoretical
+    )
+    assert np.isnan(record.theoretical_mAh_g)
+    assert np.isnan(record.capacity_ratio)
+    assert record.band == "clean"
+
+
+def test_half_cycle_integrity_thresholds() -> None:
+    sig = _signal([_reversal(3.3, charge=1.0)])
+    assert (
+        analyse.half_cycle_integrity(sig, window=WINDOW, anomalous_fraction=0.005).band
+        == "ANOMALOUS"
+    )
+    assert (
+        analyse.half_cycle_integrity(sig, window=WINDOW, min_records=500).band
+        == "too few records"
+    )
+    record = analyse.half_cycle_integrity(
+        _signal([]), window=WINDOW, theoretical_mAh_g=90.0, over_theoretical=1.05
+    )
+    assert record.band == "ANOMALOUS"
+    assert record.over_theoretical_fraction == 1.05
+    assert record.over_theoretical

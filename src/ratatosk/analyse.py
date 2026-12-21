@@ -89,6 +89,7 @@ from .style import CAPACITY_COLUMN_ALIASES, bullet, entry, section, verdict
 if TYPE_CHECKING:
     from .signal import HalfCycleSignal
 
+
 __all__ = [
     "ATTRIBUTION_WITHHOLD_ABOVE",
     "INTEGRAL_FIDELITY_CEILING",
@@ -3253,43 +3254,58 @@ def classify_reversals(
     return out
 
 
-def half_cycle_integrity(
-    sig,
+def half_cycle_integrity(  # pylint: disable=too-many-arguments,too-many-branches
+    sig: HalfCycleSignal,
     *,
-    window,
-    plateau_fraction=PLATEAU_DQDV_FRACTION,
-    limit_tol_mV=LIMIT_TOL_MV,
-    anomalous_fraction=PARASITIC_ANOMALOUS_FRACTION,
-    min_records=INTEGRITY_MIN_RECORDS,
-    theoretical_mAh_g=None,
-    over_theoretical=OVER_THEORETICAL_FRACTION,
-):
+    window: tuple[float, float],
+    plateau_fraction: float = PLATEAU_DQDV_FRACTION,
+    limit_tol_mV: float = LIMIT_TOL_MV,  # pylint: disable=invalid-name
+    anomalous_fraction: float = PARASITIC_ANOMALOUS_FRACTION,
+    min_records: int = INTEGRITY_MIN_RECORDS,
+    theoretical_mAh_g: float | str | None = None,  # pylint: disable=invalid-name
+    over_theoretical: float = OVER_THEORETICAL_FRACTION,
+) -> Integrity:
     """
-    One half-cycle's band, from the charge it could not account for.
+    Band one half-cycle from the charge it could not account for.
 
-    Two independent tests, and either can condemn a half-cycle:
+    Two independent tests, and either can condemn a half-cycle: the CURVE (where the reversed charge sat — plateau,
+    hold, or nothing that accounts for it) and the TOTAL (whether more charge passed than the material can hold). The
+    second needs no dQ/dV at all and catches what the first cannot: a half-cycle can put its charge somewhere that looks
+    like a redox plateau and still be passing four times the theoretical capacity.
 
-      the CURVE       where the reversed charge sat — plateau, hold, or
-                      nothing that accounts for it
-      the TOTAL       whether more charge passed than the material can hold
+    The bands are ``clean`` (no charge passed backwards away from a redox process), ``suspect`` (some did, but under
+    ``anomalous_fraction`` of this half-cycle's own capacity, or the capacity exceeds the theoretical one within the
+    tolerance), ``ANOMALOUS`` (at or above it, or beyond the tolerance), ``too few records`` (the half-cycle is too
+    short to read — NOT the same as clean, and ``detect.SOUND_BANDS`` excludes it for that reason) and ``unknown`` (no
+    charge figure to judge by).
 
-    The second needs no dQ/dV at all and catches what the first cannot: a
-    half-cycle can put its charge somewhere that looks like a redox plateau
-    and still be passing four times the theoretical capacity.
+    Every comparison is against this half-cycle itself. The two thresholds 1.8.x tried — ``f_wrong_sign`` and
+    ``f_voltage_backwards`` — were set on a pooled distribution and transferred neither between the three cells of one
+    triplicate nor between chemistries. A fraction of a half-cycle's own capacity cannot fail that way.
 
-    clean            no charge passed backwards away from a redox process
-    suspect          some did, but under `anomalous_fraction` of this
-                     half-cycle's own capacity
-    ANOMALOUS        at or above it
-    too few records  the half-cycle is too short to read. NOT the same as
-                     clean, and `detect.SOUND_BANDS` excludes it for that
-                     reason: it means we could not tell.
+    Parameters
+    ----------
+    sig : HalfCycleSignal
+        One half-cycle's curve and reversals.
+    window : tuple[float, float]
+        The dataset-wide voltage window the curve was computed on.
+    plateau_fraction : float
+        Passed to `classify_reversals`.
+    limit_tol_mV : float
+        Passed to `classify_reversals`.
+    anomalous_fraction : float
+        Parasitic share of the half-cycle's capacity at or above which it is ANOMALOUS.
+    min_records : int
+        Fewest raw records a half-cycle needs to be read.
+    theoretical_mAh_g : float | str | None
+        Theoretical capacity of the material; anything not a positive number disables the over-theoretical test.
+    over_theoretical : float
+        Multiple of the theoretical capacity above which a half-cycle is ANOMALOUS whatever its curve.
 
-    Every comparison is against this half-cycle itself. The two thresholds
-    1.8.x tried — `f_wrong_sign` and `f_voltage_backwards` — were set on a
-    pooled distribution and transferred neither between the three cells of one
-    triplicate nor between chemistries. A fraction of a half-cycle's own
-    capacity cannot fail that way.
+    Returns
+    -------
+    Integrity
+        The half-cycle's charges, band and reason.
     """
     g = Integrity(
         cycle=int(sig.cycle),
@@ -3334,12 +3350,10 @@ def half_cycle_integrity(
     # --- the total, against what the material can hold --------------------
     # `if theoretical_mAh_g` turned 0.0 into NaN, and NaN disables the
     # over-theoretical guard completely — `x > 1.2 * nan` is False for every
-    # x. Cell 2 now rejects a non-positive capacity on the declarative path;
-    # this closes the same hole on the interactive one, where a typed 0 could
-    # still get through. An unusable value is NaN either way, but it is now
-    # NaN because it was unusable, not because it was falsy.
+    # x. An unusable value is NaN either way, but it is now NaN because it was
+    # unusable, not because it was falsy.
     try:
-        _theo = float(theoretical_mAh_g)
+        _theo = np.nan if theoretical_mAh_g is None else float(theoretical_mAh_g)
     except TypeError, ValueError:
         _theo = np.nan
     g.theoretical_mAh_g = _theo if np.isfinite(_theo) and _theo > 0 else np.nan
@@ -3381,11 +3395,7 @@ def half_cycle_integrity(
         # OVER THEORETICAL IS NOT CLEAN, even under the escalation threshold.
         # `over_theoretical` is 1.2, a tolerance for the uncertainty in the
         # active mass and in the quoted theoretical capacity — not a licence
-        # to pass 1.0-1.2x and be called clean. NNM cell A cycle 9 passed
-        # 1.069x with ten voltage reversals and 25.6 mAh/g going backwards
-        # onto a plateau, and was reported as "no charge passed backwards
-        # away from a redox process": a sentence its own `plateau_charge`
-        # column contradicts.
+        # to pass 1.0-1.2x and be called clean.
         g.band = "suspect"
         g.reason = (
             f"{g.capacity:.0f} mAh/g passed — {g.capacity_ratio:.2f}x "
@@ -3405,12 +3415,10 @@ def half_cycle_integrity(
         )
     elif g.parasitic_charge <= 0:
         g.band = "clean"
-        # SAY WHAT WAS FOUND, not only what was not. The old sentence was
-        # true and read as "nothing happened here" on half-cycles carrying
-        # tens of mAh/g backwards on a plateau. Where a plateau is expected
-        # physics that is fine; whether it IS expected depends on the
-        # mechanism, which is decided two cells later — so this states the
-        # measurement and leaves the reading to the page that knows.
+        # SAY WHAT WAS FOUND, not only what was not. Whether a plateau is
+        # expected depends on the mechanism, which is decided two cells later
+        # — so this states the measurement and leaves the reading to the page
+        # that knows.
         _back = g.plateau_charge + g.cv_charge
         g.reason = (
             "no charge passed backwards away from a redox process"
