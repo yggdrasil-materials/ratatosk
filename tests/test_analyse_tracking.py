@@ -1,6 +1,6 @@
 """Tests of peak tracking, redox pairing, capacity attribution and the coherence audit in ``ratatosk.analyse``."""
 
-# pylint: disable=protected-access
+# pylint: disable=protected-access,too-many-lines
 
 from __future__ import annotations
 
@@ -928,3 +928,95 @@ def test_assign_to_reference() -> None:
     assert not analyse._assign_to_reference(rel, [3.0], 0.07)
     assert not analyse._assign_to_reference(rel, [], 0.07)
     assert not analyse._assign_to_reference(rel.iloc[0:0], [3.7], 0.07)
+
+
+def _audited(cycles: int = 12) -> tuple[pd.DataFrame, detect.Detection]:
+    """
+    Build Charge components of a steady peak and a jumping one, and a third reference peak never fitted.
+
+    Parameters
+    ----------
+    cycles : int
+        How many consecutive cycles, from 1.
+
+    Returns
+    -------
+    tuple[pd.DataFrame, detect.Detection]
+        The component table and the detection holding the references.
+    """
+    rows = []
+    for cycle in range(1, cycles + 1):
+        rows.append(
+            {
+                "cycle": cycle,
+                "step": "Charge",
+                "centre": 3.70 + 0.001 * cycle,
+                "amplitude_area": 5.0,
+                "reliable": True,
+            }
+        )
+        rows.append(
+            {
+                "cycle": cycle,
+                "step": "Charge",
+                "centre": 4.00 + 0.03 * (cycle % 2),
+                "amplitude_area": 5.0 * (1 + 2 * (cycle % 2)),
+                "reliable": True,
+            }
+        )
+        rows.append(
+            {
+                "cycle": cycle,
+                "step": "Charge",
+                "centre": 3.40,
+                "amplitude_area": 5.0,
+                "reliable": False,
+            }
+        )
+    reference = pd.DataFrame(
+        {"voltage": [3.70, 4.00, 3.40], "is_truncated": [False, True, False]}
+    )
+    return pd.DataFrame(rows), detect.Detection(
+        name="cell", reference_peaks={"Charge": reference}
+    )
+
+
+def test_coherence_audit() -> None:
+    components, detection = _audited()
+    audit = analyse.coherence_audit(components, detection, verbose=False)
+    assert audit["verdict"].tolist() == [
+        "coherent",
+        "NOT trend-worthy",
+        "never recovered",
+    ]
+    assert audit["pairs"].tolist() == [11, 11, 0]
+    assert audit["median_drift_mV"].iloc[0] == pytest.approx(1.0)
+    assert audit["f_drift_over_20mV"].iloc[1] == 1.0
+    assert audit["f_area_over_2x"].iloc[1] == 1.0
+    short = analyse.coherence_audit(*_audited(3), verbose=False)
+    assert short["verdict"].tolist()[:2] == ["not assessable", "not assessable"]
+    single = analyse.coherence_audit(*_audited(1), verbose=False)
+    assert single["verdict"].tolist()[0] == "never in consecutive cycles"
+    assert analyse.coherence_audit(None, detection).empty
+
+
+def test_coherence_audit_rate_changes(caplog: pytest.LogCaptureFixture) -> None:
+    """Pairs across a rate change, or touching a transition cycle, are dropped and counted."""
+    components, detection = _audited()
+    protocol = {
+        "is_variable": True,
+        "blocks": [{"cycles": range(1, 6)}, {"cycles": range(7, 13)}],
+        "transition_cycles": [6],
+    }
+    audit = analyse.coherence_audit(components, detection, rate_protocol=protocol)
+    assert audit["pairs"].tolist() == [9, 9, 0]
+    assert (
+        "[cell] : 4 consecutive-cycle pair(s) crossing a rate change excluded"
+        in caplog.text
+    )
+    assert "Fit coherence (profile broad, 36 components, 24 reliable)" in caplog.text
+    assert "TRUNCATED; NOT trend-worthy" in caplog.text
+    assert (
+        "1 coherent   0 questionable   1 NOT trend-worthy   0 not assessable   (3 peak(s) examined)"
+        in caplog.text
+    )

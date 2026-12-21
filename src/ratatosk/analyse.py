@@ -72,6 +72,7 @@ straight line, and `detect.choose_reference_cycle` can be handed the callable
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, TypedDict
 
 import numpy as np
@@ -3348,31 +3349,111 @@ def _assign_to_reference(
     return out
 
 
-def coherence_audit(
-    params_df, detection, *, profile="broad", verbose=True, rate_protocol=None
-):
+def _log_coherence(
+    name: str, coherence: pd.DataFrame, scope: str, n_cross: int
+) -> None:
     """
-    Does each peak move like a redox feature, or like a fitting artefact?
+    Log what ``coherence_audit`` found: rate-change pairs dropped, a line per peak, and the tally.
 
-    At C/10 a redox centre moves a few mV per cycle and holds its area. On P3
-    cell B the three well-behaved peaks drifted a median of 1.0, 1.3 and 4.5 mV
-    per cycle; the truncated peak drifted 15.2 mV with half its consecutive
+    Parameters
+    ----------
+    name : str
+        The dataset.
+    coherence : pd.DataFrame
+        Its result.
+    scope : str
+        What was audited, for the heading.
+    n_cross : int
+        Consecutive-cycle pairs left out for crossing a rate change.
+    """
+    if n_cross:
+        logger.info(
+            f"[{name}] : {n_cross} consecutive-cycle pair(s) crossing a rate "
+            f"change excluded — a peak that moves when the current "
+            f"changes is not drifting."
+        )
+    if coherence.empty:
+        return
+    lines = [
+        section(f"  Fit coherence ({scope})"),
+        f"    {'step':<10}{'ref V':>8}{'pairs':>7}{'median drift':>14}{'>20 mV':>9}{'area >2x':>10}  verdict",
+    ]
+    for r in coherence.to_dict("records"):
+        med = (
+            "      —"
+            if not np.isfinite(r["median_drift_mV"])
+            else f"{r['median_drift_mV']:9.1f} mV"
+        )
+        fv = (
+            "    —"
+            if not np.isfinite(r["f_drift_over_20mV"])
+            else f"{r['f_drift_over_20mV']:8.0%}"
+        )
+        fa = (
+            "     —"
+            if not np.isfinite(r["f_area_over_2x"])
+            else f"{r['f_area_over_2x']:9.0%}"
+        )
+        note = ("TRUNCATED; " if r["is_truncated"] else "") + str(r["verdict"])
+        lines.append(
+            f"    {r['step']:<10}{r['reference_voltage']:>8.3f}{r['pairs']:>7}{med:>14}{fv:>9}{fa:>10}  {note}"
+        )
+    tally = coherence["verdict"].value_counts()
+    lines.append(
+        "    "
+        + "   ".join(
+            f"{int(tally.get(k, 0))} {k}"
+            for k in ("coherent", "questionable", "NOT trend-worthy", "not assessable")
+        )
+        + f"   ({len(coherence)} peak(s) examined)"
+    )
+    logger.info(f"[{name}] : fit coherence\n" + "\n".join(lines))
+
+
+def coherence_audit(  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
+    params_df: pd.DataFrame | None,
+    detection: Detection,
+    *,
+    profile: str = "broad",
+    verbose: bool = True,
+    rate_protocol: Mapping[str, Any] | None = None,
+) -> pd.DataFrame:
+    """
+    Judge whether each peak moves like a redox feature, or like a fitting artefact.
+
+    At C/10 a redox centre moves a few mV per cycle and holds its area. On P3 cell B the three well-behaved peaks
+    drifted a median of 1.0, 1.3 and 4.5 mV per cycle; the truncated peak drifted 15.2 mV with half its consecutive
     pairs over 20 mV.
 
-    The verdict is driven by the MEDIAN drift, not by the tail fractions. An
-    earlier version used the tails and denied "coherent" to a peak drifting
-    1.4 mV per cycle because 14% of its pairs crossed 20 mV — the tails are a
-    noisy statistic on a few dozen pairs and the median is not. Tails are still
-    reported, as corroboration.
+    The verdict is driven by the MEDIAN drift, not by the tail fractions. An earlier version used the tails and denied
+    "coherent" to a peak drifting 1.4 mV per cycle because 14% of its pairs crossed 20 mV — the tails are a noisy
+    statistic on a few dozen pairs and the median is not. Tails are still reported, as corroboration.
 
-    Returns a DataFrame, one row per reference peak. It deliberately declines
-    to judge below COHERENCE_MIN_PAIRS: three consecutive pairs cannot
-    establish a trend, and saying so is more useful than a verdict.
+    Parameters
+    ----------
+    params_df : pd.DataFrame | None
+        The component table; only reliable components are judged.
+    detection : Detection
+        The detection, for its reference peaks per step.
+    profile : str
+        The profile name, for the log.
+    verbose : bool
+        Log the audit.
+    rate_protocol : Mapping[str, Any] | None
+        The cycling rate protocol. When ``is_variable``, consecutive cycles in different ``blocks`` or in
+        ``transition_cycles`` are not compared.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per reference peak: consecutive pairs, median drift, the tail fractions and the verdict. It
+        deliberately declines to judge below ``COHERENCE_MIN_PAIRS``: three consecutive pairs cannot establish a trend,
+        and saying so is more useful than a verdict. Empty without components.
     """
-    P = params_df
-    if P is None or P.empty:
+    params = params_df
+    if params is None or params.empty:
         return pd.DataFrame()
-    rel = P[P["reliable"] == True] if "reliable" in P else P
+    rel = params[params["reliable"].eq(True)] if "reliable" in params else params
     tol = COHERENCE_BAND_TOL_MV / 1000.0
 
     # A PAIR THAT CROSSES A RATE CHANGE IS NOT A PAIR. This audit compares
@@ -3390,7 +3471,7 @@ def coherence_audit(
     # So cross-block pairs are DROPPED, not counted. The peak is then judged
     # only on cycle pairs measured at the same current, which is the
     # comparison the audit was always meant to make.
-    _rate_of = {}
+    _rate_of: dict[int, int | None] = {}
     if rate_protocol and rate_protocol.get("is_variable"):
         for _bi, _b in enumerate(rate_protocol.get("blocks") or []):
             for _c in _b.get("cycles", ()):
@@ -3399,7 +3480,7 @@ def coherence_audit(
             _rate_of[int(_c)] = None
     _n_cross = 0
 
-    rows = []
+    rows: list[dict[str, Any]] = []
     for step in ("Charge", "Discharge"):
         ref = detection.reference_peaks.get(step)
         if ref is None or ref.empty:
@@ -3410,16 +3491,16 @@ def coherence_audit(
         )
         for _ri, (_, rr) in enumerate(ref.iterrows()):
             rv = float(rr["voltage"])
-            rec = dict(
-                step=step,
-                reference_voltage=rv,
-                is_truncated=bool(rr.get("is_truncated", False)),
-                pairs=0,
-                median_drift_mV=np.nan,
-                f_drift_over_20mV=np.nan,
-                f_area_over_2x=np.nan,
-                verdict="never recovered",
-            )
+            rec: dict[str, Any] = {
+                "step": step,
+                "reference_voltage": rv,
+                "is_truncated": bool(rr.get("is_truncated", False)),
+                "pairs": 0,
+                "median_drift_mV": np.nan,
+                "f_drift_over_20mV": np.nan,
+                "f_area_over_2x": np.nan,
+                "verdict": "never recovered",
+            }
             _rows = {c: i for (c, k), i in _assign.items() if k == _ri}
             if not _rows:
                 rows.append(rec)
@@ -3431,8 +3512,9 @@ def coherence_audit(
             b = _rel_step.loc[[_rows[c] for c in sorted(_rows)]].copy()
             b.index = sorted(_rows)
             cyc = list(b.index)
-            dv, ar = [], []
-            for a, c in zip(cyc, cyc[1:]):
+            steps_mv: list[float] = []
+            ratios: list[float] = []
+            for a, c in pairwise(cyc):
                 if c - a != 1:
                     continue
                 if _rate_of:
@@ -3440,16 +3522,16 @@ def coherence_audit(
                     if _ra is None or _rc is None or _ra != _rc:
                         _n_cross += 1
                         continue
-                dv.append((b.loc[c, "centre"] - b.loc[a, "centre"]) * 1000)
+                steps_mv.append((b.loc[c, "centre"] - b.loc[a, "centre"]) * 1000)
                 _ba = _area(b)
                 a0 = _ba.loc[a]
-                ar.append(_ba.loc[c] / a0 if (pd.notna(a0) and a0) else np.nan)
-            if not dv:
+                ratios.append(_ba.loc[c] / a0 if (pd.notna(a0) and a0) else np.nan)
+            if not steps_mv:
                 rec["verdict"] = "never in consecutive cycles"
                 rows.append(rec)
                 continue
-            dv = np.asarray(dv, float)
-            ar = np.asarray(ar, float)
+            dv = np.asarray(steps_mv, float)
+            ar = np.asarray(ratios, float)
             f_v = float((np.abs(dv) > COHERENCE_DRIFT_IMPLAUSIBLE_MV).mean())
             with np.errstate(invalid="ignore"):
                 f_a = float(
@@ -3460,77 +3542,33 @@ def coherence_audit(
                 )
             med = float(np.median(np.abs(dv)))
             if len(dv) < COHERENCE_MIN_PAIRS:
-                verdict = "not assessable"
+                call = "not assessable"
             elif med > COHERENCE_MEDIAN_SUSPECT_MV or f_v > 0.5 or f_a > 0.5:
-                verdict = "NOT trend-worthy"
+                call = "NOT trend-worthy"
             elif med <= COHERENCE_MEDIAN_COHERENT_MV:
-                verdict = "coherent"
+                call = "coherent"
             else:
-                verdict = "questionable"
+                call = "questionable"
             rec.update(
-                pairs=len(dv),
-                median_drift_mV=med,
-                f_drift_over_20mV=f_v,
-                f_area_over_2x=f_a,
-                verdict=verdict,
+                {
+                    "pairs": len(dv),
+                    "median_drift_mV": med,
+                    "f_drift_over_20mV": f_v,
+                    "f_area_over_2x": f_a,
+                    "verdict": call,
+                }
             )
             rows.append(rec)
 
-    C = pd.DataFrame(rows)
-    if verbose and _n_cross:
-        print(
-            f"    {_n_cross} consecutive-cycle pair(s) crossing a rate "
-            f"change excluded — a peak that moves when the current "
-            f"changes is not drifting."
+    coherence = pd.DataFrame(rows)
+    if verbose:
+        _log_coherence(
+            detection.name,
+            coherence,
+            f"profile {profile}, {len(params)} components, {len(rel)} reliable",
+            _n_cross,
         )
-    if verbose and not C.empty:
-        print(
-            "\n"
-            + section(
-                f"  Fit coherence (profile {profile}, "
-                f"{len(P)} components, {len(rel)} reliable)"
-            )
-        )
-        print(
-            f"    {'step':<10}{'ref V':>8}{'pairs':>7}{'median drift':>14}"
-            f"{'>20 mV':>9}{'area >2x':>10}  verdict"
-        )
-        for r in C.itertuples():
-            med = (
-                "      —"
-                if not np.isfinite(r.median_drift_mV)
-                else f"{r.median_drift_mV:9.1f} mV"
-            )
-            fv = (
-                "    —"
-                if not np.isfinite(r.f_drift_over_20mV)
-                else f"{r.f_drift_over_20mV:8.0%}"
-            )
-            fa = (
-                "     —"
-                if not np.isfinite(r.f_area_over_2x)
-                else f"{r.f_area_over_2x:9.0%}"
-            )
-            note = ("TRUNCATED; " if r.is_truncated else "") + r.verdict
-            print(
-                f"    {r.step:<10}{r.reference_voltage:>8.3f}{r.pairs:>7}"
-                f"{med:>14}{fv:>9}{fa:>10}  {note}"
-            )
-        tally = C["verdict"].value_counts()
-        print(
-            "    "
-            + "   ".join(
-                f"{int(tally.get(k, 0))} {k}"
-                for k in (
-                    "coherent",
-                    "questionable",
-                    "NOT trend-worthy",
-                    "not assessable",
-                )
-            )
-            + f"   ({len(C)} peak(s) examined)"
-        )
-    return C
+    return coherence
 
 
 # =============================================================================
