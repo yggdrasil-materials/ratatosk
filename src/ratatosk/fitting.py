@@ -79,6 +79,7 @@ __all__ = [
     "ExcessRegion",
     "FitJob",
     "FitSpec",
+    "ShapeCalibration",
     "_describe_band_set",
     "band_regions",
     "build_model",
@@ -2186,63 +2187,205 @@ def _resolved_shoulders(spec: FitSpec) -> dict[int, int]:
     return out
 
 
-def calibrate_shape(jobs, *, n=CALIBRATION_SAMPLE, n_jobs=None, verbose=True):
+class ShapeCalibration(TypedDict, total=False):
+    """
+    A dataset's peak shape, measured once.
+
+    Attributes
+    ----------
+    fraction : float | None
+        The mixing fraction to hold in every fit, or None to refine it per half-cycle.
+    sigma_ratio : float | None
+        The shoulder-to-parent width ratio to hold, or None to refine it per half-cycle.
+    fraction_median : float | None
+        The median mixing fraction of the sample; None if none was measurable.
+    sigma_ratio_median : float | None
+        The median shoulder ratio of the sample; None if none was measurable.
+    fraction_spread : float
+        The 10-90 percentile range of the mixing fraction; NaN if none was measurable.
+    sigma_ratio_spread : float
+        The 10-90 percentile range of the shoulder ratio; NaN if none was measurable.
+    n : int
+        Half-cycles refitted.
+    """
+
+    fraction: float | None
+    sigma_ratio: float | None
+    fraction_median: float | None
+    sigma_ratio_median: float | None
+    fraction_spread: float
+    sigma_ratio_spread: float
+    n: int
+
+
+def _median_and_spread(values: Sequence[float]) -> tuple[float | None, float]:
+    """
+    Summarise a sample by its median and its 10-90 percentile range.
+
+    Parameters
+    ----------
+    values : Sequence[float]
+        The sample.
+
+    Returns
+    -------
+    median : float | None
+        The median; None for an empty sample.
+    spread : float
+        The 10-90 range; NaN for an empty sample.
+    """
+    if not values:
+        return None, float("nan")
+    return float(np.median(values)), float(
+        np.percentile(values, 90) - np.percentile(values, 10)
+    )
+
+
+def _log_shape(
+    eta: float | None,
+    eta_spread: float,
+    n_eta: int,
+    k: float | None,
+    k_spread: float,
+    n_k: int,
+) -> None:
+    """
+    Report the calibrated peak shape and what will be done with it.
+
+    A spread of the mixing fraction near 1.0 is not a wide measurement, it is no measurement: eta is bounded [0, 1],
+    so a 10-90 range spanning the interval says the data does not constrain the peak shape at all, and that is said
+    differently from "it varies".
+
+    Parameters
+    ----------
+    eta : float | None
+        Median mixing fraction; None if not measurable.
+    eta_spread : float
+        Its 10-90 range.
+    n_eta : int
+        Half-cycles it was measured on.
+    k : float | None
+        Median shoulder ratio; None if not measurable.
+    k_spread : float
+        Its 10-90 range.
+    n_k : int
+        Half-cycles it was measured on.
+    """
+    if eta is None:
+        logger.warning(verdict("caution", "mixing fraction not measurable"))
+    else:
+        pin = "  (pinned at a bound)" if eta <= 0.02 or eta >= 0.98 else ""
+        logger.info(
+            entry(
+                "mixing fraction eta",
+                f"{eta:.3f}",
+                f"10-90 spread {eta_spread:.3f} over {n_eta} half-cycles{pin}",
+            )
+        )
+        if eta_spread <= FRACTION_SPREAD_MAX:
+            logger.info(verdict("ok", "held fixed for every fit in this dataset"))
+        elif eta_spread >= FRACTION_UNDETERMINED:
+            logger.warning(
+                verdict(
+                    "bad",
+                    f"spread {eta_spread:.2f} spans the whole allowed range — the peak shape is not determined by "
+                    "this data",
+                )
+                + "\n"
+                + bullet(
+                    "Every half-cycle refines its own eta, which is the only honest option, but the areas that result "
+                    "carry a shape parameter the curve never pinned down. Treat area TRENDS from this dataset as "
+                    "indicative; peak positions are unaffected."
+                )
+            )
+        else:
+            logger.warning(
+                verdict(
+                    "caution",
+                    f"spread {eta_spread:.2f} > {FRACTION_SPREAD_MAX} — refined per half-cycle",
+                )
+                + "\n"
+                + bullet(
+                    "The peak shape is not constant through this run, so it is not asserted to be. Area trends from "
+                    "this dataset carry that free parameter."
+                )
+            )
+    if k is not None:
+        pin = "  (pinned at a bound)" if k >= 0.98 else ""
+        logger.info(
+            entry(
+                "shoulder ratio k",
+                f"{k:.3f}",
+                f"10-90 spread {k_spread:.3f} over {n_k} half-cycles{pin}",
+            )
+        )
+        if k_spread <= SIGMA_RATIO_SPREAD_MAX:
+            logger.info(verdict("ok", "held fixed"))
+        else:
+            logger.warning(
+                verdict(
+                    "caution",
+                    f"spread > {SIGMA_RATIO_SPREAD_MAX} — refined per half-cycle",
+                )
+            )
+
+
+def calibrate_shape(
+    jobs: Sequence[FitJob],
+    *,
+    n: int = CALIBRATION_SAMPLE,
+    n_jobs: int | None = None,
+    verbose: bool = True,
+) -> ShapeCalibration:
     """
     Measure this dataset's peak SHAPE once, so no cycle has to re-decide it.
 
-    `jobs` is the production list of (voltage, dqdv, spec, key). An evenly
-    spaced sample is refitted with the mixing fraction and the shoulder ratio
-    FREE, and the median of each is returned:
+    An evenly spaced sample is refitted with the mixing fraction and the shoulder ratio FREE, and the median of each is
+    held for every production fit — one or two parameters lighter, with the shape held at what the data said it was
+    rather than at whatever each cycle's optimiser preferred — unless its 10-90 spread is too wide to assert
+    (``FRACTION_SPREAD_MAX``, ``SIGMA_RATIO_SPREAD_MAX``) or per-half-cycle refinement is switched on
+    (``REFINE_FRACTION_PER_HALF_CYCLE``, ``REFINE_SIGMA_RATIO_PER_HALF_CYCLE``).
 
-        {"fraction": eta, "sigma_ratio": k, "fraction_spread": ...,
-         "sigma_ratio_spread": ..., "n": ...}
+    The SPREAD is the number to look at: a wide one means the shape genuinely varies through the run, and fixing it is
+    then a modelling decision that should be made deliberately rather than a tidy-up. On the LTO triplicate eta spreads
+    0.63-0.72, so every LTO run refines eta per half-cycle and says so; on LTO cell A charge the unattributed charge
+    tracks eta at r = -0.935 across ten cycles, from +1.0% of the cell's charge at eta = 0.41 to -6.0% at eta = 1.00.
 
-    Pass those back through `spec_for_profile(..., fraction=eta,
-    sigma_ratio=k)` and every production fit is one or two parameters lighter,
-    with the shape held at what the data said it was rather than at whatever
-    each cycle's optimiser preferred.
+    Parameters
+    ----------
+    jobs : Sequence[FitJob]
+        The production list of ``(voltage, dqdv, spec, key)``.
+    n : int
+        Half-cycles in the sample.
+    n_jobs : int | None
+        Workers for the sample fits; see `fit_many`.
+    verbose : bool
+        Whether to log the sample, the shape and what will be done with it.
 
-    The SPREAD is returned as well as the median, and it is the number to
-    look at: a wide one means the shape genuinely varies through the run, and
-    fixing it is then a modelling decision that should be made deliberately
-    rather than a tidy-up.
-
-    THE FIGURE THAT USED TO BE HERE WAS STALE. This said "on the LTO
-    triplicate it is 0.1-0.2"; re-measured at 1.9.0.56 it is 0.63-0.72, so
-    every LTO run refines eta per half-cycle and says so. Measured with the
-    cubic baseline restored it is 0.68-0.79 -- WIDER, not narrower, so this is
-    not something removing the baseline caused. eta on a sharp two-phase peak
-    is simply not well determined by these data, and the calibration is right
-    to decline to assert it.
-
-    What that costs is visible in the capacity accounting. On LTO cell A
-    charge the unattributed charge tracks eta at r = -0.935 across ten cycles:
-    the higher the Lorentzian fraction, the further the wings reach and the
-    more the single component over-covers, from +1.0% of the cell's charge at
-    eta = 0.41 to -6.0% at eta = 1.00. Before 1.9.0.56 a polynomial absorbed
-    that and nobody could see it.
-
-    Returns None for either quantity the sample could not measure — no
-    shoulders in the dataset, or nothing converged.
+    Returns
+    -------
+    ShapeCalibration
+        The values to hold (None for either the sample could not measure — no shoulders in the dataset, or nothing
+        converged — or that is to be refined), the medians, the spreads and the sample size. Without jobs only the
+        held values, the spreads and the size.
     """
     if not jobs:
-        return dict(
-            fraction=None,
-            sigma_ratio=None,
-            n=0,
-            fraction_spread=float("nan"),
-            sigma_ratio_spread=float("nan"),
-        )
+        return {
+            "fraction": None,
+            "sigma_ratio": None,
+            "n": 0,
+            "fraction_spread": float("nan"),
+            "sigma_ratio_spread": float("nan"),
+        }
     idx = np.linspace(0, len(jobs) - 1, min(int(n), len(jobs)))
     sample = [jobs[i] for i in sorted(set(idx.round().astype(int).tolist()))]
-    # Free BOTH, whatever the module defaults say: this is the measurement
-    # those defaults are supposed to be based on.
+    # Free BOTH, whatever the module defaults say: this is the measurement those defaults are supposed to be based on.
     free = [
         (v, y, spec.replace(fraction=None, sigma_ratio=None), k)
         for (v, y, spec, k) in sample
     ]
     if verbose:
-        print(
+        logger.info(
             entry(
                 "sample",
                 f"{len(free)} of {len(jobs)}",
@@ -2257,8 +2400,7 @@ def calibrate_shape(jobs, *, n=CALIBRATION_SAMPLE, n_jobs=None, verbose=True):
             continue
         e = r.get("shared_fraction", np.nan)
         if not np.isfinite(e):
-            # One component: no shared eta was created, so read the
-            # component's own.
+            # One component: no shared eta was created, so read the component's own.
             comps = r.get("components", [])
             e = comps[0]["fraction"] if len(comps) == 1 else np.nan
         if np.isfinite(e):
@@ -2267,98 +2409,21 @@ def calibrate_shape(jobs, *, n=CALIBRATION_SAMPLE, n_jobs=None, verbose=True):
         if np.isfinite(kk):
             ks.append(float(kk))
 
-    def _med(xs):
-        return (
-            (float(np.median(xs)), float(np.percentile(xs, 90) - np.percentile(xs, 10)))
-            if xs
-            else (None, float("nan"))
-        )
-
-    eta, eta_sp = _med(etas)
-    k, k_sp = _med(ks)
+    eta, eta_sp = _median_and_spread(etas)
+    k, k_sp = _median_and_spread(ks)
     eta_ok = eta is not None and eta_sp <= FRACTION_SPREAD_MAX
     k_ok = k is not None and k_sp <= SIGMA_RATIO_SPREAD_MAX
     if verbose:
-        if eta is None:
-            print(verdict("caution", "mixing fraction not measurable"))
-        else:
-            _pin = "  (pinned at a bound)" if eta <= 0.02 or eta >= 0.98 else ""
-            print(
-                entry(
-                    "mixing fraction eta",
-                    f"{eta:.3f}",
-                    f"10-90 spread {eta_sp:.3f} over {len(etas)} half-cycles{_pin}",
-                )
-            )
-            if eta_ok:
-                print(verdict("ok", "held fixed for every fit in this dataset"))
-            elif eta_sp >= FRACTION_UNDETERMINED:
-                # A SPREAD OF ~1.0 IS NOT A WIDE MEASUREMENT, it is no
-                # measurement: eta is bounded [0, 1], so a 10-90 range that
-                # spans the whole interval says the data does not constrain
-                # the peak shape at all. That is a different statement from
-                # "it varies", and it used to print the same verdict as a
-                # spread of 0.375.
-                print(
-                    verdict(
-                        "bad",
-                        f"spread {eta_sp:.2f} spans the whole "
-                        f"allowed range — the peak shape is not "
-                        f"determined by this data",
-                    )
-                )
-                print(
-                    bullet(
-                        "Every half-cycle refines its own eta, which is "
-                        "the only honest option, but the areas that "
-                        "result carry a shape parameter the curve never "
-                        "pinned down. Treat area TRENDS from this "
-                        "dataset as indicative; peak positions are "
-                        "unaffected."
-                    )
-                )
-            else:
-                print(
-                    verdict(
-                        "caution",
-                        f"spread {eta_sp:.2f} > "
-                        f"{FRACTION_SPREAD_MAX} — refined "
-                        f"per half-cycle",
-                    )
-                )
-                print(
-                    bullet(
-                        "The peak shape is not constant through this "
-                        "run, so it is not asserted to be. Area trends "
-                        "from this dataset carry that free parameter."
-                    )
-                )
-        if k is not None:
-            _pin = "  (pinned at a bound)" if k >= 0.98 else ""
-            print(
-                entry(
-                    "shoulder ratio k",
-                    f"{k:.3f}",
-                    f"10-90 spread {k_sp:.3f} over {len(ks)} half-cycles{_pin}",
-                )
-            )
-            print(
-                verdict("ok", "held fixed")
-                if k_ok
-                else verdict(
-                    "caution",
-                    f"spread > {SIGMA_RATIO_SPREAD_MAX} — refined per half-cycle",
-                )
-            )
-    return dict(
-        fraction=(eta if eta_ok and not REFINE_FRACTION_PER_HALF_CYCLE else None),
-        sigma_ratio=(k if k_ok and not REFINE_SIGMA_RATIO_PER_HALF_CYCLE else None),
-        fraction_median=eta,
-        sigma_ratio_median=k,
-        fraction_spread=eta_sp,
-        sigma_ratio_spread=k_sp,
-        n=len(res),
-    )
+        _log_shape(eta, eta_sp, len(etas), k, k_sp, len(ks))
+    return {
+        "fraction": (eta if eta_ok and not REFINE_FRACTION_PER_HALF_CYCLE else None),
+        "sigma_ratio": (k if k_ok and not REFINE_SIGMA_RATIO_PER_HALF_CYCLE else None),
+        "fraction_median": eta,
+        "sigma_ratio_median": k,
+        "fraction_spread": eta_sp,
+        "sigma_ratio_spread": k_sp,
+        "n": len(res),
+    }
 
 
 def build_model(voltage, dqdv, spec: FitSpec):

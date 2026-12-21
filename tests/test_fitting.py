@@ -540,3 +540,131 @@ def test_resolved_shoulders_short_tuple() -> None:
     spec = fitting.FitSpec([3.3, 3.4, 3.5])
     spec.shoulder_of = (None, 0)
     assert fitting._resolved_shoulders(spec) == {1: 0}
+
+
+def _shoulder_jobs(n_cycles: int = 4) -> list[fitting.FitJob]:
+    """
+    Build fit jobs of a peak with a shoulder on its flank and a second peak.
+
+    Parameters
+    ----------
+    n_cycles : int
+        Number of charge half-cycles.
+
+    Returns
+    -------
+    list[fitting.FitJob]
+        The jobs.
+    """
+    curve = (
+        50.0 * np.exp(-0.5 * ((GRID - 3.4) / 0.03) ** 2)
+        + 15.0 * np.exp(-0.5 * ((GRID - 3.46) / 0.015) ** 2)
+        + 30.0 * np.exp(-0.5 * ((GRID - 3.8) / 0.03) ** 2)
+    )
+    peaks = pd.DataFrame(
+        {"voltage": [3.4, 3.46, 3.8], "is_shoulder": [False, True, False]}
+    )
+    spec = fitting.spec_for_profile(peaks, "broad")
+    return [(GRID, curve, spec, (cycle, "Charge")) for cycle in range(1, n_cycles + 1)]
+
+
+def test_calibrate_shape(caplog: pytest.LogCaptureFixture) -> None:
+    shape = fitting.calibrate_shape(_shoulder_jobs(), n=3)
+    assert shape["n"] == 3
+    assert shape["fraction_median"] is not None
+    assert shape["sigma_ratio_median"] is not None
+    assert shape["fraction_spread"] == pytest.approx(0.0, abs=1e-6)
+    assert shape["sigma_ratio_spread"] == pytest.approx(0.0, abs=1e-6)
+    assert shape["fraction"] == (
+        None if fitting.REFINE_FRACTION_PER_HALF_CYCLE else shape["fraction_median"]
+    )
+    assert shape["sigma_ratio"] == (
+        None
+        if fitting.REFINE_SIGMA_RATIO_PER_HALF_CYCLE
+        else shape["sigma_ratio_median"]
+    )
+    assert "3 of 4" in caplog.text
+    assert "mixing fraction eta" in caplog.text
+
+
+def test_calibrate_shape_nothing() -> None:
+    shape = fitting.calibrate_shape([], verbose=False)
+    assert (shape["fraction"], shape["sigma_ratio"], shape["n"]) == (None, None, 0)
+    assert np.isnan(shape["fraction_spread"])
+    assert np.isnan(shape["sigma_ratio_spread"])
+
+
+def test_median_and_spread() -> None:
+    median, spread = fitting._median_and_spread([float(x) for x in range(11)])
+    assert (median, spread) == (5.0, pytest.approx(8.0))
+    median, spread = fitting._median_and_spread([])
+    assert median is None
+    assert np.isnan(spread)
+
+
+def _said(caplog: pytest.LogCaptureFixture) -> str:
+    """
+    Read what was logged with the line wrapping undone.
+
+    Parameters
+    ----------
+    caplog : pytest.LogCaptureFixture
+        The captured log.
+
+    Returns
+    -------
+    str
+        The text with every run of whitespace a single space.
+    """
+    return " ".join(caplog.text.split())
+
+
+@pytest.mark.parametrize(
+    ("eta", "eta_spread", "expected"),
+    [
+        pytest.param(
+            None, float("nan"), "mixing fraction not measurable", id="not measurable"
+        ),
+        pytest.param(0.5, 0.0, "held fixed for every fit in this dataset", id="held"),
+        pytest.param(0.99, 0.0, "(pinned at a bound)", id="pinned"),
+        pytest.param(
+            0.5,
+            0.99,
+            "the peak shape is not determined by this data",
+            id="undetermined",
+        ),
+        pytest.param(
+            0.5,
+            fitting.FRACTION_SPREAD_MAX + 0.01,
+            "refined per half-cycle",
+            id="varies",
+        ),
+    ],
+)
+def test_log_shape_fraction(
+    eta: float | None,
+    eta_spread: float,
+    expected: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fitting._log_shape(eta, eta_spread, 8, None, float("nan"), 0)
+    assert expected in _said(caplog)
+    assert "shoulder ratio" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("k_spread", "expected"),
+    [
+        pytest.param(0.0, "held fixed", id="held"),
+        pytest.param(
+            fitting.SIGMA_RATIO_SPREAD_MAX + 0.01, "refined per half-cycle", id="varies"
+        ),
+    ],
+)
+def test_log_shape_ratio(
+    k_spread: float, expected: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    fitting._log_shape(None, float("nan"), 0, 0.99, k_spread, 8)
+    assert "shoulder ratio k" in caplog.text
+    assert "(pinned at a bound)" in _said(caplog)
+    assert expected in _said(caplog)
