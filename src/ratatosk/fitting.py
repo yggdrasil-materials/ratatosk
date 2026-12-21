@@ -3969,49 +3969,71 @@ def release_workers(*, verbose: bool = False) -> bool:
     return True
 
 
-def plan_workers(jobs, *, n_jobs=None, calibrate=3, verbose=True):
+def plan_workers(
+    jobs: Sequence[FitJob],
+    *,
+    n_jobs: int | None = None,
+    calibrate: int = 3,
+    verbose: bool = True,
+) -> tuple[int, list[FitResult], float]:
     """
     Decide serially-or-parallel by measuring, and say which and why.
 
-    Returns (n_workers, calibration_results, estimate_seconds). The calibration
-    fits are real results and are reused, never thrown away.
+    The first ``calibrate`` jobs are fitted and timed, the total is estimated (weighted by peak count: a 6-peak fit is
+    not a 2-peak fit), and workers are spawned only if the estimate clears ``PARALLEL_MIN_SECONDS``. The pool is then
+    held to whichever is smallest of the cores, ``PARALLEL_MAX_WORKERS`` and what free memory affords
+    (`memory_budget_workers`) — the last is what stops the kernel dying.
+
+    Parameters
+    ----------
+    jobs : Sequence[FitJob]
+        The fits to run.
+    n_jobs : int | None
+        The most processes to use; every core but one when None.
+    calibrate : int
+        Jobs fitted serially to time.
+    verbose : bool
+        Whether to log the decision.
+
+    Returns
+    -------
+    n_workers : int
+        One to fit serially.
+    calibration_results : list[FitResult]
+        The calibration fits, which are real results and are reused, never thrown away; empty where none were run.
+    estimate_seconds : float
+        The estimated serial time; zero where nothing was timed.
     """
     budget = _cpu_budget(n_jobs)
     if len(jobs) <= calibrate or budget == 1:
         if verbose:
-            print(
+            logger.info(
                 f"  fitting {len(jobs)} half-cycle(s) serially "
                 f"({'too few to parallelise' if budget > 1 else 'one core'})"
             )
         return 1, [], 0.0
 
-    done, elapsed = [], 0.0
+    done: list[FitResult] = []
+    elapsed = 0.0
     for v, y, spec, key in jobs[:calibrate]:
         t = time.perf_counter()
         done.append(fit_half_cycle(v, y, spec, key=key))
         elapsed += time.perf_counter() - t
 
     per = elapsed / max(len(done), 1)
-    # Weight by peak count: a 6-peak fit is not a 2-peak fit.
     n_cal = np.mean([len(j[2].centres) for j in jobs[:calibrate]]) or 1
     n_all = np.mean([len(j[2].centres) for j in jobs]) or 1
-    estimate = per * len(jobs) * (n_all / n_cal)
+    estimate = float(per * len(jobs) * (n_all / n_cal))
 
     if estimate < PARALLEL_MIN_SECONDS:
         if verbose:
-            print(
-                f"  fitting {len(jobs)} half-cycle(s) serially — estimated "
-                f"{estimate:.0f} s, below the {PARALLEL_MIN_SECONDS:.0f} s "
-                f"floor where a worker pool repays its start-up"
+            logger.info(
+                f"  fitting {len(jobs)} half-cycle(s) serially — estimated {estimate:.0f} s, below the "
+                f"{PARALLEL_MIN_SECONDS:.0f} s floor where a worker pool repays its start-up"
             )
         return 1, done, estimate
 
     workers = min(budget, len(jobs) - len(done))
-
-    # --- and now the part that stops the kernel dying ----------------------
-    # Everything above is a time argument. A worker also costs its imports —
-    # measured at 181 MB, and more on Windows — and the old code spent that
-    # `cpu_count - 1` times without ever asking whether the machine had it.
     capped_by = None
     if workers > PARALLEL_MAX_WORKERS:
         workers, capped_by = PARALLEL_MAX_WORKERS, "the ceiling"
@@ -4019,29 +4041,26 @@ def plan_workers(jobs, *, n_jobs=None, calibrate=3, verbose=True):
     if mem_n is not None and mem_n < workers:
         if mem_n < 1:
             if verbose:
-                print(
-                    f"  fitting {len(jobs)} half-cycle(s) serially — "
-                    f"{why}, which is not enough for one worker. This will "
-                    f"be slow; closing something would make it faster."
+                logger.warning(
+                    f"  fitting {len(jobs)} half-cycle(s) serially — {why}, which is not enough for one worker. This "
+                    "will be slow; closing something would make it faster."
                 )
             return 1, done, estimate
         workers, capped_by = mem_n, "free memory"
 
     if verbose:
-        print(
-            f"  fitting {len(jobs)} half-cycle(s) on {workers} worker(s) — "
-            f"estimated {estimate:.0f} s serial, {estimate / workers:.0f} s "
-            f"parallel"
+        logger.info(
+            f"  fitting {len(jobs)} half-cycle(s) on {workers} worker(s) — estimated {estimate:.0f} s serial, "
+            f"{estimate / workers:.0f} s parallel"
         )
         if capped_by == "free memory":
-            print(f"      held to {workers} by memory, not cores: {why}")
+            logger.info(f"      held to {workers} by memory, not cores: {why}")
         elif capped_by == "the ceiling":
-            print(
-                f"      held to the {PARALLEL_MAX_WORKERS}-worker ceiling "
-                f"({budget} cores available); {why}"
+            logger.info(
+                f"      held to the {PARALLEL_MAX_WORKERS}-worker ceiling ({budget} cores available); {why}"
             )
         elif mem_n is not None:
-            print(f"      {why} — room for {mem_n}")
+            logger.info(f"      {why} — room for {mem_n}")
     return workers, done, estimate
 
 

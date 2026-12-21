@@ -1365,3 +1365,47 @@ def test_release_workers_nothing_released(
 ) -> None:
     monkeypatch.setattr(fitting.reusable_executor, "_executor", pool)
     assert not fitting.release_workers()
+
+
+def test_plan_workers_serial(caplog: pytest.LogCaptureFixture) -> None:
+    jobs = _shoulder_jobs(6)
+    assert fitting.plan_workers(jobs[:3], n_jobs=4) == (1, [], 0.0)
+    assert "too few to parallelise" in caplog.text
+    assert fitting.plan_workers(jobs, n_jobs=1, verbose=False) == (1, [], 0.0)
+    workers, done, estimate = fitting.plan_workers(jobs, n_jobs=4)
+    assert workers == 1
+    assert [r["key"] for r in done] == [(1, "Charge"), (2, "Charge"), (3, "Charge")]
+    assert 0 < estimate < fitting.PARALLEL_MIN_SECONDS
+    assert "below the 60 s floor" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("budget", "memory", "workers", "said"),
+    [
+        pytest.param((None, "memory unread"), None, 3, "on 3 worker(s)", id="cores"),
+        pytest.param((1, "1.0 GB free"), None, 1, "held to 1 by memory", id="memory"),
+        pytest.param(
+            (0, "0.1 GB free"), None, 1, "not enough for one worker", id="no memory"
+        ),
+        pytest.param(
+            (50, "9 GB free"), 2, 2, "held to the 2-worker ceiling", id="ceiling"
+        ),
+        pytest.param((50, "9 GB free"), None, 3, "room for 50", id="room"),
+    ],
+)
+def test_plan_workers_parallel(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    budget: tuple[int | None, str],
+    memory: int | None,
+    workers: int,
+    said: str,
+) -> None:
+    monkeypatch.setattr(fitting, "PARALLEL_MIN_SECONDS", 0.0)
+    monkeypatch.setattr(fitting, "memory_budget_workers", lambda: budget)
+    if memory is not None:
+        monkeypatch.setattr(fitting, "PARALLEL_MAX_WORKERS", memory)
+    planned, done, _estimate = fitting.plan_workers(_shoulder_jobs(6), n_jobs=4)
+    assert planned == workers
+    assert len(done) == 3
+    assert said in caplog.text
