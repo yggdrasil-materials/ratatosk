@@ -582,13 +582,17 @@ def test_step_direction(
     assert classes.step_direction(df, step, labels_swapped=labels_swapped) == expected
 
 
-def test_dataset_wrappers(make_dataset) -> None:
-    """The `Dataset` private wrappers delegate to the dataframe-based functions."""
+def test_dataset_accessors(make_dataset) -> None:
+    """The `Dataset` accessor methods delegate to the dataframe-based functions."""
     rows = make_rows(cycle=1, step="Charge", voltages=[3.0, 3.2]) + make_rows(
         cycle=1, step="Discharge", voltages=[3.2, 3.0]
     )
     ds = make_dataset(rows)
     assert ds.half_cycle_keys() == [(1, "Charge"), (1, "Discharge")]
+    assert list(ds.half_cycles()) == ds.half_cycle_keys()
+    pd.testing.assert_frame_equal(
+        ds.half_cycles()[(1, "Charge")], ds.half_cycle(1, "Charge")
+    )
     assert ds.half_cycle(1, "Charge")["Voltage"].tolist() == [3.0, 3.2]
     assert list(ds.half_cycle(9, "Charge").columns) == list(ds.clean_df.columns)
     assert ds.step_direction(1, "Discharge") == -1.0

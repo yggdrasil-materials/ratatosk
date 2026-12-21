@@ -10,8 +10,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from pydantic_settings.sources import InitSettingsSource
 
 import numpy as np
@@ -740,9 +738,7 @@ class Dataset(BaseModel):
         default_factory=Parameters,
         title="User specified parameters, if not specified defaults are loaded.",
     )
-    # Add cleaning functions as private attributes
-    _clean_fn: Callable = PrivateAttr()
-    _half_cycles_fn: Callable = PrivateAttr()
+    # The half-cycles of `clean_df`, split once; read through the accessor methods.
     _half_cycle_cache: dict[tuple[int, str], pd.DataFrame] = PrivateAttr(
         default_factory=dict
     )
@@ -751,11 +747,12 @@ class Dataset(BaseModel):
 
     def model_post_init(self, context, /) -> None:  # noqa: ARG002
         """
-        Derive attributes from the data and bind the processing functions to this dataset.
+        Derive attributes from the data.
 
-        The checksum, cleaned dataframe and half-cycle mapping are calculated once. The private attributes (`_clean_fn`,
-        `_half_cycles_fn`, `_extract_cycle_step_fn`, ...) are thin wrappers that call the module-level dataframe-based
-        functions with this dataset's data, so those functions can also be used and tested on plain dataframes.
+        The checksum, cleaned dataframe and half-cycle mapping are calculated once. The accessor methods
+        (`half_cycles`, `half_cycle`, `half_cycle_keys`, `step_direction`, `capacity`, `record_spacing_mv`) call the
+        module-level dataframe-based functions with this dataset's data, so those functions can also be used and tested
+        on plain dataframes.
 
         Parameters
         ----------
@@ -765,9 +762,6 @@ class Dataset(BaseModel):
         self.source_sha256 = file_sha256(self.source_path)
         self.clean_df = clean(df=self.df, required_cols=self._required_cols)
         self._half_cycle_cache = half_cycles(self.clean_df)
-        # Thin wrappers binding this dataset's data to the dataframe-based functions.
-        self._clean_fn = lambda: self.clean_df
-        self._half_cycles_fn = lambda: self._half_cycle_cache
         logger.info(f"[{self.name}] Dataset cleaned.")
         self.theoretical_capacity = self.parameters.theoretical_capacity
         self.theoretical_charge = self.parameters.theoretical_charge
@@ -775,6 +769,17 @@ class Dataset(BaseModel):
         self.voltage.limit_lower_v_from_file = self.meta.get("voltage_lower_V")
         self.voltage.limit_upper_v_from_file = self.meta.get("voltage_upper_V")
         self.cycle_count = self.meta.get("cycle_count")
+
+    def half_cycles(self) -> dict[tuple[int, str], pd.DataFrame]:
+        """
+        Get every half-cycle's cleaned records.
+
+        Returns
+        -------
+        dict[tuple[int, str], pd.DataFrame]
+            Records keyed by ``(cycle, step)``, each in acquisition order; from `half_cycles`.
+        """
+        return self._half_cycle_cache
 
     def half_cycle(self, cycle: int, step: str) -> pd.DataFrame:
         """
