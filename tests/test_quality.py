@@ -417,3 +417,84 @@ def test_describe_resolvability_unknowns() -> None:
     assert "closure interval" not in text
     assert "charge named" not in text
     assert "mechanism" not in text
+
+
+@pytest.mark.parametrize(
+    (
+        "shoulder_fraction",
+        "interval",
+        "n_primaries",
+        "n_components",
+        "mechanism",
+        "said",
+    ),
+    [
+        pytest.param(
+            0.0,
+            0.01,
+            1,
+            1,
+            quality.MECHANISM_TWO_PHASE,
+            "one resolved feature",
+            id="two-phase",
+        ),
+        pytest.param(
+            0.1,
+            0.05,
+            4,
+            4,
+            quality.MECHANISM_MULTI_TRANSITION,
+            "4 resolved features",
+            id="transitions",
+        ),
+        pytest.param(
+            None,
+            None,
+            None,
+            None,
+            quality.MECHANISM_MULTI_TRANSITION,
+            "several resolved",
+            id="unknown",
+        ),
+        pytest.param(
+            0.0,
+            0.5,
+            4,
+            4,
+            quality.MECHANISM_MULTI_TRANSITION,
+            "each one a peak",
+            id="wide interval",
+        ),
+        pytest.param(
+            0.5,
+            0.4,
+            2,
+            5,
+            quality.MECHANISM_MIXED,
+            "2 resolved maxima remain",
+            id="mixed",
+        ),
+        pytest.param(
+            0.9,
+            0.4,
+            0,
+            5,
+            quality.MECHANISM_SOLID_SOLUTION,
+            "no resolved maximum",
+            id="solid solution",
+        ),
+    ],
+)
+def test_classify_mechanism(
+    shoulder_fraction: float | None,
+    interval: float | None,
+    n_primaries: int | None,
+    n_components: int | None,
+    mechanism: str,
+    said: str,
+) -> None:
+    call, reason = quality.classify_mechanism(
+        shoulder_fraction, interval, n_primaries=n_primaries, n_components=n_components
+    )
+    assert call == mechanism
+    assert said in reason

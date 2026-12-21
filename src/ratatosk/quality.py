@@ -1286,16 +1286,41 @@ MECHANISM_MODEL: dict[str, MechanismModel] = {
 
 
 def classify_mechanism(
-    shoulder_fraction, closure_interval, *, n_primaries=None, n_components=None
-):
-    """Which redox mechanism is this curve, and therefore which model?
+    shoulder_fraction: float | None,
+    interval: float | None,
+    *,
+    n_primaries: int | None = None,
+    n_components: int | None = None,
+) -> tuple[str, str]:
+    """
+    Decide which redox mechanism produced this curve, and therefore which model fits it.
 
-    Returns `(mechanism, reason)`. Both inputs come from
-    `assess_resolvability`, which measures them on the reference cycle before
-    any full fitting is committed to.
+    THE SHOULDER FRACTION DECIDES THE MECHANISM; THE CLOSURE INTERVAL DECIDES WHETHER THE ANSWER IS QUOTABLE. Below
+    ``MECHANISM_SHOULDER_FRACTION`` the components are resolved peaks: one or two (``MECHANISM_TWO_PHASE_MAX_COMPONENTS``)
+    is a two-phase transition, more a series of transitions. Above it the curve is a solid-solution envelope, MIXED if
+    resolved maxima remain on it. The interval no longer gates the mechanism: NNM cell B has 0% shoulders and was once
+    called a solid solution because its interval came in a whisker over the threshold.
+
+    Parameters
+    ----------
+    shoulder_fraction : float | None
+        The share of the reference's detected components that are shoulders; unknown counts as resolved.
+    interval : float | None
+        The reference's closure interval, quoted in the reason.
+    n_primaries : int | None
+        The reference's components that are not shoulders.
+    n_components : int | None
+        The reference's components per half-cycle.
+
+    Returns
+    -------
+    mechanism : str
+        One of the ``MECHANISM_*`` constants.
+    reason : str
+        Why, as a sentence.
     """
     sf = float(shoulder_fraction) if shoulder_fraction is not None else np.nan
-    ci = float(closure_interval) if closure_interval is not None else np.nan
+    ci = float(interval) if interval is not None else np.nan
 
     # THE SHOULDER FRACTION DECIDES THE MECHANISM; THE CLOSURE INTERVAL
     # DECIDES WHETHER THE ANSWER IS QUOTABLE. Two different questions, and
@@ -1317,15 +1342,19 @@ def classify_mechanism(
         if _few:
             return (
                 MECHANISM_TWO_PHASE,
-                f"one resolved feature ({n_components} component(s)) and "
-                f"no shoulders to speak of ({sf:.0%}): a two-phase "
-                f"transition at a fixed potential",
+                (
+                    f"one resolved feature ({n_components} component(s)) and "
+                    f"no shoulders to speak of ({sf:.0%}): a two-phase "
+                    f"transition at a fixed potential"
+                ),
             )
         return (
             MECHANISM_MULTI_TRANSITION,
-            f"{n_components if n_components is not None else 'several'} "
-            f"resolved features and only {sf:.0%} of them bends on a "
-            f"flank: a series of distinct transitions, each one a peak",
+            (
+                f"{n_components if n_components is not None else 'several'} "
+                f"resolved features and only {sf:.0%} of them bends on a "
+                f"flank: a series of distinct transitions, each one a peak"
+            ),
         )
 
     # Not resolved as a set of peaks. Is there still a transition in there?
@@ -1333,16 +1362,20 @@ def classify_mechanism(
     if _has_peaks:
         return (
             MECHANISM_MIXED,
-            f"{sf:.0%} of the components are bends on a flank and the "
-            f"split moves by {ci:.2f} with the baseline — a solid-solution "
-            f"envelope — but {n_primaries} resolved maxima remain, so a "
-            f"transition sits on top of it. Bands AND peaks",
+            (
+                f"{sf:.0%} of the components are bends on a flank and the "
+                f"split moves by {ci:.2f} with the baseline — a solid-solution "
+                f"envelope — but {n_primaries} resolved maxima remain, so a "
+                f"transition sits on top of it. Bands AND peaks"
+            ),
         )
     return (
         MECHANISM_SOLID_SOLUTION,
-        f"{sf:.0%} of the components are bends on a flank and the split "
-        f"moves by {ci:.2f} with the baseline, with no resolved maximum "
-        f"left: a continuum of site energies, and no peaks to find in it",
+        (
+            f"{sf:.0%} of the components are bends on a flank and the split "
+            f"moves by {ci:.2f} with the baseline, with no resolved maximum "
+            f"left: a continuum of site energies, and no peaks to find in it"
+        ),
     )
 
 
