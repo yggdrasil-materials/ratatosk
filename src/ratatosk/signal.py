@@ -1,37 +1,30 @@
 """
-Q, V, I, t  ->  a dQ/dV curve, and whether it can be trusted.
+Turn Q, V, I and t into a dQ/dV curve, and record whether it can be trusted.
 
-What is ported and what is new
-------------------------------
-PORTED VERBATIM from 1.8.7 Module 1, extracted programmatically rather than
-retyped, because 1.9.0 must reproduce every fitted value bit for bit:
+Two paths build the curve: the histogram path (`histogram_dqdv`, the default) bins the charge each record carried by
+voltage and needs no derivative; the derivative path cleans the cycler's own dQ/dV column by sorting, rebinning,
+despiking and smoothing it. `half_cycle_report` runs either on one half-cycle and records what was measured on the way.
 
-    classify_dqdv_profile   auto_preprocess_params   remove_spikes
-    smooth_dqdv             rebin_dqdv               _strip_cv_hold
+Notes
+-----
+PORTED VERBATIM from 1.8.7 Module 1, extracted programmatically rather than retyped, because 1.9.0 must reproduce
+every fitted value bit for bit: `classify_dqdv_profile`, `auto_preprocess_params`, `remove_spikes`, `smooth_dqdv`,
+`rebin_dqdv` and `strip_cv_hold`.
 
-NEW, and measurement only — nothing here changes a processed curve:
+NEW, and measurement only — nothing here changes a processed curve: `reversals` inventories every contiguous run where
+the potential moves against the applied current (how much charge passed, over what voltage band, at what current), and
+`half_cycle_report` assembles that per half-cycle.
 
-    reversals()             every contiguous run where the potential moves
-                            against the applied current: how much charge
-                            passed, over what voltage band, at what current
-    half_cycle_report()     assembles the above per half-cycle
-
-Why reversals are inventoried rather than judged
-------------------------------------------------
-dQ/dV < 0 during charge means dV/dt < 0: the potential is moving backwards
-while current flows. Three different things do that, and 1.8.x conflated them
-under one threshold:
-
-    at a redox peak, at full current, every cycle   a two-phase plateau
-    at the voltage limit, current tapering          a constant-voltage hold
-    away from any peak, at full current, sporadic   charge going elsewhere
-
-Only the third is a fault. Telling them apart needs the peak list, which lives
-downstream — so this module measures, records where and how much, and leaves
-the classification to `analyse`. The numbers it records are the ones that
-distinguish the three: on the P3 cells a healthy half-cycle passes 0 mAh/g
-backwards at full current away from a peak, and a sick one passes 34-103.
+Reversals are inventoried rather than judged. dQ/dV < 0 during charge means dV/dt < 0: the potential is moving
+backwards while current flows. Three different things do that, and 1.8.x conflated them under one threshold: at a redox
+peak, at full current, every cycle (a two-phase plateau); at the voltage limit with the current tapering (a
+constant-voltage hold); and away from any peak, at full current, sporadically (charge going elsewhere). Only the third
+is a fault. Telling them apart needs the peak list, which lives downstream — so this module measures, records where and
+how much, and leaves the classification to `analyse`. On the P3 cells a healthy half-cycle passes 0 mAh/g backwards at
+full current away from a peak, and a sick one passes 34-103.
 """
+
+# pylint: disable=too-many-lines
 
 from __future__ import annotations
 
