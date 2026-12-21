@@ -1,0 +1,76 @@
+{
+ "efficiency": {
+  "1": 52.35614992081648,
+  "2": 87.43199462069808,
+  "3": 90.37512980269989,
+  "4": 92.41764225428805,
+  "5": 93.96802841918294,
+  "6": 95.04716981132076,
+  "7": 95.68755704289626,
+  "8": 96.0936276812275,
+  "9": 96.44951401719013,
+  "10": 96.5142150803461,
+  "11": 96.64577333559207,
+  "12": 96.39647500218132,
+  "13": 97.20437890165566,
+  "14": 97.05196380259353,
+  "15": 97.09767621251568,
+  "16": 97.21834496510469
+ },
+ "not_measurements": [
+  [
+   17,
+   "Discharge"
+  ]
+ ],
+ "reference_cycle_override": null,
+ "detection_overrides": {},
+ "spec": {
+  "prominence_fraction": 0.05,
+  "min_distance_mV": 30.0,
+  "min_width_mV": 5.0,
+  "shoulder_detection": true,
+  "shoulder_min_separation_mV": 20.0,
+  "shoulder_height_fraction": 0.1,
+  "shoulder_d2_prominence_fraction": 0.08,
+  "edge_exclusion_mV": 50.0,
+  "truncation_visible_fraction": 0.6
+ },
+ "reference_cycle": 6,
+ "reference_reason": "formation could not be measured \u2014 CE never held within 0.1 points of the later median for 3 cycles \u2014 formation may not have finished inside this record; fell back to cycle 6 and 6 is the first at or above it that passes",
+ "reference_severity": "warn",
+ "skipped": {},
+ "reference_peak_voltages": {
+  "Charge": [
+   3.6730999999999847,
+   3.772299999999981,
+   3.927299999999975,
+   4.206299999999964
+  ],
+  "Discharge": [
+   3.712479368932039,
+   3.875551213592233,
+   4.045417718446602
+  ]
+ },
+ "peak_columns": [
+  "cycle",
+  "step",
+  "peak_id",
+  "voltage",
+  "height",
+  "height_original",
+  "prominence",
+  "prominence_estimated",
+  "width_V",
+  "left_voltage",
+  "right_voltage",
+  "peak_index",
+  "is_shoulder",
+  "is_truncated",
+  "peaks_capped",
+  "is_recurrent",
+  "is_inferred",
+  "inferred_from_cycle"
+ ]
+}
