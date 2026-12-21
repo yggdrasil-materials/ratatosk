@@ -589,10 +589,8 @@ def test_dataset_wrappers(make_dataset) -> None:
     )
     ds = make_dataset(rows)
     assert ds.half_cycle_keys() == [(1, "Charge"), (1, "Discharge")]
-    assert ds._extract_cycle_step_fn(1, "Charge")["Voltage"].tolist() == [3.0, 3.2]
-    assert list(ds._extract_cycle_step_fn(9, "Charge").columns) == list(
-        ds.clean_df.columns
-    )
+    assert ds.half_cycle(1, "Charge")["Voltage"].tolist() == [3.0, 3.2]
+    assert list(ds.half_cycle(9, "Charge").columns) == list(ds.clean_df.columns)
     assert ds._step_direction_fn(1, "Discharge") == -1.0
     assert ds._capacity_fn(1, "Charge") == pytest.approx(1.0)
     assert np.isnan(ds._record_spacing_mv_fn()["median_mV"])

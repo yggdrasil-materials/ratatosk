@@ -279,8 +279,7 @@ def voltage_reconstructions(
     for (cycle, step), sig in signals.items():
         if not sig.voltage.size:
             continue
-        # pylint: disable-next=protected-access
-        half_cycle = dataset._extract_cycle_step_fn(cycle, step)
+        half_cycle = dataset.half_cycle(cycle, step)
         q_col = (
             "Charge_Capacity"
             if str(step).lower().startswith("c")

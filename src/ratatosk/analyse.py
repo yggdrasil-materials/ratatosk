@@ -3947,7 +3947,7 @@ def termination_check(  # pylint: disable=too-many-locals
     keys = sorted(dataset.half_cycle_keys())
     rows = []
     for order, key in enumerate(keys):
-        half_cycle = dataset._extract_cycle_step_fn(*key)
+        half_cycle = dataset.half_cycle(*key)
         v = pd.to_numeric(half_cycle["Voltage"], errors="coerce").dropna().to_numpy()
         if v.size == 0:
             continue

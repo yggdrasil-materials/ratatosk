@@ -185,9 +185,7 @@ def analysis(
             if cycle_step[1].lower().startswith("c")
             else "Discharce_Capacity"
         )
-        half_cycle_df = dataset._extract_cycle_step_fn(  # pylint: disable=protected-access
-            cycle=cycle_step[0], step=cycle_step[1]
-        )
+        half_cycle_df = dataset.half_cycle(cycle=cycle_step[0], step=cycle_step[1])
         if capacity not in half_cycle_df.columns:
             continue
         voltage_reconstruction.append(

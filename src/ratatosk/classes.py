@@ -743,7 +743,6 @@ class Dataset(BaseModel):
     # Add cleaning functions as private attributes
     _clean_fn: Callable = PrivateAttr()
     _half_cycles_fn: Callable = PrivateAttr()
-    _extract_cycle_step_fn: Callable = PrivateAttr()
     _step_direction_fn: Callable = PrivateAttr()
     _capacity_fn: Callable = PrivateAttr()
     _record_spacing_mv_fn: Callable = PrivateAttr()
@@ -772,14 +771,11 @@ class Dataset(BaseModel):
         # Thin wrappers binding this dataset's data to the dataframe-based functions.
         self._clean_fn = lambda: self.clean_df
         self._half_cycles_fn = lambda: self._half_cycle_cache
-        self._extract_cycle_step_fn = lambda cycle, step: extract_cycle_step(
-            self._half_cycle_cache, cycle, step, columns=self.clean_df.columns
-        )
         self._step_direction_fn = lambda cycle, step: step_direction(
-            self._extract_cycle_step_fn(cycle, step), step, self.labels_swapped
+            self.half_cycle(cycle, step), step, self.labels_swapped
         )
         self._capacity_fn = lambda cycle, step: capacity(
-            self._extract_cycle_step_fn(cycle, step), step
+            self.half_cycle(cycle, step), step
         )
         self._record_spacing_mv_fn = lambda step=None: record_spacing_mv(
             self._half_cycle_cache, step
@@ -791,6 +787,26 @@ class Dataset(BaseModel):
         self.voltage.limit_lower_v_from_file = self.meta.get("voltage_lower_V")
         self.voltage.limit_upper_v_from_file = self.meta.get("voltage_upper_V")
         self.cycle_count = self.meta.get("cycle_count")
+
+    def half_cycle(self, cycle: int, step: str) -> pd.DataFrame:
+        """
+        Get one half-cycle's cleaned records.
+
+        Parameters
+        ----------
+        cycle : int
+            Cycle number.
+        step : str
+            Step label, such as ``"Charge"`` or ``"Discharge"``.
+
+        Returns
+        -------
+        pd.DataFrame
+            The half-cycle's records in acquisition order, or an empty dataframe with the cleaned columns if the dataset
+            has no such half-cycle; from `extract_cycle_step`.
+        """
+        columns = self.clean_df.columns if self.clean_df is not None else None
+        return extract_cycle_step(self._half_cycle_cache, cycle, step, columns=columns)
 
     def half_cycle_keys(self) -> list[tuple[int, str]]:
         """

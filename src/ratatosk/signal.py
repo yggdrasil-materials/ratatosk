@@ -2678,7 +2678,7 @@ def half_cycle_report(  # pylint: disable=too-many-arguments
     if window is None:
         window = voltage_window(dataset, voltage_trim_mV)
     # pylint: disable=protected-access
-    df = dataset._extract_cycle_step_fn(cycle, step)
+    df = dataset.half_cycle(cycle, step)
     direction = dataset._step_direction_fn(cycle, step)
     cap_col = (
         "Charge_Capacity" if str(step).lower().startswith("c") else "Discharge_Capacity"
