@@ -1,7 +1,7 @@
 """
-Where are the features, and which cycle defines them?
+Detect the dQ/dV peaks of every half-cycle and choose the reference cycle that defines them.
 
-Detection has to happen before fitting and it cannot be undone by it. The peak
+Where are the features, and which cycle defines them? Detection has to happen before fitting and it cannot be undone by it. The peak
 list taken from ONE cycle is fitted and tracked in every cycle of the dataset,
 so a bad reference cycle is not a bad cycle — it is a bad dataset. On P3 cell C
 the 1.8.6 default (cycle 2, hardcoded, checked only for existence) landed on a
@@ -16,9 +16,9 @@ then set the fit for all 220 cycles, missing the 3.30 V feature the other two
 cells track for a hundred cycles at 2-3 mV per cycle and carrying a 4.193 V
 ghost instead. Nothing in the output said so.
 
-What is ported and what is new
-------------------------------
-PORTED from 1.8.7 Module 3, extracted programmatically rather than retyped:
+Notes
+-----
+WHAT IS PORTED AND WHAT IS NEW. PORTED from 1.8.7 Module 3, extracted programmatically rather than retyped:
 
     _voltage_to_samples   _deduplicate_peaks   _assess_truncation
     detect_peaks_single
@@ -41,13 +41,13 @@ populates with defaults for every dataset. The first version of that cell was
 inert on every real run for exactly this reason. Here an explicit reference
 cycle is an explicit argument, and there is nothing to guess.
 
-Serial by design
-----------------
-Detection is find_peaks plus one Savitzky-Golay pass: about a millisecond per
+SERIAL BY DESIGN. Detection is find_peaks plus one Savitzky-Golay pass: about a millisecond per
 half-cycle, a few seconds for a 220-cycle dataset. That is far below
 `fitting.PARALLEL_MIN_SECONDS`, and a worker pool would cost more to start than
 the whole module costs to run.
 """
+
+# pylint: disable=too-many-lines
 
 from __future__ import annotations
 
@@ -77,9 +77,11 @@ if TYPE_CHECKING:
 # the warnings keep printing. It lives in the private module; the try/except
 # is for the day that moves, and the message filter below is the backstop
 # that works whatever the class is called.
-try:
-    from scipy.signal._peak_finding_utils import PeakPropertyWarning
-except Exception:  # pragma: no cover - layout changed
+try:  # A compiled module, so pylint cannot see the name in it.
+    from scipy.signal._peak_finding_utils import (  # pylint: disable=no-name-in-module
+        PeakPropertyWarning,
+    )
+except ImportError:  # pragma: no cover - layout changed
     PeakPropertyWarning = RuntimeWarning
 
 
