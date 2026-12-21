@@ -33,6 +33,7 @@ __all__ = [
     "DetectionResult",
     "detect_spec",
     "operator_overrides",
+    "reference_cycle",
 ]
 
 DETECTION_DEFAULTS: dict[str, object] = {
@@ -144,3 +145,21 @@ def detect_spec(
         argument: overrides.get(key) for key, argument in _SPEC_ARGUMENT.items()
     }
     return detect.detect_spec_for_profile(profile, **arguments)
+
+
+def reference_cycle(overrides: Mapping[str, object]) -> int | None:
+    """
+    Read the operator's choice of reference cycle.
+
+    Parameters
+    ----------
+    overrides : Mapping[str, object]
+        The operator's knobs, from `operator_overrides`.
+
+    Returns
+    -------
+    int | None
+        The cycle the operator chose, or None to let detection choose.
+    """
+    chosen = overrides.get("reference_cycle")
+    return None if chosen is None else int(str(chosen))

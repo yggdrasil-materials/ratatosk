@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pytest
+
 from ratatosk import classes, detect, detection
 
 if TYPE_CHECKING:
@@ -50,3 +52,15 @@ def test_detect_spec() -> None:
     assert spec.min_width_mV == 7.0
     assert spec.shoulder_detection is False
     assert spec.min_distance_mV == 30.0
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        pytest.param({}, None, id="not chosen"),
+        pytest.param({"reference_cycle": 5}, 5, id="chosen"),
+        pytest.param({"reference_cycle": "7"}, 7, id="as text"),
+    ],
+)
+def test_reference_cycle(overrides: dict[str, object], expected: int | None) -> None:
+    assert detection.reference_cycle(overrides) == expected
