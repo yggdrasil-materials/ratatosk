@@ -29,14 +29,18 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import pandas as pd
+from loguru import logger
+
+from ratatosk import analyse
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from ratatosk.classes import Dataset
 
 __all__ = [
     "IntegrityResult",
+    "fit_limit",
     "termination_tolerance",
     "theoretical_capacity",
 ]
@@ -120,3 +124,51 @@ def termination_tolerance(dataset: Dataset) -> float | None:
         if dataset.parameters is not None
         else None
     )
+
+
+def fit_limit(
+    dataset: Dataset, capacities: Mapping[tuple[int, str], float]
+) -> tuple[int | None, str, int | None]:
+    """
+    Find where the cell stopped delivering, and so the last cycle worth fitting.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset; its ``dead_cell`` settings define death and ``stop_fitting_at_death`` whether it limits the fit.
+    capacities : Mapping[tuple[int, str], float]
+        Capacity in mAh/g of every half-cycle, keyed by ``(cycle, step)``.
+
+    Returns
+    -------
+    last_useful_cycle : int | None
+        The last cycle before the cell died; None if it never did.
+    reason : str
+        Why.
+    limit : int | None
+        The last cycle to fit; None to fit the whole record.
+    """
+    last, reason = analyse.last_useful_cycle(
+        capacities,
+        fraction=dataset.dead_cell.capacity_fraction,
+        run=dataset.dead_cell.run,
+    )
+    # `is not None`, not truthiness: `last_useful_cycle` documents that a cell
+    # dead from its first cycle returns that cycle rather than None.
+    limit = last if dataset.stop_fitting_at_death else None
+    n_cycles = max(c for c, _ in capacities)
+    if limit is not None:
+        logger.warning(
+            f"[{dataset.name}] : fitting stops at cycle {limit} of {n_cycles} "
+            f"({(1 - limit / n_cycles):.0%} of the record skipped) — {reason}"
+        )
+    elif last is not None:
+        logger.warning(
+            f"[{dataset.name}] : the cell died, and the whole record will be fitted anyway "
+            f"(stop_fitting_at_death is False) — {reason}"
+        )
+    else:
+        logger.info(
+            f"[{dataset.name}] : the cell never stopped delivering — {reason}; fitting the whole record"
+        )
+    return last, reason, limit

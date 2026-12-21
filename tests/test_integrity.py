@@ -94,3 +94,47 @@ def test_termination_tolerance(make_dataset: Callable[..., classes.Dataset]) -> 
     assert integrity.termination_tolerance(dataset) == 20.0
     dataset.parameters = None
     assert integrity.termination_tolerance(dataset) is None
+
+
+def test_fit_limit_dies(make_dataset: Callable[..., classes.Dataset]) -> None:
+    dataset, signals, _window = _cell(make_dataset, [90.0] * 6 + [0.5] * 4)
+    last, reason, limit = integrity.fit_limit(
+        dataset, {k: s.capacity for k, s in signals.items()}
+    )
+    assert (last, limit) == (6, 6)
+    assert "from cycle 7" in reason
+
+
+def test_fit_limit_fits_whole_record_when_asked(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    dataset, signals, _window = _cell(
+        make_dataset, [90.0] * 6 + [0.5] * 4, stop_fitting_at_death=False
+    )
+    last, _reason, limit = integrity.fit_limit(
+        dataset, {k: s.capacity for k, s in signals.items()}
+    )
+    assert (last, limit) == (6, None)
+
+
+def test_fit_limit_dead_cell_settings(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    dataset, signals, _window = _cell(
+        make_dataset,
+        [90.0] * 6 + [40.0] * 4,
+        dead_cell=classes.DeadCell(capacity_fraction=0.5, run=2),
+    )
+    assert (
+        integrity.fit_limit(dataset, {k: s.capacity for k, s in signals.items()})[0]
+        == 6
+    )
+
+
+def test_fit_limit_never_dies(make_dataset: Callable[..., classes.Dataset]) -> None:
+    dataset, signals, _window = _cell(make_dataset, [90.0] * 6)
+    last, reason, limit = integrity.fit_limit(
+        dataset, {k: s.capacity for k, s in signals.items()}
+    )
+    assert (last, limit) == (None, None)
+    assert reason.startswith("never fell below")
