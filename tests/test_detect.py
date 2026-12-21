@@ -1331,3 +1331,103 @@ def test_add_recurrent_seeds_fills_missing_flags() -> None:
     peaks[(1, "Charge")]["is_recurrent"] = [np.nan, True]
     detect.add_recurrent_seeds(peaks, signals, RECURRENT)
     assert peaks[(1, "Charge")]["is_recurrent"].tolist() == [False, True]
+
+
+def _gap_case() -> tuple[Peaks, dict[str, pd.DataFrame]]:
+    """
+    Build four charge cycles where the 3.6 V reference peak drifts and is missed in cycle 3.
+
+    Returns
+    -------
+    tuple[Peaks, dict[str, pd.DataFrame]]
+        The peak tables and the reference peaks.
+    """
+    reference = _peak_table(
+        {"voltage": 3.3, "is_truncated": False},
+        {"voltage": 3.6, "is_shoulder": True, "is_truncated": False},
+    )
+    peaks = {
+        (1, "Charge"): _peak_table(
+            {"voltage": 3.3, "is_truncated": False},
+            {"voltage": 3.60, "is_truncated": False},
+        ),
+        (2, "Charge"): _peak_table(
+            {"voltage": 3.3, "is_truncated": False},
+            {"voltage": 3.62, "is_truncated": False},
+        ),
+        (3, "Charge"): _peak_table({"voltage": 3.3, "is_truncated": False}),
+        (4, "Charge"): _peak_table(
+            {"voltage": 3.3, "is_truncated": False},
+            {"voltage": 3.65, "is_truncated": False},
+        ),
+        (5, "Charge"): pd.DataFrame(),
+    }
+    return peaks, {"Charge": reference, "Discharge": pd.DataFrame()}
+
+
+def test_infer_missing_seeds() -> None:
+    peaks, reference = _gap_case()
+    assert detect.infer_missing_seeds(peaks, reference) == (1, 0)
+    gap = peaks[(3, "Charge")]
+    assert gap["voltage"].tolist() == pytest.approx([3.3, 3.62])
+    seed = gap.iloc[1]
+    assert seed["is_inferred"]
+    assert seed["inferred_from_cycle"] == 2
+    assert seed["is_shoulder"]
+    assert seed["prominence_estimated"]
+    assert gap["is_inferred"].tolist() == [False, True]
+    assert gap["is_recurrent"].tolist() == [False, False]
+    assert peaks[(5, "Charge")].empty
+    assert not peaks[(1, "Charge")]["is_inferred"].any()
+    assert np.isnan(peaks[(1, "Charge")]["inferred_from_cycle"]).all()
+
+
+def test_infer_missing_seeds_window() -> None:
+    """A seed outside the half-cycle's own range is refused, and counted."""
+    peaks, reference = _gap_case()
+    result = detect.infer_missing_seeds(
+        peaks, reference, windows={(3, "Charge"): (3.0, 3.5)}
+    )
+    assert result == detect.InferredSeeds(added=0, refused=1)
+    assert len(peaks[(3, "Charge")]) == 1
+
+
+def test_infer_missing_seeds_one_peak_one_reference() -> None:
+    """A detected maximum nearer another reference peak does not answer for this one."""
+    reference = _peak_table(
+        {"voltage": 3.151, "is_truncated": False},
+        {"voltage": 3.207, "is_truncated": False},
+    )
+    peaks = {
+        (1, "Charge"): _peak_table(
+            {"voltage": 3.151, "is_truncated": False},
+            {"voltage": 3.207, "is_truncated": False},
+        ),
+        (2, "Charge"): _peak_table({"voltage": 3.204, "is_truncated": False}),
+    }
+    assert detect.infer_missing_seeds(peaks, {"Charge": reference}).added == 1
+    assert peaks[(2, "Charge")]["voltage"].tolist() == pytest.approx([3.151, 3.204])
+
+
+def test_infer_missing_seeds_nothing_to_do() -> None:
+    peaks, reference = _gap_case()
+    assert detect.infer_missing_seeds(peaks, reference, enabled=False) == (0, 0)
+    assert "is_inferred" not in peaks[(1, "Charge")].columns
+    assert detect.infer_missing_seeds(peaks, {}) == (0, 0)
+    # At 1 mV only cycle 1's peak answers for 3.6 V, so the drifted ones are gaps too.
+    assert detect.infer_missing_seeds(peaks, reference, tolerance_mV=1.0).added == 3
+    never_seen = {"Charge": _peak_table({"voltage": 3.9, "is_truncated": False})}
+    peaks, _ = _gap_case()
+    assert detect.infer_missing_seeds(peaks, never_seen) == (0, 0)
+
+
+def test_normalise_flags() -> None:
+    table = _peak_table({"voltage": 3.3}, {"voltage": 3.4})
+    table["is_inferred"] = [np.nan, True]
+    table["is_recurrent"] = [True, np.nan]
+    table["is_truncated"] = [np.nan, False]
+    detect._normalise_flags(table)
+    assert table["is_inferred"].tolist() == [False, True]
+    assert table["is_recurrent"].tolist() == [True, False]
+    assert table["is_truncated"].tolist() == [False, False]
+    assert table["is_shoulder"].dtype == bool

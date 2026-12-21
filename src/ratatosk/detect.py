@@ -55,7 +55,7 @@ import itertools
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict
 
 import numpy as np
 import numpy.typing as npt
@@ -105,6 +105,7 @@ __all__ = [
     "SOUND_BANDS",
     "DetectSpec",
     "Detection",
+    "InferredSeeds",
     "add_recurrent_seeds",
     "choose_reference_cycle",
     "detect_all",
@@ -3006,48 +3007,97 @@ def add_recurrent_seeds(
     return added
 
 
+class InferredSeeds(NamedTuple):
+    """
+    What ``infer_missing_seeds`` did.
+
+    Attributes
+    ----------
+    added : int
+        Seeds placed.
+    refused : int
+        Seeds refused because the neighbour's position lies outside this half-cycle's own voltage range.
+    """
+
+    added: int
+    refused: int
+
+
+def _normalise_flags(df: pd.DataFrame) -> None:
+    """
+    Give every seeding flag a boolean value, in place.
+
+    Rows appended by a seeding pass leave every column they do not set NaN, and ``bool(nan)`` is True, so each flag
+    is filled with False and made boolean; ``is_inferred`` and ``is_recurrent`` are added as False (and
+    ``inferred_from_cycle`` as NaN) where absent, so a reader never has to tell "not inferred" from "not recorded".
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        One half-cycle's peak table.
+    """
+    if "is_inferred" not in df.columns:
+        df["is_inferred"] = False
+        df["inferred_from_cycle"] = np.nan
+    else:
+        df["is_inferred"] = df["is_inferred"].fillna(False).astype(bool)
+    if "is_recurrent" not in df.columns:
+        df["is_recurrent"] = False
+    else:
+        df["is_recurrent"] = df["is_recurrent"].fillna(False).astype(bool)
+    for flag in ("is_shoulder", "is_truncated"):
+        if flag in df.columns:
+            df[flag] = df[flag].fillna(False).astype(bool)
+
+
 def infer_missing_seeds(
-    peaks,
-    reference_peaks,
+    peaks: dict[tuple[int, str], pd.DataFrame],
+    reference_peaks: Mapping[str, pd.DataFrame],
     *,
-    tolerance_mV=SEED_INFERENCE_TOLERANCE_MV,
-    windows=None,
-    enabled=INFER_MISSING_SEEDS,
-):
+    tolerance_mV: float = SEED_INFERENCE_TOLERANCE_MV,  # pylint: disable=invalid-name
+    windows: Mapping[tuple[int, str], tuple[float, float]] | None = None,
+    enabled: bool = INFER_MISSING_SEEDS,
+) -> InferredSeeds:
     """
     Fill single-cycle detection gaps with seeds from the nearest cycle.
 
-    `peaks` is `{(cycle, step): DataFrame}` and is modified in place; the count
-    of seeds added is returned. Half-cycles with NO detected peaks at all are
-    left alone: nothing was fitted there, and inventing a whole peak list for a
-    half-cycle whose curve failed preprocessing would be fabricating data
-    rather than bridging a gap.
+    For each reference peak, the cycles where a detected peak answers for it — within ``tolerance_mV`` and nearer to it
+    than to any other reference peak, since one detected maximum can only stand for one reference peak — record where
+    it was. Every other half-cycle of that step is seeded at the position from the nearest such cycle. Half-cycles with
+    NO detected peaks at all are left alone: nothing was fitted there, and inventing a whole peak list for a half-cycle
+    whose curve failed preprocessing would be fabricating data rather than bridging a gap.
 
-    `windows` is `{(cycle, step): (v_min, v_max)}`. A SEED MUST LIE INSIDE THE
-    HALF-CYCLE IT IS PLACED IN. Without this the position came from a
-    NEIGHBOUR and was never checked against this half-cycle's own voltage
-    range, and half-cycles do not all cover the same range — a cell that
-    starts a cycle part-charged has a charge curve beginning 850 mV above the
-    others. NNM cell B cycle 1 charge spans 2.897-4.200 V and was given a seed
-    at 2.207 V from cycle 2. The fitter cannot refuse a seed, so it put a
-    component there: sigma on the floor, height 190,936, and an analytic area
-    of 2791 mAh/g on a cell that holds 110. `reliable` was False, which is the
-    only thing that stood between that number and a results table.
-    81 components across the NNM triplicate were centred outside their own
-    window, 74 of them from this function, and three of those were `reliable`.
-    LTO and NMC had none, so this guard cannot change them.
+    A SEED MUST LIE INSIDE THE HALF-CYCLE IT IS PLACED IN. The position comes from a NEIGHBOUR, and half-cycles do not
+    all cover the same range — a cell that starts a cycle part-charged has a charge curve beginning 850 mV above the
+    others. NNM cell B cycle 1 charge spans 2.897-4.200 V and was given a seed at 2.207 V from cycle 2; the fitter
+    cannot refuse a seed, so it put a component there with an analytic area of 2791 mAh/g on a cell that holds 110.
 
-    Returns the count added; seeds refused for falling outside are counted
-    separately in `infer_missing_seeds.refused` for the caller to report.
+    See ``INFER_MISSING_SEEDS`` for why these rows are marked and demoted rather than merged in silently.
 
-    See INFER_MISSING_SEEDS for why these rows are marked and demoted rather
-    than merged in silently.
+    Parameters
+    ----------
+    peaks : dict[tuple[int, str], pd.DataFrame]
+        The detected peaks, keyed by ``(cycle, step)``; modified in place. Seeded rows carry ``is_inferred`` True,
+        ``inferred_from_cycle`` and an estimated prominence, and every non-empty table leaves with boolean flags (see
+        ``_normalise_flags``).
+    reference_peaks : Mapping[str, pd.DataFrame]
+        The reference cycle's peaks, by step.
+    tolerance_mV : float
+        How far a detected peak may be from a reference peak and still answer for it.
+    windows : Mapping[tuple[int, str], tuple[float, float]] | None
+        Each half-cycle's voltage range; a seed outside its half-cycle's range is refused. Unchecked where absent.
+    enabled : bool
+        Whether to seed at all.
+
+    Returns
+    -------
+    InferredSeeds
+        The seeds added and the seeds refused for falling outside their half-cycle.
     """
-    infer_missing_seeds.refused = 0
     if not enabled or not reference_peaks:
-        return 0
+        return InferredSeeds(0, 0)
     tol = float(tolerance_mV) / 1000.0
-    added = 0
+    added = refused = 0
     windows = windows or {}
     for step in ("Charge", "Discharge"):
         ref = reference_peaks.get(step)
@@ -3059,14 +3109,15 @@ def infer_missing_seeds(
             # Where the peak WAS, cycle by cycle, so a seed can be placed at
             # its neighbour's position rather than at the reference position
             # it may have drifted 40 mV away from by cycle 200.
-            found = {}
+            found: dict[int, float] = {}
             for c in cycles:
                 df = peaks.get((c, step))
                 if df is None or df.empty:
                     continue
-                d = (df["voltage"] - rv).abs()
-                j = int(d.idxmin())
-                if float(d.loc[j]) > tol:
+                volts = df["voltage"].to_numpy(float)
+                d = np.abs(volts - rv)
+                j = int(np.nanargmin(d))
+                if float(d[j]) > tol:
                     continue
                 # A DETECTED PEAK CAN ONLY STAND FOR ONE REFERENCE PEAK.
                 #
@@ -3089,7 +3140,7 @@ def infer_missing_seeds(
                 # any other. 3.204 belongs to 3.207 (3 mV), not to 3.151
                 # (53 mV), and the shoulder is correctly a gap to be filled.
                 _rv_all = ref["voltage"].to_numpy(float)
-                _dv = float(df.loc[j, "voltage"])
+                _dv = float(volts[j])
                 if np.min(np.abs(_rv_all - _dv)) < abs(_dv - rv) - 1e-12:
                     continue  # that maximum is someone else's
                 found[c] = _dv
@@ -3101,15 +3152,15 @@ def infer_missing_seeds(
                 df = peaks.get((c, step))
                 if df is None or df.empty:
                     continue  # nothing fitted here at all
-                near = min(found, key=lambda k: (abs(k - c), k))
+                near = min(found, key=lambda k, c=c: (abs(k - c), k))
                 # INSIDE THIS HALF-CYCLE'S OWN WINDOW, or not at all. See the
                 # docstring: the position comes from a neighbour, and a
                 # neighbour's voltage range is not this one's.
                 _w = windows.get((c, step))
                 if _w is not None:
                     _lo, _hi = float(_w[0]), float(_w[1])
-                    if not (_lo <= float(found[near]) <= _hi):
-                        infer_missing_seeds.refused += 1
+                    if not _lo <= float(found[near]) <= _hi:
+                        refused += 1
                         continue
                 row = dict.fromkeys(df.columns, np.nan)
                 row.update(
@@ -3126,29 +3177,10 @@ def infer_missing_seeds(
                 out["peak_id"] = range(1, len(out) + 1)
                 peaks[(c, step)] = out
                 added += 1
-    # Every half-cycle now carries the column, so a reader of the table never
-    # has to distinguish "not inferred" from "this build did not record it".
-    for k, df in peaks.items():
-        if df is None or df.empty:
-            continue
-        if "is_inferred" not in df.columns:
-            df["is_inferred"] = False
-            df["inferred_from_cycle"] = np.nan
-        else:
-            df["is_inferred"] = df["is_inferred"].fillna(False).astype(bool)
-        # ...AND `is_recurrent` AGAIN, HERE. `add_recurrent_seeds` runs first
-        # and normalises its own column, but this function then appends rows
-        # built the same way — every existing column NaN — so an inferred seed
-        # row picked up `is_recurrent = NaN`, which reads as True. Whichever
-        # seeding pass runs last has to leave the flags clean.
-        if "is_recurrent" not in df.columns:
-            df["is_recurrent"] = False
-        else:
-            df["is_recurrent"] = df["is_recurrent"].fillna(False).astype(bool)
-        for _b in ("is_shoulder", "is_truncated"):
-            if _b in df.columns:
-                df[_b] = df[_b].fillna(False).astype(bool)
-    return added
+    for df in peaks.values():
+        if df is not None and not df.empty:
+            _normalise_flags(df)
+    return InferredSeeds(added, refused)
 
 
 def detect_all(
@@ -3355,8 +3387,7 @@ def detect_all(
                 _windows[_k] = (float(np.nanmin(_v)), float(np.nanmax(_v)))
         except Exception:
             continue
-    n_inferred = infer_missing_seeds(peaks, ref_peaks, windows=_windows)
-    _refused = int(getattr(infer_missing_seeds, "refused", 0))
+    n_inferred, _refused = infer_missing_seeds(peaks, ref_peaks, windows=_windows)
     if verbose and _refused:
         print(
             f"\n  {_refused} inferred seed(s) REFUSED: the neighbouring "
