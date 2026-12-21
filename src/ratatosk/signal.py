@@ -35,6 +35,7 @@ backwards at full current away from a peak, and a sick one passes 34-103.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, TypedDict
 
@@ -571,10 +572,26 @@ HISTOGRAM_BIN_BY_PROFILE = {"sharp": 1.0, "moderate": 2.0, "broad": 5.0}
 
 
 def histogram_bin_for_profile(
-    profile: dict[str, str | float], default: float = HISTOGRAM_BIN_MV
+    profile: Mapping[str, object] | str | None, default: float = HISTOGRAM_BIN_MV
 ) -> float:
-    """Bin width in mV for a measured profile class. See the table above."""
-    cls = profile.get("class") if isinstance(profile, dict) else profile
+    """
+    Look up the histogram bin width for a measured profile class.
+
+    The width should be a small fraction of the narrowest feature to be resolved; see ``HISTOGRAM_BIN_BY_PROFILE``.
+
+    Parameters
+    ----------
+    profile : Mapping[str, object] | str | None
+        A profile from `classify_dqdv_profile` or its ``class`` string.
+    default : float
+        Width in mV returned for an unknown class.
+
+    Returns
+    -------
+    float
+        Bin width in mV.
+    """
+    cls = profile.get("class") if isinstance(profile, Mapping) else profile
     return float(HISTOGRAM_BIN_BY_PROFILE.get(str(cls), default))
 
 

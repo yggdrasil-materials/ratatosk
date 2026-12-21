@@ -102,3 +102,27 @@ def test_classify_dqdv_profile_nothing_analysable(voltages: np.ndarray) -> None:
     assert profile["class"] == "broad"
     assert np.isnan(profile["iqr_fraction"])
     assert profile["description"].startswith("No analysable half-cycles")
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected"),
+    [
+        pytest.param({"class": "sharp"}, 1.0, id="sharp dict"),
+        pytest.param({"class": "moderate"}, 2.0, id="moderate dict"),
+        pytest.param({"class": "broad"}, 5.0, id="broad dict"),
+        pytest.param("broad", 5.0, id="broad string"),
+        pytest.param("unknown", signal.HISTOGRAM_BIN_MV, id="unknown class"),
+        pytest.param({}, signal.HISTOGRAM_BIN_MV, id="no class"),
+        pytest.param(None, signal.HISTOGRAM_BIN_MV, id="None"),
+    ],
+)
+def test_histogram_bin_for_profile(
+    profile: dict[str, str] | str | None, expected: float
+) -> None:
+    result = signal.histogram_bin_for_profile(profile)
+    assert isinstance(result, float)
+    assert result == expected
+
+
+def test_histogram_bin_for_profile_default() -> None:
+    assert signal.histogram_bin_for_profile("unknown", default=7) == 7.0
