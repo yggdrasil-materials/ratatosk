@@ -385,21 +385,37 @@ ENFORCE_AREA_COMPLETENESS = False
 
 
 def _flag_reliable_peaks(
-    params_df, sigma_max_mV=None, area_floor=0.01, bound_proximity=SIGMA_BOUND_PROXIMITY
-):
+    params_df: pd.DataFrame | None,
+    sigma_max_mV: float | None = None,  # pylint: disable=invalid-name
+    area_floor: float = 0.01,
+    bound_proximity: float = SIGMA_BOUND_PROXIMITY,
+) -> pd.Series:
     """
-    Return a boolean Series (aligned to params_df): True for peaks that are
-    physically reliable, False for degenerate fits that should not appear in
-    a publication parameter table.
+    Mark the physically reliable fitted peaks, and the degenerate fits that should not appear in a parameter table.
 
-    Degenerate = integrated area essentially zero (the fitter retained a peak
-    that has effectively vanished) OR width inflated to the upper sigma bound
-    (the 'peak' is acting as baseline). These mirror two of Module 7's health
-    flags. The LOWER sigma bound is deliberately not used: a sharp, genuine
-    peak (e.g. the LTO two-phase feature) sits near it by design, so dropping
-    on that criterion would remove real data.
+    Degenerate = integrated area essentially zero (the fitter retained a peak that has effectively vanished) OR either
+    flank's width at the upper sigma bound (the 'peak' is acting as baseline), judged against the bound that row's fit
+    actually used. The LOWER sigma bound is deliberately not used: a sharp, genuine peak (e.g. the LTO two-phase feature)
+    sits near it by design. A NaN area or width is unknown, and unknown is not sound.
+
+    Parameters
+    ----------
+    params_df : pd.DataFrame | None
+        The fitted components, with ``amplitude_area`` and ``sigma`` and optionally ``sigma_r`` and
+        ``sigma_max_fitted``.
+    sigma_max_mV : float | None
+        The bound for rows that do not carry their own; ``FIT_SIGMA_MAX_MV`` when None.
+    area_floor : float
+        A component with less area than this has vanished.
+    bound_proximity : float
+        How close to the bound, as a fraction of it, counts as at the bound.
+
+    Returns
+    -------
+    pd.Series
+        True for a reliable component, aligned with ``params_df``; all True without the area and width columns, and
+        empty without rows.
     """
-
     if params_df is None or len(params_df) == 0:
         return pd.Series(dtype=bool)
     if "amplitude_area" not in params_df or "sigma" not in params_df:
@@ -427,7 +443,7 @@ def _flag_reliable_peaks(
     # is pinned at the ceiling — which is what a terminal feature does — was
     # passing this test and being reported as reliable. See
     # `fitting.ASYMMETRY_SHARED`.
-    sigma_r = params_df["sigma_r"] if "sigma_r" in params_df else sigma
+    sigma_r = params_df.get("sigma_r", sigma)
     wide = (sigma >= sigma_high) | (sigma_r >= sigma_high)
     degenerate = (area < area_floor) | wide | area.isna() | sigma.isna()
     return ~degenerate
