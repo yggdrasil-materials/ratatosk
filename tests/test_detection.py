@@ -145,3 +145,39 @@ def test_coulombic_efficiencies(make_dataset: Callable[..., classes.Dataset]) ->
     assert efficiency[1] == pytest.approx(95.0, rel=1e-3)
     assert efficiency[7] == pytest.approx(99.5, rel=1e-3)
     assert 8 in detection.coulombic_efficiencies(dataset, [])
+
+
+def test_run(
+    make_dataset: Callable[..., classes.Dataset], caplog: pytest.LogCaptureFixture
+) -> None:
+    dataset, preprocessed, checked = _cell(make_dataset)
+    result = detection.run(dataset, preprocessed, checked)
+    found = result.detection
+    assert found.name == str(dataset.name)
+    assert not result.overrides
+    assert result.efficiency == detection.coulombic_efficiencies(
+        dataset, checked.not_measurements
+    )
+    assert (
+        result.spec.as_dict()
+        == detect.detect_spec_for_profile(preprocessed.profile).as_dict()
+    )
+    assert found.spec is result.spec
+    assert set(found.peaks) == set(preprocessed.signals)
+    assert found.reference_voltages("Charge") == pytest.approx([3.6], abs=0.02)
+    assert found.reference_cycle >= 2
+    assert "peak detection" in caplog.text
+
+
+def test_run_explicit_reference(
+    make_dataset: Callable[..., classes.Dataset], caplog: pytest.LogCaptureFixture
+) -> None:
+    dataset, preprocessed, checked = _cell(make_dataset)
+    assert dataset.parameters is not None
+    dataset.parameters.reference_cycle = 4
+    result = detection.run(dataset, preprocessed, checked, verbose=False)
+    assert result.overrides == {"reference_cycle": 4}
+    assert result.detection.reference_cycle == 4
+    assert result.detection.reference_reason.startswith("set explicitly")
+    assert "detection overrides: reference_cycle=4" in caplog.text
+    assert "peak detection" not in caplog.text

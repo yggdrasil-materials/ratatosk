@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from ratatosk import classes, cycling, detect, integrity, io, preprocess
+from ratatosk import classes, cycling, detect, detection, integrity, io, preprocess
 
 BASE_DIR = Path.cwd()
 NOTEBOOK_RESULTS = BASE_DIR / "tests" / "resources" / "notebook" / "detection"
@@ -124,7 +124,7 @@ def test_inputs(name: str, cells: dict[str, Cell]) -> None:
 def test_detect_all(name: str, cells: dict[str, Cell]) -> None:
     cell = cells[name]
     spec = detect.detect_spec_for_profile(cell.preprocessed.profile)
-    detection = detect.detect_all(
+    found = detect.detect_all(
         cell.preprocessed.signals,
         name=str(cell.dataset.name),
         spec=spec,
@@ -132,13 +132,36 @@ def test_detect_all(name: str, cells: dict[str, Cell]) -> None:
         efficiency=_efficiency(cell),
         verbose=True,
     )
-    assert _peaks_csv(detection.peaks) == (
+    assert _peaks_csv(found.peaks) == (
         NOTEBOOK_RESULTS / name / "detected_peaks.csv"
     ).read_text(encoding="utf-8")
     expected = cell.notebook_results
-    assert detection.reference_cycle == expected["reference_cycle"]
-    assert detection.reference_reason == expected["reference_reason"]
-    assert detection.reference_severity == expected["reference_severity"]
-    assert {
-        f"{c}|{s}": v for (c, s), v in sorted(detection.skipped.items())
-    } == expected["skipped"]
+    assert found.reference_cycle == expected["reference_cycle"]
+    assert found.reference_reason == expected["reference_reason"]
+    assert found.reference_severity == expected["reference_severity"]
+    assert {f"{c}|{s}": v for (c, s), v in sorted(found.skipped.items())} == expected[
+        "skipped"
+    ]
+
+
+@pytest.mark.parametrize("name", CELLS)
+def test_run(name: str, cells: dict[str, Cell]) -> None:
+    """The stage, as the pipeline calls it, reproduces Cell 8: efficiency, parameters, peaks and reference cycle."""
+    cell = cells[name]
+    result = detection.run(cell.dataset, cell.preprocessed, cell.checked, verbose=False)
+    expected = cell.notebook_results
+    assert result.overrides == expected["detection_overrides"]
+    assert result.efficiency == _efficiency(cell)
+    assert result.spec.as_dict() == expected["spec"]
+    assert _peaks_csv(result.detection.peaks) == (
+        NOTEBOOK_RESULTS / name / "detected_peaks.csv"
+    ).read_text(encoding="utf-8")
+    assert (
+        result.detection.reference_cycle,
+        result.detection.reference_reason,
+        result.detection.reference_severity,
+    ) == (
+        expected["reference_cycle"],
+        expected["reference_reason"],
+        expected["reference_severity"],
+    )

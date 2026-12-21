@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+from loguru import logger
 
 from ratatosk import cycling, detect
 
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
 
     from ratatosk.classes import Dataset
+    from ratatosk.integrity import IntegrityResult
+    from ratatosk.preprocess import PreprocessResult
 
 __all__ = [
     "DETECTION_DEFAULTS",
@@ -37,6 +40,7 @@ __all__ = [
     "detect_spec",
     "operator_overrides",
     "reference_cycle",
+    "run",
 ]
 
 DETECTION_DEFAULTS: dict[str, object] = {
@@ -196,3 +200,55 @@ def coulombic_efficiencies(
         for cycle, value in zip(table["Cycle"], ce, strict=True)
         if int(cycle) not in skipped and np.isfinite(value)
     }
+
+
+def run(
+    dataset: Dataset,
+    preprocessed: PreprocessResult,
+    checked: IntegrityResult,
+    *,
+    verbose: bool = True,
+) -> DetectionResult:
+    """
+    Run the peak-detection stage on one dataset.
+
+    Reproduces the notebook's Cell 8: the profile's detection parameters with the operator's overrides, the efficiency
+    per cycle to find the end of formation, and detection across every half-cycle with the integrity band judging the
+    reference cycle.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset.
+    preprocessed : PreprocessResult
+        The preprocessing stage's result: the profile and every half-cycle's signal.
+    checked : IntegrityResult
+        The integrity stage's result: the band of every half-cycle and those that are not measurements.
+    verbose : bool
+        Whether detection logs what it dropped, seeded and chose, and its summary.
+
+    Returns
+    -------
+    DetectionResult
+        The detection, the parameters it ran with, the overrides and the efficiency.
+    """
+    overrides = operator_overrides(dataset)
+    if overrides:
+        logger.info(
+            f"[{dataset.name}] : detection overrides: "
+            + ", ".join(f"{k}={v}" for k, v in overrides.items())
+        )
+    spec = detect_spec(preprocessed.profile, overrides)
+    efficiency = coulombic_efficiencies(dataset, checked.not_measurements)
+    detection = detect.detect_all(
+        preprocessed.signals,
+        name=str(dataset.name),
+        spec=spec,
+        reference_cycle=reference_cycle(overrides),
+        integrity=checked.band,
+        efficiency=efficiency,
+        verbose=verbose,
+    )
+    return DetectionResult(
+        detection=detection, spec=spec, overrides=overrides, efficiency=efficiency
+    )
