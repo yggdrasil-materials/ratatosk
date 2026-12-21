@@ -1,0 +1,109 @@
+"""
+The peak-detection stage: every half-cycle's features, and the reference cycle that defines them.
+
+This is the notebook's Cell 8 acting on a `Dataset`, the signals the preprocessing stage built from it and the verdicts
+of the integrity stage. `run` builds the detection parameters from the measured profile and the operator's overrides,
+reads the coulombic efficiency per cycle so the reference cycle can be taken after formation, and calls
+`detect.detect_all` with the integrity band as the check on every candidate reference.
+
+Notes
+-----
+THE REFERENCE CYCLE IS CHOSEN UNLESS THE OPERATOR CHOSE IT. ``reference_cycle`` is an explicit choice only when it
+differs from its default, as every other knob is; a default is not a decision, and passing it on would switch off the
+selector on every run.
+
+THE EFFICIENCY LEAVES OUT WHAT IS NOT A MEASUREMENT. An unfinished final cycle reads as CE 52% and would drag the
+median that formation is judged against, so the half-cycles the integrity stage set aside are dropped from it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ratatosk import detect
+    from ratatosk.classes import Dataset
+
+__all__ = [
+    "DETECTION_DEFAULTS",
+    "DetectionResult",
+    "operator_overrides",
+]
+
+DETECTION_DEFAULTS: dict[str, object] = {
+    "peak_min_distance_mV": "auto",
+    "peak_prominence_fraction": 0.05,
+    "peak_min_width_mV": 5,
+    "edge_exclusion_mV": 50,
+    "shoulder_detection": True,
+    "reference_cycle": 2,
+}
+"""
+The value each detection knob takes when nobody asked for anything.
+
+A knob equal to its default was not set by the operator, so it is not an override; ``"auto"`` means "let the profile
+decide". These are the notebook's ``params.ANALYSIS_DEFAULTS`` for the detection keys and the reference cycle.
+"""
+
+
+@dataclass
+class DetectionResult:
+    """
+    Everything the peak-detection stage produced for one dataset.
+
+    Attributes
+    ----------
+    detection : detect.Detection
+        Every half-cycle's peaks, the reference cycle, why, and how sound the choice is.
+    spec : detect.DetectSpec
+        The parameters detection ran with.
+    overrides : dict[str, object]
+        The detection knobs the operator set, keyed as in ``DETECTION_DEFAULTS``.
+    efficiency : dict[int, float]
+        Coulombic efficiency in percent by cycle, as the reference cycle was chosen with.
+    """
+
+    detection: detect.Detection
+    spec: detect.DetectSpec
+    overrides: dict[str, object] = field(default_factory=dict)
+    efficiency: dict[int, float] = field(default_factory=dict)
+
+
+def operator_overrides(dataset: Dataset) -> dict[str, object]:
+    """
+    Collect the detection knobs the operator set explicitly for this dataset.
+
+    The peak knobs are read from the dataset's ``peak`` section and ``edge_exclusion_mv``; the shoulder switch and the
+    reference cycle from its parameters.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset.
+
+    Returns
+    -------
+    dict[str, object]
+        The values that are neither None, ``"auto"`` nor equal to their default, keyed as in ``DETECTION_DEFAULTS``.
+    """
+    parameters = dataset.parameters
+    values: dict[str, object] = {
+        "peak_min_distance_mV": dataset.peak.min_distance_mv,
+        "peak_prominence_fraction": dataset.peak.prominence_fraction,
+        "peak_min_width_mV": dataset.peak.min_width_mvv,
+        "edge_exclusion_mV": dataset.edge_exclusion_mv,
+        "shoulder_detection": (
+            parameters.shoulder_detection if parameters is not None else None
+        ),
+        "reference_cycle": (
+            parameters.reference_cycle if parameters is not None else None
+        ),
+    }
+    out: dict[str, object] = {}
+    for key, default in DETECTION_DEFAULTS.items():
+        value = values[key]
+        if value is None or str(value).lower() == "auto" or value == default:
+            continue
+        out[key] = value
+    return out
