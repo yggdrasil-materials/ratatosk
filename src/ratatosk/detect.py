@@ -2835,14 +2835,14 @@ def recurrent_maxima(
 
 
 def add_recurrent_seeds(
-    peaks,
-    signals,
-    recurrent,
+    peaks: dict[tuple[int, str], pd.DataFrame],
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+    recurrent: Mapping[str, Recurrence],
     *,
-    tolerance_mV=RECURRENCE_TOLERANCE_MV,
-    min_distance_mV=DEFAULT_MIN_DISTANCE_MV,
-    share_tolerance=RECURRENCE_SEED_SHARE_FRACTION,
-):
+    tolerance_mV: float = RECURRENCE_TOLERANCE_MV,  # pylint: disable=invalid-name
+    min_distance_mV: float = DEFAULT_MIN_DISTANCE_MV,  # pylint: disable=invalid-name
+    share_tolerance: float = RECURRENCE_SEED_SHARE_FRACTION,
+) -> int:
     """
     Seed each half-cycle with the recurrent features it did not detect itself.
 
@@ -2853,11 +2853,13 @@ def add_recurrent_seeds(
     genuinely absent here and inventing it would be fabricating data.
 
     THE SEPARATION GUARD IS CHECKED WHERE THE SEED LANDS, added 1.9.0.59.
-    `min_distance_mV` was tested against `fv`, the dataset-level feature
+    ``min_distance_mV`` was tested against ``fv``, the dataset-level feature
     voltage — and the paragraph above says in as many words that the seed is
-    NOT placed there. The two can differ by up to `tolerance_mV`, and that is
+    NOT placed there. The two can differ by up to ``tolerance_mV``, and that is
     enough to let a seed through the guard and then land inside the peak the
     guard was protecting.
+    The check at the placement is behind ``RECURRENCE_SEED_GUARD_AT_PLACEMENT``, which is OFF: the note beside it
+    records the measurement and why the repair costs more than the bug.
 
     It is the phantom reference at 3.1224 V that has been costing the NNM
     shoulder its coherence verdict since 1.9.0.56. Cell A cycle 6 discharge
@@ -2867,13 +2869,13 @@ def add_recurrent_seeds(
     3.1482, which is 25.8 mV from the shoulder already there. Two components
     on one shoulder. Cycle 6 is the reference cycle, so both entered the
     reference list, and from there the split propagated to every cycle: the
-    real feature was left with 19 coherence pairs and a `questionable`
+    real feature was left with 19 coherence pairs and a ``questionable``
     verdict across 128 discharge cycles, where cell C got 30 pairs and
-    `coherent` across 122 and cell B 17 and `coherent` across 67.
+    ``coherent`` across 122 and cell B 17 and ``coherent`` across 67.
 
     Measured over 152 recurrent seeds on seven cells:
 
-        seeds the guard passes at `fv` and would refuse at the placement: 11
+        seeds the guard passes at ``fv`` and would refuse at the placement: 11
         of those, landing on a neighbour that is ALREADY a shoulder:      11
         their separations at the placement:                    20.5-28.4 mV
 
@@ -2882,7 +2884,7 @@ def add_recurrent_seeds(
         of those, seeded beside a PRIMARY rather than a shoulder:    114/120
 
     The two populations do not overlap and the boundary between them is the
-    existing `min_distance_mV`, which was not chosen for this. No new constant
+    existing ``min_distance_mV``, which was not chosen for this. No new constant
     and no new threshold: the rule was always right, it was applied to the
     wrong voltage.
 
@@ -2895,15 +2897,34 @@ def add_recurrent_seeds(
     relative to the width" is the definition of a shoulder, not the signature
     of a duplicate. It would have deleted the shoulder seeding wholesale.
 
-    `peaks` is modified in place; the number of seeds added is returned.
+    Parameters
+    ----------
+    peaks : dict[tuple[int, str], pd.DataFrame]
+        The detected peaks, keyed by ``(cycle, step)``; modified in place, and every non-empty table gains a boolean
+        ``is_recurrent`` column.
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        The half-cycles the peaks were detected in.
+    recurrent : Mapping[str, Recurrence]
+        ``recurrent_maxima``'s result.
+    tolerance_mV : float
+        How far this half-cycle's nearest maximum may sit from the feature's voltage and still be it.
+    min_distance_mV : float
+        A half-cycle with a peak this close to the feature already has it.
+    share_tolerance : float
+        Least height of the seed, as a fraction of the feature's usual share of its curve.
+
+    Returns
+    -------
+    int
+        The number of seeds added.
     """
     if not recurrent:
         return 0
     tol = float(tolerance_mV) / 1000.0
     sep = float(min_distance_mV) / 1000.0
     added = 0
-    for step, entry in recurrent.items():
-        for feat in entry.get("features", []):
+    for step, result in recurrent.items():
+        for feat in result.get("features", []):
             fv = float(feat["voltage"])
             for (c, st), df in list(peaks.items()):
                 if st != step or df is None or df.empty:
@@ -2920,7 +2941,7 @@ def add_recurrent_seeds(
                 if v.size < 20:
                     continue
                 idx, _ = find_peaks(y)
-                if not len(idx):
+                if len(idx) == 0:
                     continue
                 near = idx[int(np.argmin(np.abs(v[idx] - fv)))]
                 if abs(float(v[near]) - fv) > tol:
@@ -2975,7 +2996,7 @@ def add_recurrent_seeds(
     # been seeded by recurrence rather than found. `infer_missing_seeds` has
     # handled the identical situation correctly since it was written; this
     # function did not.
-    for k, df in peaks.items():
+    for df in peaks.values():
         if df is None or df.empty:
             continue
         if "is_recurrent" not in df.columns:

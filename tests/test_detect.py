@@ -1228,3 +1228,106 @@ def test_recurrent_maxima_nothing_to_measure() -> None:
     flat = _signals({(c, "Charge"): np.zeros(FLANK_VOLTAGE.size) for c in range(1, 4)})
     assert not detect.recurrent_maxima(flat)
     assert not detect.recurrent_maxima({})
+
+
+Peaks = dict[tuple[int, str], pd.DataFrame]
+Signals = dict[tuple[int, str], HalfCycleSignal]
+
+
+def _seeding_case() -> tuple[Peaks, Signals]:
+    """
+    Build three charge half-cycles with a recurrent shoulder at 3.6 V detected only in cycle 1.
+
+    Cycle 2 has the feature as a weak maximum the detector missed; cycle 3 has only a much smaller one.
+
+    Returns
+    -------
+    tuple[Peaks, Signals]
+        The peak tables and the half-cycles.
+    """
+    curves = {
+        (1, "Charge"): _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.02), (3.6, 4.0, 0.01)),
+        (2, "Charge"): _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.02), (3.604, 4.0, 0.01)),
+        (3, "Charge"): _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.02), (3.6, 0.5, 0.01)),
+    }
+    signals = _signals(curves)
+    peaks = {
+        (1, "Charge"): _peak_table(
+            {"voltage": 3.3, "is_truncated": False},
+            {"voltage": 3.6, "is_truncated": False},
+        ),
+        (2, "Charge"): _peak_table({"voltage": 3.3, "is_truncated": False}),
+        (3, "Charge"): _peak_table({"voltage": 3.3, "is_truncated": False}),
+        (4, "Charge"): pd.DataFrame(),
+    }
+    return peaks, signals
+
+
+RECURRENT: dict[str, detect.Recurrence] = {
+    "Charge": {
+        "features": [{"voltage": 3.6, "occupancy": 1.0, "share": 0.4, "n_cycles": 3}],
+        "density": 2.0,
+        "declined": None,
+        "n_half_cycles": 3,
+    }
+}
+
+
+def test_add_recurrent_seeds() -> None:
+    peaks, signals = _seeding_case()
+    assert detect.add_recurrent_seeds(peaks, signals, RECURRENT) == 1
+    seeded = peaks[(2, "Charge")]
+    assert seeded["voltage"].tolist() == pytest.approx([3.3, 3.604])
+    assert seeded["is_recurrent"].tolist() == [False, True]
+    assert seeded["peak_id"].tolist() == [1, 2]
+    assert seeded.loc[1, "prominence"] == pytest.approx(4.0, rel=0.01)
+    assert not seeded.loc[1, "is_shoulder"]
+    # Already has it; too small to be it; nothing to seed.
+    assert len(peaks[(1, "Charge")]) == 2
+    assert len(peaks[(3, "Charge")]) == 1
+    assert peaks[(4, "Charge")].empty
+    assert peaks[(1, "Charge")]["is_recurrent"].dtype == bool
+
+
+def test_add_recurrent_seeds_tolerances() -> None:
+    peaks, signals = _seeding_case()
+    assert detect.add_recurrent_seeds(peaks, signals, RECURRENT, tolerance_mV=2.0) == 0
+    peaks, signals = _seeding_case()
+    assert (
+        detect.add_recurrent_seeds(peaks, signals, RECURRENT, share_tolerance=0.1) == 2
+    )
+    peaks, signals = _seeding_case()
+    assert (
+        detect.add_recurrent_seeds(peaks, signals, RECURRENT, min_distance_mV=400) == 0
+    )
+
+
+def test_add_recurrent_seeds_skips() -> None:
+    """A full table, a missing or short half-cycle, or a curve with no maxima is not seeded."""
+    peaks, signals = _seeding_case()
+    del signals[(2, "Charge")]
+    assert detect.add_recurrent_seeds(peaks, signals, RECURRENT) == 0
+    peaks, signals = _seeding_case()
+    signals[(2, "Charge")] = HalfCycleSignal(cycle=2, step="Charge", direction=1.0)
+    assert detect.add_recurrent_seeds(peaks, signals, RECURRENT) == 0
+    peaks, signals = _seeding_case()
+    signals[(2, "Charge")] = _signals({(2, "Charge"): np.zeros(FLANK_VOLTAGE.size)})[
+        (2, "Charge")
+    ]
+    assert detect.add_recurrent_seeds(peaks, signals, RECURRENT) == 0
+    peaks, signals = _seeding_case()
+    full = [
+        {"voltage": 3.0 + 0.02 * k, "is_truncated": False}
+        for k in range(detect.MAX_PEAKS_PER_HALF_CYCLE)
+    ]
+    peaks[(2, "Charge")] = _peak_table(*full)
+    assert detect.add_recurrent_seeds(peaks, signals, RECURRENT) == 0
+    assert detect.add_recurrent_seeds(peaks, signals, {}) == 0
+
+
+def test_add_recurrent_seeds_fills_missing_flags() -> None:
+    """Peaks that were detected, not seeded, read False rather than NaN after the concat."""
+    peaks, signals = _seeding_case()
+    peaks[(1, "Charge")]["is_recurrent"] = [np.nan, True]
+    detect.add_recurrent_seeds(peaks, signals, RECURRENT)
+    assert peaks[(1, "Charge")]["is_recurrent"].tolist() == [False, True]
