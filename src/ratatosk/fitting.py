@@ -1674,9 +1674,43 @@ def _rpv_area1(
 # not `2 * sigma`. Everything downstream reads `fwhm`, which is computed from
 # both.
 def asym_rect_pseudo_voigt(
-    x, amplitude=1.0, center=0.0, width=0.0, sigma=0.01, sigma_r=0.01, fraction=0.5
-):
-    """Unit-area rect-smeared pseudo-Voigt with an independent width each side."""
+    x: npt.ArrayLike,
+    amplitude: float = 1.0,
+    center: float = 0.0,
+    width: float = 0.0,
+    sigma: float = 0.01,
+    sigma_r: float = 0.01,
+    fraction: float = 0.5,
+) -> npt.NDArray[np.float64]:
+    """
+    Evaluate a unit-area, rectangle-smeared pseudo-Voigt with an independent width each side.
+
+    Each side is its own symmetric shape scaled to unit height, so the two meet at the centre; the composite is then
+    scaled so its area is ``amplitude``. Equal widths give `rect_pseudo_voigt` exactly. The argument names are lmfit's
+    parameter names for the model built on this function.
+
+    Parameters
+    ----------
+    x : npt.ArrayLike
+        Voltage, in volts.
+    amplitude : float
+        Area.
+    center : float
+        Centre, in volts.
+    width : float
+        Width of the rectangle, in volts.
+    sigma : float
+        Half-width at half maximum of the low side, in volts; floored at 1e-9.
+    sigma_r : float
+        Half-width at half maximum of the high side, in volts; floored at 1e-9.
+    fraction : float
+        Lorentzian fraction.
+
+    Returns
+    -------
+    npt.NDArray[np.float64]
+        The component on ``x``; zeros if either side has no height.
+    """
     sl = max(float(sigma), 1e-9)
     sr = max(float(sigma_r), 1e-9)
     if abs(sr - sl) <= _TINY:

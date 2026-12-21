@@ -384,3 +384,25 @@ def test_rect_pseudo_voigt_is_lmfit_pseudo_voigt() -> None:
     assert fitting.rect_pseudo_voigt(x, 2.0, 3.5, 0.0, 0.02, 0.4) == pytest.approx(
         expected, rel=1e-9
     )
+
+
+def test_asym_rect_pseudo_voigt_symmetric() -> None:
+    x = np.linspace(3.0, 4.0, 101)
+    np.testing.assert_array_equal(
+        fitting.asym_rect_pseudo_voigt(x, 2.0, 3.5, 0.1, 0.02, 0.02, 0.3),
+        fitting.rect_pseudo_voigt(x, 2.0, 3.5, 0.1, 0.02, 0.3),
+    )
+
+
+@pytest.mark.parametrize("width", [0.0, 0.1])
+def test_asym_rect_pseudo_voigt(width: float) -> None:
+    """Unequal flanks: the area is kept, the halves meet at the centre, and the wide side reaches further."""
+    x = SHAPE_GRID
+    curve = fitting.asym_rect_pseudo_voigt(x, 2.0, 0.0, width, 0.005, 0.02, 0.0)
+    assert np.trapezoid(curve, x) == pytest.approx(2.0, rel=1e-3)
+    centre = np.searchsorted(x, 0.0)
+    assert curve[centre - 1] == pytest.approx(curve[centre], rel=1e-2)
+    assert (
+        curve[np.searchsorted(x, 0.05 + width / 2)]
+        > 100 * curve[np.searchsorted(x, -0.05 - width / 2)]
+    )
