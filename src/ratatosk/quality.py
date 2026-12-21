@@ -42,7 +42,7 @@ spinel systems it was measured on — see the project notes.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, SupportsFloat, TypedDict
+from typing import TYPE_CHECKING, Any, NotRequired, SupportsFloat, TypedDict
 
 import numpy as np
 from loguru import logger
@@ -842,6 +842,8 @@ class Resolvability(TypedDict):
         Why, as a sentence.
     model : MechanismModel
         What that mechanism lets the fit contain.
+    mechanism_own : NotRequired[str]
+        This dataset's own call, where `reconcile_mechanisms` looked at it with replicates.
     """
 
     verdict: str
@@ -856,6 +858,7 @@ class Resolvability(TypedDict):
     mechanism: str
     mechanism_reason: str
     model: MechanismModel
+    mechanism_own: NotRequired[str]
 
 
 def assess_resolvability(
@@ -1409,17 +1412,37 @@ _MECHANISM_RANK = {
 }
 
 
-def reconcile_mechanisms(resolvability, compositions, *, verbose=True):
+def reconcile_mechanisms(
+    resolvability: dict[str, Resolvability],
+    compositions: Mapping[str, str] | None,
+    *,
+    verbose: bool = True,
+) -> dict[str, Resolvability]:
     """
-    One model per MATERIAL, across its replicates. Mutates and returns
-    `resolvability` (name -> assess_resolvability dict).
+    Hold one model per MATERIAL, across its replicates.
 
-    `compositions` maps the same names to a material label. Names whose
-    composition is unknown or unique are left exactly as they were.
+    The most permissive call in a material's group wins (see ``_MECHANISM_RANK``): a replicate that did not resolve a
+    composition window is a detection miss rather than evidence of absence, and two replicates fitted with different
+    models cannot be pooled. Every cell's own call is kept in ``mechanism_own``.
+
+    Parameters
+    ----------
+    resolvability : dict[str, Resolvability]
+        Each dataset's `assess_resolvability` verdict, by name; mutated.
+    compositions : Mapping[str, str] | None
+        A material label for each name; a name whose composition is unknown or unique is its own material and is left
+        exactly as it was.
+    verbose : bool
+        Whether to log the calls that changed.
+
+    Returns
+    -------
+    dict[str, Resolvability]
+        ``resolvability``, reconciled.
     """
-    groups = {}
+    groups: dict[str, list[str]] = {}
     for name, a in (resolvability or {}).items():
-        if not a or not a.get("mechanism"):
+        if not a.get("mechanism"):
             continue
         comp = str((compositions or {}).get(name) or name)
         groups.setdefault(comp, []).append(name)
@@ -1438,7 +1461,7 @@ def reconcile_mechanisms(resolvability, compositions, *, verbose=True):
             if own == best:
                 continue
             a["mechanism"] = best
-            a["model"] = dict(MECHANISM_MODEL[best])
+            a["model"] = MECHANISM_MODEL[best].copy()
             # `mechanism_reconciled_from` used to be set here, holding `own` —
             # the same value `mechanism_own` two lines above already holds,
             # under a second name, read by nothing. The run page answers "was
@@ -1458,9 +1481,9 @@ def reconcile_mechanisms(resolvability, compositions, *, verbose=True):
             changed.append((n, own, best))
 
     if verbose and changed:
-        print(section("  One material, one model"))
+        logger.info(section("  One material, one model"))
         for n, own, best in changed:
-            print(
+            logger.info(
                 entry(str(n)[:28], f"{own} -> {best}", "reconciled across replicates")
             )
     return resolvability

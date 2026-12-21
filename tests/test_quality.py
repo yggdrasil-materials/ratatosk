@@ -498,3 +498,36 @@ def test_classify_mechanism(
     )
     assert call == mechanism
     assert said in reason
+
+
+def test_reconcile_mechanisms(caplog: pytest.LogCaptureFixture) -> None:
+    """Replicates of one material take its most permissive call; another material and a lone cell are untouched."""
+    calls = {
+        "a": _verdict(mechanism=quality.MECHANISM_TWO_PHASE),
+        "b": _verdict(mechanism=quality.MECHANISM_MIXED),
+        "c": _verdict(mechanism=quality.MECHANISM_SOLID_SOLUTION),
+        "d": _verdict(mechanism=quality.MECHANISM_TWO_PHASE),
+        "e": _verdict(mechanism=""),
+    }
+    reconciled = quality.reconcile_mechanisms(
+        calls, {"a": "NMC", "b": "NMC", "c": "LTO", "e": "NMC"}
+    )
+    assert reconciled is calls
+    assert calls["a"]["mechanism"] == quality.MECHANISM_MIXED
+    assert calls["a"]["model"] == quality.MECHANISM_MODEL[quality.MECHANISM_MIXED]
+    assert calls["a"]["mechanism_reason"].startswith(
+        "reconciled to mixed, the most permissive call among the 2 NMC"
+    )
+    assert calls["a"].get("mechanism_own") == quality.MECHANISM_TWO_PHASE
+    assert calls["b"].get("mechanism_own") == quality.MECHANISM_MIXED
+    assert calls["b"]["mechanism_reason"] == "one feature"
+    assert calls["c"]["mechanism"] == quality.MECHANISM_SOLID_SOLUTION
+    assert "mechanism_own" not in calls["d"]
+    assert "two_phase -> mixed" in caplog.text
+
+
+def test_reconcile_mechanisms_agreeing() -> None:
+    calls = {"a": _verdict(), "b": _verdict()}
+    quality.reconcile_mechanisms(calls, {"a": "NMC", "b": "NMC"}, verbose=False)
+    assert "mechanism_own" not in calls["a"]
+    assert not quality.reconcile_mechanisms({}, None)
