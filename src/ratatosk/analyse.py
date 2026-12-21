@@ -3879,8 +3879,20 @@ def _half_cycle_seconds(frame: pd.DataFrame) -> float:
     return np.nan
 
 
-def _step_end_reason(frame):
-    """The cycler's own termination reason for this step, if it wrote one."""
+def _step_end_reason(frame: pd.DataFrame) -> str:
+    """
+    Read the cycler's own termination reason for a step, if it wrote one.
+
+    Parameters
+    ----------
+    frame : pd.DataFrame
+        One half-cycle's records; the first of ``STEP_END_REASON_COLUMNS`` present is read.
+
+    Returns
+    -------
+    str
+        The last non-empty reason in the step, or ``""``.
+    """
     for col in STEP_END_REASON_COLUMNS:
         if col in frame.columns:
             v = frame[col].dropna()

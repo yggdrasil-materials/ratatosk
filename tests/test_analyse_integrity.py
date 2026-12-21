@@ -613,3 +613,23 @@ def test_to_seconds_days() -> None:
 )
 def test_half_cycle_seconds(frame: pd.DataFrame, expected: float) -> None:
     np.testing.assert_equal(analyse._half_cycle_seconds(frame), expected)
+
+
+@pytest.mark.parametrize(
+    ("frame", "expected"),
+    [
+        pytest.param(
+            pd.DataFrame({"Step end reason": [None, "Time limit "]}),
+            "Time limit",
+            id="last reason",
+        ),
+        pytest.param(
+            pd.DataFrame({"Stop reason": ["Voltage", "-"]}), "", id="placeholder"
+        ),
+        pytest.param(pd.DataFrame({"End reason": ["nan"]}), "", id="the text nan"),
+        pytest.param(pd.DataFrame({"End reason": [None, None]}), "", id="all missing"),
+        pytest.param(pd.DataFrame({"Voltage": [3.0]}), "", id="no reason column"),
+    ],
+)
+def test_step_end_reason(frame: pd.DataFrame, expected: str) -> None:
+    assert analyse._step_end_reason(frame) == expected
