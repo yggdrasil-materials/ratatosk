@@ -149,3 +149,95 @@ def test_histogram_smooth_for_profile(
 
 def test_histogram_smooth_for_profile_default() -> None:
     assert signal.histogram_smooth_for_profile("unknown", default=4) == 4
+
+
+SAVGOL_KEYS = {"smoothing_window", "polyorder", "second_smooth_window"}
+SPIKE_KEYS = {"spike_removal", "spike_window_size", "spike_threshold_multiplier"}
+PROFILE_KEYS = SAVGOL_KEYS | SPIKE_KEYS | {"rebin_width_mV"}
+
+
+@pytest.mark.parametrize(
+    ("profile_class", "expected"),
+    [
+        pytest.param(
+            "sharp",
+            {
+                "smoothing_window": 5,
+                "spike_removal": False,
+                "spike_threshold_multiplier": 10.0,
+                "rebin_width_mV": 2.0,
+            },
+            id="sharp",
+        ),
+        pytest.param(
+            "moderate",
+            {
+                "smoothing_window": 9,
+                "spike_removal": True,
+                "spike_threshold_multiplier": 6.0,
+                "rebin_width_mV": None,
+            },
+            id="moderate",
+        ),
+        pytest.param(
+            "broad",
+            {
+                "smoothing_window": 15,
+                "spike_removal": True,
+                "spike_threshold_multiplier": 3.0,
+                "rebin_width_mV": None,
+            },
+            id="broad",
+        ),
+    ],
+)
+def test_auto_preprocess_params_by_class(
+    profile_class: str, expected: dict[str, object]
+) -> None:
+    profile = {
+        "class": profile_class,
+        "description": "d",
+        "iqr_fraction": 0.1,
+        "plateau_fraction": 0.2,
+    }
+    params = signal.auto_preprocess_params(profile)
+    as_dict: dict[str, object] = dict(params)
+    assert {k: as_dict[k] for k in expected} == expected
+    assert params["polyorder"] == 3
+    assert params["histogram_bin_mV"] == signal.histogram_bin_for_profile(profile_class)
+    assert params["histogram_smooth_bins"] == signal.histogram_smooth_for_profile(
+        profile_class
+    )
+    assert params["auto_detected"] is True
+    assert params["profile_class"] == profile_class
+    assert params["profile_description"] == "d"
+    assert params["iqr_fraction"] == 0.1
+    assert params["plateau_fraction"] == 0.2
+    assert set(params) >= PROFILE_KEYS
+
+
+def test_auto_preprocess_params_missing_profile_fields() -> None:
+    """An empty profile is treated as broad, with empty metadata."""
+    params = signal.auto_preprocess_params({})
+    assert params["profile_class"] == "broad"
+    assert params["smoothing_window"] == 15
+    assert params["profile_description"] == ""
+    assert np.isnan(params["iqr_fraction"])
+    assert np.isnan(params["plateau_fraction"])
+
+
+def test_auto_preprocess_params_user_overrides() -> None:
+    """Values other than "auto" override; "auto" and unknown keys do not."""
+    params = signal.auto_preprocess_params(
+        {"class": "broad"},
+        {
+            "smoothing_window": 7,
+            "spike_removal": "auto",
+            "histogram_bin_mV": 99.0,
+            "unknown": 1,
+        },
+    )
+    assert params["smoothing_window"] == 7
+    assert params["spike_removal"] is True
+    assert params["histogram_bin_mV"] == 5.0
+    assert "unknown" not in params

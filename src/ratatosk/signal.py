@@ -37,7 +37,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -65,6 +65,7 @@ __all__ = [
     "TERMINAL_TRIM_MAX_FRACTION",
     "DqDvProfile",
     "HalfCycleSignal",
+    "PreprocessParams",
     "Reversal",
     "apply_terminal_trim",
     "auto_preprocess_params",
@@ -262,62 +263,80 @@ def classify_dqdv_profile(df: pd.DataFrame, filename: str = "") -> DqDvProfile:
     }
 
 
-def auto_preprocess_params(
-    profile: dict[str, str | float],
-    user_params: dict[str, int | float | bool] | None = None,
-) -> dict[str, str | bool | float]:
+class PreprocessParams(TypedDict, total=False):
     """
-    Select preprocessing parameters based on voltage profile classification.
+    The dQ/dV preprocessing parameter set, as built by `auto_preprocess_params`.
 
-    Returns a complete set of preprocessing parameters appropriate for the
-    detected profile type. User-supplied non-'auto' values override the
-    auto-selected defaults, allowing fine-tuning without losing the
-    benefit of auto-detection.
+    The derivative path reads the Savitzky-Golay, spike-removal and rebin keys; the histogram path reads only
+    ``histogram_bin_mV`` and ``histogram_smooth_bins``. ``dqdv_method`` selects the path and is added by the caller.
+    """
+
+    smoothing_window: int | None
+    polyorder: int
+    spike_removal: bool
+    spike_window_size: int
+    spike_threshold_multiplier: float
+    second_smooth_window: int | None
+    rebin_width_mV: float | None
+    histogram_bin_mV: float | None
+    histogram_smooth_bins: int | None
+    auto_detected: bool
+    profile_class: str
+    profile_description: str
+    iqr_fraction: float
+    plateau_fraction: float
+    dqdv_method: str
+
+
+def auto_preprocess_params(
+    profile: Mapping[str, object],
+    user_params: Mapping[str, object] | None = None,
+) -> PreprocessParams:
+    """
+    Select preprocessing parameters based on the voltage profile classification.
+
+    Returns a complete set of preprocessing parameters appropriate for the detected profile type. User-supplied values
+    other than ``"auto"`` override the auto-selected defaults, allowing fine-tuning without losing the benefit of
+    auto-detection.
 
     Parameter logic by profile class:
 
-    sharp (LTO, LFP):
-        - Spike removal OFF: the genuine dQ/dV peaks are so extreme
-          relative to the background that any MAD-based despiking will
-          treat them as outliers. With dQ/dV values of thousands at the
-          plateau and near-zero elsewhere, there is no local context
-          for the rolling window to use.
-        - Smoothing window 5: the peaks are very narrow in voltage
-          space, so a wide window attenuates the peak height and
-          distorts the shape. Window 5 with polyorder 3 preserves
-          the peak while removing point-to-point noise.
+    sharp (LTO, LFP)
+        Spike removal OFF: the genuine dQ/dV peaks are so extreme relative to the background that any MAD-based
+        despiking will treat them as outliers. With dQ/dV values of thousands at the plateau and near-zero elsewhere,
+        there is no local context for the rolling window to use. Smoothing window 5: the peaks are very narrow in
+        voltage space, so a wide window attenuates the peak height and distorts the shape. Window 5 with polyorder 3
+        preserves the peak while removing point-to-point noise.
+    moderate
+        Spike threshold raised to 6.0 (from default 3.0): protects sharper peaks while still catching genuine noise
+        spikes. Smoothing window 9: compromise between peak preservation and noise reduction.
+    broad (NMC, NNM)
+        Original defaults: window 15, spike threshold 3.0. These were tuned for layered oxide cathodes and work well.
 
-    moderate:
-        - Spike threshold raised to 6.0 (from default 3.0): protects
-          sharper peaks while still catching genuine noise spikes.
-        - Smoothing window 9: compromise between peak preservation and
-          noise reduction.
-
-    broad (NMC, NNM):
-        - Original defaults: window 15, spike threshold 3.0.
-        - These were tuned for layered oxide cathodes and work well.
+    The histogram path's bin width and smoothing half-width are chosen from the profile class in the same way.
 
     Parameters
     ----------
-    profile : dict[str, str | float]
-        Output from classify_dqdv_profile().
-    user_params : dict or None
-        User-supplied parameters from Cell 3. Any value that is not 'auto'
-        overrides the auto-selected value.
+    profile : Mapping[str, object]
+        Output from `classify_dqdv_profile`; a missing ``class`` is treated as ``"broad"``.
+    user_params : Mapping[str, object] | None
+        User-supplied parameters. Any of the profile-dependent keys whose value is not ``"auto"`` overrides the
+        auto-selected value; other keys are ignored.
 
     Returns
     -------
-    params : dict[str, str | bool | float]
-        Complete preprocessing parameter set with keys:
-        smoothing_window, polyorder, spike_removal, spike_window_size,
-        spike_threshold_multiplier, auto_detected (bool), profile_class (str)
+    PreprocessParams
+        Complete preprocessing parameter set: the Savitzky-Golay, spike-removal and rebin keys, the histogram bin width
+        and smoothing, and the metadata ``auto_detected``, ``profile_class``, ``profile_description``,
+        ``iqr_fraction`` and ``plateau_fraction``.
     """
     if user_params is None:
         user_params = {}
 
-    profile_class = profile.get("class", "broad")
+    profile_class = str(profile.get("class", "broad"))
 
     # --- Auto-selected defaults by profile class ---
+    auto: dict[str, Any]
     if profile_class == "sharp":
         auto = {
             "smoothing_window": 5,
@@ -350,21 +369,15 @@ def auto_preprocess_params(
         }
 
     # --- Apply user overrides (non-'auto' values take priority) ---
-    final = {}
-    for key in auto:
+    final: dict[str, Any] = {}
+    for key, value in auto.items():
         user_val = user_params.get(key, "auto")
-        if user_val == "auto":
-            final[key] = auto[key]
-        else:
-            final[key] = user_val
+        final[key] = value if user_val == "auto" else user_val
 
     # The histogram path's one parameter, chosen the same way everything else
-    # here is: from the measured profile class. Only set if the caller has
-    # not already fixed it.
-    final.setdefault("histogram_bin_mV", histogram_bin_for_profile(profile_class))
-    final.setdefault(
-        "histogram_smooth_bins", histogram_smooth_for_profile(profile_class)
-    )
+    # here is: from the measured profile class.
+    final["histogram_bin_mV"] = histogram_bin_for_profile(profile_class)
+    final["histogram_smooth_bins"] = histogram_smooth_for_profile(profile_class)
 
     # --- Metadata ---
     final["auto_detected"] = True
@@ -373,7 +386,7 @@ def auto_preprocess_params(
     final["iqr_fraction"] = profile.get("iqr_fraction", np.nan)
     final["plateau_fraction"] = profile.get("plateau_fraction", np.nan)
 
-    return final
+    return cast("PreprocessParams", final)
 
 
 # --- Preprocessing functions (defined once, used everywhere) ---
