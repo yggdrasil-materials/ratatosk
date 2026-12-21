@@ -75,7 +75,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import numpy as np
 import pandas as pd
@@ -87,6 +87,7 @@ from scipy.optimize import linear_sum_assignment
 from scipy.special import erf  # pylint: disable=no-name-in-module
 
 from .quality import PARTITION_DETERMINED_BELOW, UNATTRIBUTED_QUALIFIED_ABOVE
+from .signal import ReversalRecord
 from .style import CAPACITY_COLUMN_ALIASES, bullet, entry, section, verdict
 
 if TYPE_CHECKING:
@@ -3665,18 +3666,9 @@ class Integrity:  # pylint: disable=invalid-name,too-many-instance-attributes
         return self.parasitic_charge / self.capacity
 
 
-class ClassifiedReversal(TypedDict):  # pylint: disable=invalid-name
-    """A `signal.Reversal`'s fields with where it sat on the curve and what it was, from `classify_reversals`."""
+class ClassifiedReversal(ReversalRecord):
+    """A `signal.Reversal`'s record with where it sat on the curve and what it was, from `classify_reversals`."""
 
-    i0: int
-    i1: int
-    charge: float
-    v_start: float
-    v_end: float
-    span_mV: float
-    seconds: float
-    at_full_current: bool
-    n_records: int
     voltage: float
     dqdv_share: float
     mechanism: str
@@ -3756,22 +3748,13 @@ def classify_reversals(
             mech = "outside_window"
         else:
             mech = "parasitic"
-        out.append(
-            {
-                "i0": r.i0,
-                "i1": r.i1,
-                "charge": r.charge,
-                "v_start": r.v_start,
-                "v_end": r.v_end,
-                "span_mV": r.span_mV,
-                "seconds": r.seconds,
-                "at_full_current": r.at_full_current,
-                "n_records": r.n_records,
-                "voltage": mid,
-                "dqdv_share": share,
-                "mechanism": mech,
-            }
-        )
+        classified = {
+            **r.record(),
+            "voltage": mid,
+            "dqdv_share": share,
+            "mechanism": mech,
+        }
+        out.append(cast("ClassifiedReversal", classified))
     return out
 
 
