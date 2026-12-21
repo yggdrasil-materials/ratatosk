@@ -72,7 +72,7 @@ straight line, and `detect.choose_reference_cycle` can be handed the callable
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import numpy as np
 import pandas as pd
@@ -85,6 +85,9 @@ from scipy.special import erf
 
 from .quality import PARTITION_DETERMINED_BELOW, UNATTRIBUTED_QUALIFIED_ABOVE
 from .style import CAPACITY_COLUMN_ALIASES, bullet, entry, section, verdict
+
+if TYPE_CHECKING:
+    from .signal import HalfCycleSignal
 
 __all__ = [
     "ATTRIBUTION_WITHHOLD_ABOVE",
@@ -3140,22 +3143,59 @@ class Integrity:  # pylint: disable=invalid-name,too-many-instance-attributes
         return self.parasitic_charge / self.capacity
 
 
+class ClassifiedReversal(TypedDict):  # pylint: disable=invalid-name
+    """A `signal.Reversal`'s fields with where it sat on the curve and what it was, from `classify_reversals`."""
+
+    i0: int
+    i1: int
+    charge: float
+    v_start: float
+    v_end: float
+    span_mV: float
+    seconds: float
+    at_full_current: bool
+    n_records: int
+    voltage: float
+    dqdv_share: float
+    mechanism: str
+
+
 def classify_reversals(
-    sig, *, window, plateau_fraction=PLATEAU_DQDV_FRACTION, limit_tol_mV=LIMIT_TOL_MV
-):
+    sig: HalfCycleSignal,
+    *,
+    window: tuple[float, float],
+    plateau_fraction: float = PLATEAU_DQDV_FRACTION,
+    limit_tol_mV: float = LIMIT_TOL_MV,  # pylint: disable=invalid-name
+) -> list[ClassifiedReversal]:
     """
     Say what each reversal in one `signal.HalfCycleSignal` was.
 
-    Returns a list of dicts: the `Reversal` fields plus `mechanism` and the
-    |dQ/dV| there as a fraction of the half-cycle's own maximum.
+    The plateau test reads the CURVE, not a peak list — which is why integrity does not depend on detection, and why it
+    transfers between a chemistry with one sharp two-phase peak and one with six broad solid-solution features. A
+    peak-proximity test does not: with a 100 mV tolerance and six peaks across 1.4 V, almost every voltage counts as "at
+    a peak", and with the peaks' own half-maximum bands, LTO's plateau — which is many times wider than its peak's FWHM
+    — counts as parasitic in half its healthy half-cycles.
 
-    The plateau test reads the CURVE, not a peak list — which is why integrity
-    does not depend on detection, and why it transfers between a chemistry with
-    one sharp two-phase peak and one with six broad solid-solution features.
-    A peak-proximity test does not: with a 100 mV tolerance and six peaks across
-    1.4 V, almost every voltage counts as "at a peak", and with the peaks' own
-    half-maximum bands, LTO's plateau — which is many times wider than its
-    peak's FWHM — counts as parasitic in half its healthy half-cycles.
+    A reversal not at full current is a ``cv_hold`` at the voltage limit and a ``current_taper`` elsewhere. At full
+    current it is a ``cv_hold`` at the limit (tested first: a reversal at the cell's own cut-off is a hold whether or not
+    |dQ/dV| happens to be high there), a ``plateau`` where |dQ/dV| is at least ``plateau_fraction`` of the half-cycle's
+    maximum, ``outside_window`` where the curve has no sample near it, and ``parasitic`` otherwise.
+
+    Parameters
+    ----------
+    sig : HalfCycleSignal
+        One half-cycle's curve and reversals.
+    window : tuple[float, float]
+        The dataset-wide voltage window the curve was computed on.
+    plateau_fraction : float
+        Share of the curve's maximum |dQ/dV| at or above which a reversal is on a plateau.
+    limit_tol_mV : float
+        Distance in mV from either end of the window that counts as at the voltage limit.
+
+    Returns
+    -------
+    list[ClassifiedReversal]
+        One entry per reversal; empty if there is no curve, no reversal or no positive |dQ/dV|.
     """
     if sig.voltage.size == 0 or not sig.reversals:
         return []
@@ -3176,7 +3216,7 @@ def classify_reversals(
     _dv = _dv[_dv > 0]
     _reach = 5.0 * float(np.median(_dv)) if _dv.size else np.inf
 
-    out = []
+    out: list[ClassifiedReversal] = []
     for r in sig.reversals:
         mid = 0.5 * (r.v_start + r.v_end)
         j = int(np.argmin(np.abs(sig.voltage - mid)))
@@ -3186,10 +3226,6 @@ def classify_reversals(
         if not r.at_full_current:
             mech = "cv_hold" if at_limit else "current_taper"
         elif at_limit:
-            # Tested BEFORE the plateau share. A reversal at the cell's own
-            # cut-off is a hold whether or not |dQ/dV| happens to be high
-            # there; calling it a plateau misattributed the charge at the
-            # one voltage where the protocol explains it.
             mech = "cv_hold"
         elif np.isfinite(share) and share >= plateau_fraction:
             mech = "plateau"
@@ -3199,20 +3235,20 @@ def classify_reversals(
         else:
             mech = "parasitic"
         out.append(
-            dict(
-                i0=r.i0,
-                i1=r.i1,
-                charge=r.charge,
-                v_start=r.v_start,
-                v_end=r.v_end,
-                span_mV=r.span_mV,
-                seconds=r.seconds,
-                at_full_current=r.at_full_current,
-                n_records=r.n_records,
-                voltage=mid,
-                dqdv_share=share,
-                mechanism=mech,
-            )
+            {
+                "i0": r.i0,
+                "i1": r.i1,
+                "charge": r.charge,
+                "v_start": r.v_start,
+                "v_end": r.v_end,
+                "span_mV": r.span_mV,
+                "seconds": r.seconds,
+                "at_full_current": r.at_full_current,
+                "n_records": r.n_records,
+                "voltage": mid,
+                "dqdv_share": share,
+                "mechanism": mech,
+            }
         )
     return out
 
