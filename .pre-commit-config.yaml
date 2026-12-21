@@ -21,7 +21,7 @@ repos:
       - id: name-tests-test
         args: ["--pytest-test-first"]
         # Helper modules the tests import, not tests themselves.
-        exclude: ^tests/parity\.py$
+        exclude: ^tests/(notebook_results|parity)\.py$
       - id: requirements-txt-fixer
       - id: trailing-whitespace
 

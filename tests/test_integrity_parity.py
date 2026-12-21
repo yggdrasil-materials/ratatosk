@@ -4,108 +4,63 @@ The notebook results in ``tests/resources/notebook/integrity`` were produced by 
 ``README.md`` there. Both test files are checked: MNC111 (an export caught mid half-cycle) and P3 (anomalous
 half-cycles, charge beyond the theoretical capacity and a cell that dies at cycle 128).
 
-Numbers are compared to within ``ABSOLUTE_TOLERANCE``, as the preprocessing parity tests compare them, because the sums
-behind them round differently from one CPU to another. Everything else is compared exactly. Tables are compared as
-values read from CSV rather than as CSV text, which also keeps Windows line endings out of the comparison.
+Numbers are compared as ``parity`` compares them: to within its tolerance, because the sums behind them round
+differently from one CPU to another.
 """
 
 from __future__ import annotations
 
-import io as _io
-import json
-from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
+from notebook_results import (
+    CELLS,
+    NOTEBOOK_RESULTS,
+    checked,
+    loaded,
+    plain,
+    preprocessed,
+    read_json,
+    read_text,
+)
+from parity import ABSOLUTE_TOLERANCE, RELATIVE_TOLERANCE, assert_table_matches
 
-from ratatosk import analyse, classes, integrity, io, signal
+from ratatosk import analyse
 
-BASE_DIR = Path.cwd()
-NOTEBOOK_RESULTS = BASE_DIR / "tests" / "resources" / "notebook" / "integrity"
-XLS = BASE_DIR / "tests" / "resources" / "xls"
-CELLS = {
-    "mnc111": (XLS / "JQ_MNC111_3-4.5V_0.1C_B_08052026.xlsx", 278.0),
-    "p3": (XLS / "JQ-P3-NaNiMnO2-35_-2-4.2V-0.1C-A-20062025.xlsx", 160.0),
-}
-RELATIVE_TOLERANCE = 0
-ABSOLUTE_TOLERANCE = 1e-9
-
-
-class Cell(NamedTuple):
-    """One test file loaded and preprocessed as the notebook does before Cell 5."""
-
-    dataset: classes.Dataset
-    signals: dict[tuple[int, str], signal.HalfCycleSignal]
-    window: tuple[float, float]
-    theoretical: float
-    notebook_results: dict[str, Any]
+STAGE = "integrity"
 
 
-@pytest.fixture(scope="module", name="cells")
-def fixture_cells() -> dict[str, Cell]:
-    """Each test file's dataset, histogram-path signals, window and summary of notebook results."""
-    out = {}
-    for name, (path, theoretical) in CELLS.items():
-        dataset = io.load_data(path, classes.Parameters())
-        assert dataset is not None
-        params = signal.auto_preprocess_params(
-            signal.classify_dqdv_profile(dataset.df, filename=name)
-        )
-        params["dqdv_method"] = "histogram"
-        window = signal.voltage_window(dataset)
-        keys = dataset.half_cycle_keys()
-        signals = {
-            k: signal.half_cycle_report(dataset, k[0], k[1], params, window=window)
-            for k in keys
-        }
-        notebook_results = json.loads(
-            (NOTEBOOK_RESULTS / name / "integrity.json").read_text(encoding="utf-8")
-        )
-        out[name] = Cell(dataset, signals, window, theoretical, notebook_results)
-    return out
-
-
-def _assert_matches_notebook(frame: pd.DataFrame, name: str, file: str) -> None:
+def _notebook(name: str) -> dict[str, Any]:
     """
-    Check a table against the notebook's CSV of it, numbers to within ``ABSOLUTE_TOLERANCE`` and the rest exactly.
-
-    Both are read as CSV, so the table is compared with what the notebook wrote rather than with how this platform
-    writes a CSV.
+    Read a test file's summary of notebook results.
 
     Parameters
     ----------
-    frame : pd.DataFrame
-        The package's table.
     name : str
-        Cell folder.
-    file : str
-        File name of the notebook's table.
+        The test file.
+
+    Returns
+    -------
+    dict[str, Any]
+        Its ``integrity.json``.
     """
-    ours = pd.read_csv(_io.StringIO(frame.to_csv(index=False)))
-    notebook = pd.read_csv(NOTEBOOK_RESULTS / name / file)
-    pd.testing.assert_frame_equal(
-        ours,
-        notebook,
-        check_exact=False,
-        rtol=RELATIVE_TOLERANCE,
-        atol=ABSOLUTE_TOLERANCE,
-    )
+    return read_json(STAGE, name, "integrity.json")
 
 
 @pytest.mark.parametrize("name", CELLS)
-def test_integrity_report(name: str, cells: dict[str, Cell]) -> None:
+def test_integrity_report(name: str) -> None:
     """The integrity report and every half-cycle's band match the notebook's Cell 5."""
-    cell = cells[name]
+    before = preprocessed(name)
     report, band = analyse.integrity_report(
-        cell.signals,
-        window=cell.window,
-        filename=str(cell.dataset.name),
+        before.signals,
+        window=before.window,
+        filename=str(loaded(name).name),
         verbose=True,
-        theoretical_mAh_g=cell.theoretical,
+        theoretical_mAh_g=CELLS[name][1],
     )
-    _assert_matches_notebook(report, name, "integrity_report.csv")
+    assert_table_matches(report, read_text(STAGE, name, "integrity_report.csv"))
     for cycle, step, expected in zip(
         report["cycle"], report["step"], report["band"], strict=True
     ):
@@ -114,45 +69,35 @@ def test_integrity_report(name: str, cells: dict[str, Cell]) -> None:
 
 
 @pytest.mark.parametrize("name", CELLS)
-def test_termination(name: str, cells: dict[str, Cell]) -> None:
+def test_termination(name: str) -> None:
     """The termination check, early terminations and half-cycles in progress match the notebook's."""
-    cell = cells[name]
-    checked = analyse.termination_check(cell.dataset)
-    _assert_matches_notebook(checked, name, "termination_check.csv")
-    _assert_matches_notebook(
-        analyse.early_terminations(cell.dataset, checked=checked),
-        name,
-        "early_terminations.csv",
-    )
-    keys, reason = analyse.half_cycles_in_progress(cell.dataset, checked=checked)
-    assert sorted([list(k) for k in keys]) == cell.notebook_results["in_progress"]
-    assert reason == cell.notebook_results["in_progress_reason"]
+    dataset = loaded(name)
+    table = analyse.termination_check(dataset)
+    assert_table_matches(table, read_text(STAGE, name, "termination_check.csv"))
+    early = analyse.early_terminations(dataset, checked=table)
+    assert_table_matches(early, read_text(STAGE, name, "early_terminations.csv"))
+    keys, reason = analyse.half_cycles_in_progress(dataset, checked=table)
+    assert sorted([list(k) for k in keys]) == _notebook(name)["in_progress"]
+    assert reason == _notebook(name)["in_progress_reason"]
 
 
 @pytest.mark.parametrize("name", CELLS)
-def test_last_useful_cycle(name: str, cells: dict[str, Cell]) -> None:
+def test_last_useful_cycle(name: str) -> None:
     """The last useful cycle and the reason for it match the notebook's."""
-    cell = cells[name]
     last, reason = analyse.last_useful_cycle(
-        {k: s.capacity for k, s in cell.signals.items()}
+        {k: s.capacity for k, s in preprocessed(name).signals.items()}
     )
-    assert last == cell.notebook_results["last_useful_cycle"]
-    assert reason == cell.notebook_results["last_useful_reason"]
+    assert last == _notebook(name)["last_useful_cycle"]
+    assert reason == _notebook(name)["last_useful_reason"]
 
 
 @pytest.mark.parametrize("name", CELLS)
 def test_cell_integrity_verdict(name: str) -> None:
     """The cell verdict on the notebook's own integrity table matches the notebook's verdict."""
-    report = pd.read_csv(NOTEBOOK_RESULTS / name / "integrity_report.csv")
+    report = pd.read_csv(NOTEBOOK_RESULTS / STAGE / name / "integrity_report.csv")
     verdict = analyse.cell_integrity_verdict(report)
-    expected = json.loads(
-        (NOTEBOOK_RESULTS / name / "integrity.json").read_text(encoding="utf-8")
-    )["cell_integrity_verdict"]
-    mine = json.loads(
-        json.dumps(
-            verdict, default=lambda o: list(o) if isinstance(o, tuple) else float(o)
-        )
-    )
+    expected = _notebook(name)["cell_integrity_verdict"]
+    mine = plain(verdict)
     assert mine.keys() == expected.keys()
     for key, value in expected.items():
         if isinstance(value, float) and np.isnan(value):
@@ -166,22 +111,19 @@ def test_cell_integrity_verdict(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", CELLS)
-def test_integrity_stage(name: str, cells: dict[str, Cell]) -> None:
+def test_integrity_stage(name: str) -> None:
     """The integrity stage, run on a Dataset carrying its theoretical capacity, reproduces the notebook's Cell 5."""
-    cell = cells[name]
-    cell.dataset.theoretical_capacity.mah_g = cell.theoretical
-    result = integrity.run(cell.dataset, cell.signals, cell.window)
-    _assert_matches_notebook(result.report, name, "integrity_report.csv")
-    _assert_matches_notebook(result.termination, name, "termination_check.csv")
-    _assert_matches_notebook(result.early_terminations, name, "early_terminations.csv")
-    assert (
-        sorted([list(k) for k in result.in_progress])
-        == cell.notebook_results["in_progress"]
+    result, expected = checked(name), _notebook(name)
+    assert_table_matches(result.report, read_text(STAGE, name, "integrity_report.csv"))
+    assert_table_matches(
+        result.termination, read_text(STAGE, name, "termination_check.csv")
     )
-    assert result.in_progress_reason == cell.notebook_results["in_progress_reason"]
-    assert result.last_useful_cycle == cell.notebook_results["last_useful_cycle"]
-    assert result.last_useful_reason == cell.notebook_results["last_useful_reason"]
-    assert result.fit_limit == cell.notebook_results["last_useful_cycle"]
-    assert result.not_measurements == {
-        tuple(k) for k in cell.notebook_results["in_progress"]
-    }
+    assert_table_matches(
+        result.early_terminations, read_text(STAGE, name, "early_terminations.csv")
+    )
+    assert sorted([list(k) for k in result.in_progress]) == expected["in_progress"]
+    assert result.in_progress_reason == expected["in_progress_reason"]
+    assert result.last_useful_cycle == expected["last_useful_cycle"]
+    assert result.last_useful_reason == expected["last_useful_reason"]
+    assert result.fit_limit == expected["last_useful_cycle"]
+    assert result.not_measurements == {tuple(k) for k in expected["in_progress"]}

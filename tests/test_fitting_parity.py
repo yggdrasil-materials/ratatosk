@@ -15,86 +15,20 @@ P3 fits 430 half-cycles and takes about ten minutes.
 
 from __future__ import annotations
 
-import gzip
-import json
-from pathlib import Path
+from functools import cache
 from typing import Any, NamedTuple
 
-import numpy as np
-import pandas as pd
 import pytest
+from notebook_results import FITTED, fitted, plain, read_json
 from parity import assert_close
 
-from ratatosk import (
-    classes,
-    detection,
-    fitting,
-    integrity,
-    io,
-    peak_fitting,
-    preprocess,
-)
-
-BASE_DIR = Path.cwd()
-NOTEBOOK_RESULTS = BASE_DIR / "tests" / "resources" / "notebook" / "fitting"
-XLS = BASE_DIR / "tests" / "resources" / "xls"
-CELLS = {
-    "mnc111": (XLS / "JQ_MNC111_3-4.5V_0.1C_B_08052026.xlsx", 278.0),
-    "p3": (XLS / "JQ-P3-NaNiMnO2-35_-2-4.2V-0.1C-A-20062025.xlsx", 160.0),
-}
-PARAMS = list(CELLS)
+STAGE = "fitting"
 
 pytestmark = pytest.mark.e2e
 
 
-def _plain(value: Any) -> Any:
-    """
-    Convert a value to what JSON would make of it, as the notebook results were written.
-
-    Parameters
-    ----------
-    value : Any
-        Any value in a fit result or specification.
-
-    Returns
-    -------
-    Any
-        The value after a JSON round trip, with the same conversions the generator used.
-    """
-
-    def default(o: object) -> object:
-        """
-        Convert what JSON cannot write.
-
-        Parameters
-        ----------
-        o : object
-            The value.
-
-        Returns
-        -------
-        object
-            Its JSON-writable form.
-        """
-        if isinstance(o, np.ndarray):
-            return o.tolist()
-        if isinstance(o, np.floating):
-            return float(o)
-        if isinstance(o, np.integer):
-            return int(o)
-        if isinstance(o, np.bool_):
-            return bool(o)
-        if isinstance(o, pd.DataFrame):
-            return o.to_dict(orient="list")
-        if isinstance(o, (tuple, set)):
-            return list(o)
-        return repr(o)
-
-    return json.loads(json.dumps(value, default=default, sort_keys=True))
-
-
 class Fitted(NamedTuple):
-    """One test file taken through Cell 9 by the package."""
+    """One test file taken through Cell 9 by the package, as the notebook results were written."""
 
     resolvability: dict[str, Any]
     band_set: dict[str, Any]
@@ -103,125 +37,69 @@ class Fitted(NamedTuple):
     results: list[dict[str, Any]]
 
 
-def _fit(name: str) -> Fitted:
+@cache
+def _fitted(name: str) -> Fitted:
     """
-    Take a test file through the stages before fitting, then through the fitting stage, as the pipeline does.
+    Write what the fitting stage produced for a test file as the notebook results were written.
 
     Parameters
     ----------
     name : str
-        The test file, a key of ``CELLS``.
+        The test file.
 
     Returns
     -------
     Fitted
         Everything Cell 9 produces.
     """
-    path, theoretical = CELLS[name]
-    parameters = classes.Parameters()
-    parameters.theoretical_capacity.mah_g = theoretical
-    dataset = io.load_data(path, parameters)
-    assert dataset is not None
-    preprocessed = preprocess.run(dataset)
-    checked = integrity.run(dataset, preprocessed.signals, preprocessed.window)
-    found = detection.run(dataset, preprocessed, checked, verbose=False).detection
-    result = peak_fitting.run(dataset, preprocessed, checked, found, verbose=False)
-    fitting.release_workers()
+    result = fitted(name)
     specs = {
         f"{k[0]}|{k[1]}": {s: getattr(sp, s) for s in type(sp).__slots__}
         for (_, _, sp, k) in result.jobs
     }
     return Fitted(
-        _plain(result.resolvability),
-        _plain(result.band_set),
-        _plain(result.shape),
-        _plain(specs),
-        [
-            _plain({k: v for k, v in r.items() if k != "seconds"})
-            for r in result.results
-        ],
+        plain(result.resolvability),
+        plain(result.band_set),
+        plain(result.shape),
+        plain(specs),
+        [plain({k: v for k, v in r.items() if k != "seconds"}) for r in result.results],
     )
 
 
-@pytest.fixture(scope="module", name="fitted")
-def fixture_fitted() -> dict[str, Fitted]:
-    """Each test file fitted on first use."""
-    return {}
-
-
-def _get(fitted: dict[str, Fitted], name: str) -> Fitted:
-    """
-    Fit a test file once per module.
-
-    Parameters
-    ----------
-    fitted : dict[str, Fitted]
-        The module's cache.
-    name : str
-        The test file.
-
-    Returns
-    -------
-    Fitted
-        Its fit.
-    """
-    if name not in fitted:
-        fitted[name] = _fit(name)
-    return fitted[name]
-
-
-def _notebook(name: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """
-    Read a test file's notebook results.
-
-    Parameters
-    ----------
-    name : str
-        The test file.
-
-    Returns
-    -------
-    tuple[dict[str, Any], list[dict[str, Any]]]
-        The summary and the fit results.
-    """
-    summary = json.loads(
-        (NOTEBOOK_RESULTS / name / "fitting.json").read_text(encoding="utf-8")
-    )
-    with gzip.open(
-        NOTEBOOK_RESULTS / name / "fit_results.json.gz", "rt", encoding="utf-8"
-    ) as handle:
-        results = json.load(handle)
-    return summary, results
-
-
-@pytest.mark.parametrize("name", PARAMS)
-def test_resolvability(name: str, fitted: dict[str, Fitted]) -> None:
+@pytest.mark.parametrize("name", FITTED)
+def test_resolvability(name: str) -> None:
     """The resolvability verdict on the reference cycle matches the notebook's Cell 9."""
-    assert_close(_get(fitted, name).resolvability, _notebook(name)[0]["resolvability"])
+    notebook = read_json(STAGE, name, "fitting.json")["resolvability"]
+    assert_close(_fitted(name).resolvability, notebook, "resolvability")
 
 
-@pytest.mark.parametrize("name", PARAMS)
-def test_band_set(name: str, fitted: dict[str, Fitted]) -> None:
+@pytest.mark.parametrize("name", FITTED)
+def test_band_set(name: str) -> None:
     """The band regions found for each step match the notebook's."""
-    assert_close(_get(fitted, name).band_set, _notebook(name)[0]["band_sets"])
+    notebook = read_json(STAGE, name, "fitting.json")["band_sets"]
+    assert_close(_fitted(name).band_set, notebook, "band_sets")
 
 
-@pytest.mark.parametrize("name", PARAMS)
-def test_shape(name: str, fitted: dict[str, Fitted]) -> None:
+@pytest.mark.parametrize("name", FITTED)
+def test_shape(name: str) -> None:
     """The calibrated peak shape matches the notebook's."""
-    assert_close(_get(fitted, name).shape, _notebook(name)[0]["shape"])
+    assert_close(
+        _fitted(name).shape, read_json(STAGE, name, "fitting.json")["shape"], "shape"
+    )
 
 
-@pytest.mark.parametrize("name", PARAMS)
-def test_specs(name: str, fitted: dict[str, Fitted]) -> None:
+@pytest.mark.parametrize("name", FITTED)
+def test_specs(name: str) -> None:
     """Every half-cycle's fit specification matches the notebook's."""
-    assert_close(_get(fitted, name).specs, _notebook(name)[0]["specs"])
+    assert_close(
+        _fitted(name).specs, read_json(STAGE, name, "fitting.json")["specs"], "specs"
+    )
 
 
-@pytest.mark.parametrize("name", PARAMS)
-def test_fit_results(name: str, fitted: dict[str, Fitted]) -> None:
+@pytest.mark.parametrize("name", FITTED)
+def test_fit_results(name: str) -> None:
     """Every half-cycle's fit, in the same order, matches the notebook's."""
-    ours, theirs = _get(fitted, name).results, _notebook(name)[1]
+    ours, theirs = _fitted(name).results, read_json(STAGE, name, "fit_results.json")
     assert [r["key"] for r in ours] == [r["key"] for r in theirs]
     for mine, notebook in zip(ours, theirs, strict=True):
         assert_close(mine, notebook, str(mine["key"]))
