@@ -2147,18 +2147,27 @@ def spec_for_profile(
     return FitSpec(centres, **kw)
 
 
-def _resolved_shoulders(spec: FitSpec):
+def _resolved_shoulders(spec: FitSpec) -> dict[int, int]:
     """
-    `{child: root_parent}` for every coupled shoulder in `spec`.
+    Map every coupled shoulder in ``spec`` to the primary it is tied to.
 
-    Chains are collapsed to a primary component (a shoulder of a shoulder is
-    tied to the primary at the head of the chain) and self-references,
-    out-of-range indices and cycles are dropped rather than raised: a bad
-    `shoulder_of` should cost the coupling, not the fit.
+    Chains are collapsed to a primary component (a shoulder of a shoulder is tied to the primary at the head of the
+    chain) and self-references, out-of-range indices and cycles are dropped rather than raised: a bad ``shoulder_of``
+    should cost the coupling, not the fit.
+
+    Parameters
+    ----------
+    spec : FitSpec
+        The half-cycle's specification.
+
+    Returns
+    -------
+    dict[int, int]
+        ``{child: root_parent}`` by component index.
     """
     n = len(spec.centres)
     raw = getattr(spec, "shoulder_of", None) or ((None,) * n)
-    out = {}
+    out: dict[int, int] = {}
     for i in range(n):
         p = raw[i] if i < len(raw) else None
         seen = {i}

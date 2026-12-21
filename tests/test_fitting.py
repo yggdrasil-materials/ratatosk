@@ -513,3 +513,30 @@ def test_spec_for_profile_unmeasured_widths() -> None:
     assert no_height.amp0 is None
     no_width = fitting.spec_for_profile(DETECTED.drop(columns="width_V"), "broad")
     assert no_width.sigma0 is None
+
+
+@pytest.mark.parametrize(
+    ("shoulder_of", "expected"),
+    [
+        pytest.param([None, 0, None, 2], {1: 0, 3: 2}, id="direct"),
+        pytest.param([None, 0, 1], {1: 0, 2: 0}, id="chain collapsed"),
+        pytest.param([0, None], {}, id="self"),
+        pytest.param([None, 7], {}, id="out of range"),
+        pytest.param([None, -1], {}, id="negative"),
+        pytest.param([1, 0], {}, id="cycle"),
+        pytest.param([None], {}, id="short"),
+    ],
+)
+def test_resolved_shoulders(
+    shoulder_of: list[int | None], expected: dict[int, int]
+) -> None:
+    spec = fitting.FitSpec(
+        [3.0 + 0.1 * k for k in range(len(shoulder_of))], shoulder_of=shoulder_of
+    )
+    assert fitting._resolved_shoulders(spec) == expected
+
+
+def test_resolved_shoulders_short_tuple() -> None:
+    spec = fitting.FitSpec([3.3, 3.4, 3.5])
+    spec.shoulder_of = (None, 0)
+    assert fitting._resolved_shoulders(spec) == {1: 0}
