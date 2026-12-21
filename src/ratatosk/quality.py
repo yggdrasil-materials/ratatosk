@@ -47,7 +47,7 @@ from typing import TYPE_CHECKING, Any, SupportsFloat, TypedDict
 import numpy as np
 
 from .compat import trapezoid
-from .fitting import FitSpec, fit_half_cycle, fit_many
+from .fitting import FitJob, FitResult, FitSpec, fit_half_cycle, fit_many
 from .style import bullet, entry, section, verdict
 
 if TYPE_CHECKING:
@@ -621,14 +621,57 @@ def sample_half_cycles[K](
     return [chosen[i] for i in sorted(set(idx.tolist()))]
 
 
-def assess_closure(jobs, *, degrees=DEFAULT_DEGREES, n_jobs=None, verbose=True):
+def _usable(result: FitResult) -> bool:
+    """
+    Say whether a closure fit counts: it returned, and its R2 is above ``CLOSURE_DEGREE_MIN_R2``.
+
+    Parameters
+    ----------
+    result : FitResult
+        The fit.
+
+    Returns
+    -------
+    bool
+        Whether its closure is part of the interval.
+    """
+    if not result["success"]:
+        return False
+    r2 = result.get("r_squared", float("nan"))
+    return bool(np.isfinite(r2) and r2 > CLOSURE_DEGREE_MIN_R2)
+
+
+def assess_closure(
+    jobs: Sequence[FitJob],
+    *,
+    degrees: Sequence[int] = DEFAULT_DEGREES,
+    n_jobs: int | None = None,
+    verbose: bool = True,
+) -> list[ClosureInterval]:
     """
     Run `closure_interval` over a sample, in parallel where that pays.
 
-    `jobs` is a list of (voltage, dqdv, spec, key). Every (job, degree) pair is
-    an independent fit, so they are flattened into one batch and handed to
-    `fit_many` — which decides for itself whether a worker pool is worth its
-    start-up cost.
+    Every (job, degree) pair is an independent fit, so they are flattened into one batch and handed to ``fit_many`` —
+    which decides for itself whether a worker pool is worth its start-up cost. Each fit is keyed by the job's POSITION
+    as well as its key, because two jobs sharing a key would otherwise collapse into one. The tolerance travels on the
+    spec, not in a module global, because these fits run in worker processes. A fit whose R2 is at or below
+    ``CLOSURE_DEGREE_MIN_R2`` has collapsed and does not count towards the interval.
+
+    Parameters
+    ----------
+    jobs : Sequence[FitJob]
+        The half-cycles to assess.
+    degrees : Sequence[int]
+        The baseline degrees to sweep where there is a baseline.
+    n_jobs : int | None
+        Workers; see ``fit_many``.
+    verbose : bool
+        Whether ``fit_many`` reports its plan.
+
+    Returns
+    -------
+    list[ClosureInterval]
+        One interval per job, in order, with the components at the width ceiling and the collapsed fits counted.
     """
     if not jobs:
         return []
@@ -654,59 +697,49 @@ def assess_closure(jobs, *, degrees=DEFAULT_DEGREES, n_jobs=None, verbose=True):
     # is how a console becomes a wall of text.
     results = fit_many(flat, n_jobs=n_jobs, verbose=verbose, label="closure")
 
-    grouped = {}
+    grouped: dict[int, dict[int | None, FitResult]] = {}
     for res in results:
         (i, key), deg = res["key"]
         grouped.setdefault(i, {})[deg] = res
 
-    out = []
+    out: list[ClosureInterval] = []
     for i, (_, _, _, key) in enumerate(jobs):
         per = grouped.get(i, {})
         r2s = {d: r["r_squared"] for d, r in per.items()}
 
-        def _usable(d, r):
-            if not r["success"]:
-                return False
-            _r2 = r.get("r_squared", float("nan"))
-            return bool(np.isfinite(_r2) and _r2 > CLOSURE_DEGREE_MIN_R2)
-
-        vals = {
-            d: (closure(r) if _usable(d, r) else float("nan")) for d, r in per.items()
-        }
-        n_collapsed = sum(
-            1 for d, r in per.items() if r["success"] and not _usable(d, r)
-        )
+        vals = {d: (closure(r) if _usable(r) else float("nan")) for d, r in per.items()}
+        n_collapsed = sum(1 for r in per.values() if r["success"] and not _usable(r))
         finite = [x for x in vals.values() if np.isfinite(x)]
         lo = float(min(finite)) if finite else float("nan")
         hi = float(max(finite)) if finite else float("nan")
         _u = [
             float(r.get("unattributed_fraction", np.nan))
-            for d, r in per.items()
-            if _usable(d, r)
+            for r in per.values()
+            if _usable(r)
         ]
         _u = [x for x in _u if np.isfinite(x)]
         _nb = [
             (int(r.get("n_at_sigma_max", 0)), len(r.get("components", [])))
-            for d, r in per.items()
-            if _usable(d, r)
+            for r in per.values()
+            if _usable(r)
         ]
         _n_at = sum(a for a, _ in _nb)
         _n_tot = sum(b for _, b in _nb)
         out.append(
-            dict(
-                key=key,
-                lo=lo,
-                hi=hi,
-                width=(hi - lo) if finite else float("nan"),
-                by_degree=vals,
-                r_squared_by_degree=r2s,
-                n_at_sigma_max=_n_at,
-                n_components=_n_tot,
-                unattributed=(float(np.median(_u)) if _u else float("nan")),
-                swept=len(per) > 1,
-                n_degrees=len(finite),
-                n_degrees_collapsed=n_collapsed,
-            )
+            {
+                "key": key,
+                "lo": lo,
+                "hi": hi,
+                "width": (hi - lo) if finite else float("nan"),
+                "by_degree": vals,
+                "r_squared_by_degree": r2s,
+                "n_at_sigma_max": _n_at,
+                "n_components": _n_tot,
+                "unattributed": (float(np.median(_u)) if _u else float("nan")),
+                "swept": len(per) > 1,
+                "n_degrees": len(finite),
+                "n_degrees_collapsed": n_collapsed,
+            }
         )
     return out
 

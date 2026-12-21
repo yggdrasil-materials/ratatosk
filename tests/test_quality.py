@@ -175,3 +175,41 @@ def test_sample_half_cycles() -> None:
     ]
     assert quality.sample_half_cycles(iter(keys[:3]), n=5) == keys[:3]
     assert len(quality.sample_half_cycles(keys)) == quality.CLOSURE_SAMPLE_DEFAULT
+
+
+def test_assess_closure() -> None:
+    """One interval per job, in order, even where two jobs share a key."""
+    swept = fitting.FitSpec([3.4, 3.8])
+    single = fitting.spec_for_profile([3.4, 3.8], "broad")
+    jobs: list[fitting.FitJob] = [
+        (GRID, TWO_PEAKS, swept, None),
+        (GRID, 0.5 * TWO_PEAKS, single, None),
+    ]
+    first, second = quality.assess_closure(jobs, verbose=False)
+    assert set(first["by_degree"]) == {1, 2, 3}
+    assert first["swept"]
+    assert list(second["by_degree"]) == [None]
+    assert not second["swept"]
+    assert second["n_components"] == 2
+    assert second["n_at_sigma_max"] == 0
+    assert second["n_degrees_collapsed"] == 0
+    assert not quality.assess_closure([], verbose=False)
+
+
+def test_assess_closure_collapsed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fit at or below the R2 floor has collapsed: it is counted, and not part of the interval."""
+    monkeypatch.setattr(quality, "CLOSURE_DEGREE_MIN_R2", 1.0)
+    (result,) = quality.assess_closure(
+        [(GRID, TWO_PEAKS, fitting.FitSpec([3.4, 3.8]), (1, "Charge"))], verbose=False
+    )
+    assert result["key"] == (1, "Charge")
+    assert result["n_degrees_collapsed"] == 3
+    assert result["n_degrees"] == 0
+    assert np.isnan(result["lo"])
+    assert np.isnan(result["unattributed"])
+
+
+def test_usable() -> None:
+    assert quality._usable({"success": True, "r_squared": 0.5})
+    assert not quality._usable({"success": True, "r_squared": float("nan")})
+    assert not quality._usable({"success": False, "r_squared": 0.5})
