@@ -426,3 +426,90 @@ def test_shoulder_parents(
     centres: list[float], is_shoulder: list[bool], expected: tuple[int | None, ...]
 ) -> None:
     assert fitting.shoulder_parents(centres, is_shoulder) == expected
+
+
+DETECTED = pd.DataFrame(
+    {
+        "voltage": [3.3, 3.35, 3.6],
+        "is_shoulder": [False, True, False],
+        "width_V": [0.04, 0.0, 0.08],
+        "height": [10.0, 2.0, 5.0],
+    }
+)
+
+
+def test_spec_for_profile_from_detection() -> None:
+    """Shoulders tied to their parent, and every component started at detection's width and area."""
+    spec = fitting.spec_for_profile(DETECTED, {"class": "sharp"})
+    assert spec.centres.tolist() == [3.3, 3.35, 3.6]
+    assert spec.shoulder_of == (None, 0, None)
+    assert spec.sigma0 is not None
+    assert spec.sigma0.tolist() == pytest.approx([0.02, 0.03, 0.04])
+    assert spec.amp0 is not None
+    assert spec.amp0.tolist() == pytest.approx([0.4, 0.12, 0.4])
+    assert (spec.centre_tol, spec.sigma_min, spec.sigma_max) == (0.03, 0.0005, 0.03)
+    assert spec.asymmetry is True
+    assert spec.baseline_degree is None
+
+
+@pytest.mark.parametrize(
+    ("profile", "sigma_max"),
+    [
+        pytest.param("moderate", 0.1, id="class string"),
+        pytest.param({"class": "moderate"}, 0.1, id="mapping"),
+        pytest.param({}, fitting.PROFILE_SPECS["broad"]["sigma_max"], id="no class"),
+        pytest.param(
+            "unknown", fitting.PROFILE_SPECS["broad"]["sigma_max"], id="unknown class"
+        ),
+    ],
+)
+def test_spec_for_profile_class(
+    profile: dict[str, str] | str, sigma_max: float
+) -> None:
+    assert fitting.spec_for_profile([3.3, 3.6], profile).sigma_max == sigma_max
+
+
+def test_spec_for_profile_bare_centres() -> None:
+    spec = fitting.spec_for_profile([3.3, 3.6], "broad")
+    assert spec.shoulder_of == (None, None)
+    assert spec.sigma0 is None
+    assert spec.amp0 is None
+
+
+def test_spec_for_profile_options() -> None:
+    spec = fitting.spec_for_profile(
+        DETECTED,
+        "broad",
+        fraction=0.4,
+        sigma_ratio=0.5,
+        primaries_only=True,
+        band_ceiling_span_fraction=0.3,
+        max_nfev=500,
+    )
+    assert spec.centres.tolist() == [3.3, 3.6]
+    assert spec.shoulder_of == (None, None)
+    assert (spec.fraction, spec.sigma_ratio) == (0.4, 0.5)
+    assert spec.band_ceiling == 0.3
+    assert spec.band_width_max == 0.0
+    assert spec.max_nfev == 500
+    only_shoulders = DETECTED.assign(is_shoulder=True)
+    assert (
+        len(
+            fitting.spec_for_profile(
+                only_shoulders, "broad", primaries_only=True
+            ).centres
+        )
+        == 3
+    )
+
+
+def test_spec_for_profile_unmeasured_widths() -> None:
+    """Without a measured width nothing is seeded; without a height only the width is."""
+    spec = fitting.spec_for_profile(DETECTED.assign(width_V=0.0), "broad")
+    assert spec.sigma0 is not None
+    assert np.isnan(spec.sigma0).all()
+    no_height = fitting.spec_for_profile(DETECTED.drop(columns="height"), "broad")
+    assert no_height.sigma0 is not None
+    assert no_height.amp0 is None
+    no_width = fitting.spec_for_profile(DETECTED.drop(columns="width_V"), "broad")
+    assert no_width.sigma0 is None

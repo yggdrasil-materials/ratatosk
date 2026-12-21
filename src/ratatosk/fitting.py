@@ -51,7 +51,8 @@ from __future__ import annotations
 
 import os
 import time
-from typing import TYPE_CHECKING, Any, TypedDict
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import numpy as np
 from lmfit import Model as _LMModel
@@ -63,9 +64,10 @@ from .compat import trapezoid
 from .style import bullet, entry, section, verdict
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Sequence
 
     import numpy.typing as npt
+    import pandas as pd
 
 __all__ = [
     "FIT_TOLERANCE",
@@ -1954,31 +1956,50 @@ def shoulder_parents(
 
 
 def spec_for_profile(
-    peaks,
-    profile,
+    peaks: pd.DataFrame | npt.ArrayLike,
+    profile: Mapping[str, object] | str,
     *,
-    fraction=None,
-    sigma_ratio=None,
-    primaries_only=False,
-    **overrides,
-):
+    fraction: float | None = None,
+    sigma_ratio: float | None = None,
+    primaries_only: bool = False,
+    **overrides: Any,
+) -> FitSpec:
     """
-    A `FitSpec` matching 1.8.7's profile-dependent settings.
+    Build a `FitSpec` matching 1.8.7's profile-dependent settings, started where detection already is.
 
-    `peaks` is either the detected-peaks DataFrame (columns `voltage` and,
-    optionally, `is_shoulder`) or a bare sequence of centres. Passing the
-    DataFrame is preferred: it is the only way `shoulder_of` gets filled in,
-    and without that the sigma coupling that makes the decomposition
-    identifiable cannot be applied. A bare sequence still works, and simply
-    fits every component free — which is what 1.9.0.8 did.
+    Use this rather than a bare `FitSpec` wherever the profile is known. The first 1.9.0 run on a real cell used the
+    bare defaults and fitted a broad P3 dQ/dV with a LINEAR baseline, which is what a visibly bad fit looks like: R2
+    0.27 where a cubic gives 0.54.
 
-    `profile` is `signal.classify_dqdv_profile`'s dict, or its class string.
-    Anything passed as a keyword overrides the profile's value.
+    From a detected-peaks DataFrame each shoulder is tied to its nearest primary (`shoulder_parents`), and each
+    component starts at the width and area detection measured — FWHM = 2 sigma, area about height x FWHM — with a
+    shoulder, which has no measured width, starting at the half-cycle's median. Measured on 14 NMC111 discharge
+    half-cycles, seeding took convergence from 2 of 14 to 11 of 14 at a hundredth of the evaluations; warm-starting
+    from the previous cycle was tried and is worse (0 of 14), because a degenerate fitted shape propagates.
 
-    Use this rather than a bare `FitSpec` wherever the profile is known. The
-    first 1.9.0 run on a real cell used the bare defaults and fitted a broad
-    P3 dQ/dV with a LINEAR baseline, which is what a visibly bad fit looks
-    like: R2 0.27 where a cubic gives 0.54.
+    Parameters
+    ----------
+    peaks : pd.DataFrame | npt.ArrayLike
+        The detected peaks (``voltage`` and optionally ``is_shoulder``, ``width_V`` and ``height``), or bare centres in
+        volts, which fit every component free.
+    profile : Mapping[str, object] | str
+        ``signal.classify_dqdv_profile``'s result, or its class string; an unknown class is ``"broad"``.
+    fraction : float | None
+        A pseudo-Voigt mixing fraction to hold.
+    sigma_ratio : float | None
+        A shoulder-to-parent width ratio to hold.
+    primaries_only : bool
+        Whether to drop the shoulders, keeping at least one component. Decided by the MECHANISM
+        (``quality.classify_mechanism``), not the profile class: on NNM the shoulders are real transitions.
+    **overrides : Any
+        `FitSpec` values over the profile's. ``band_ceiling_span_fraction``, the mechanism's permission for bands,
+        becomes ``band_ceiling`` with every component starting as a peak: a band belongs to a region found from the
+        charge the peaks cannot account for, not to a detected maximum.
+
+    Returns
+    -------
+    FitSpec
+        The specification.
     """
     shoulder_of = None
     sigma0 = amp0 = None
@@ -2025,19 +2046,17 @@ def spec_for_profile(
         overrides["band_ceiling"] = _ceiling
         overrides["band_width_max"] = 0.0
 
-    if (
-        primaries_only
-        and hasattr(peaks, "columns")
-        and "is_shoulder" in getattr(peaks, "columns", [])
-    ):
-        _prim = peaks[~peaks["is_shoulder"].fillna(False)]
+    # Duck-typed: `fitting` does not import pandas (the module-isolation build guard refuses it).
+    table = cast("pd.DataFrame", peaks) if hasattr(peaks, "columns") else None
+    if table is not None and primaries_only and "is_shoulder" in table.columns:
+        _prim = table[~table["is_shoulder"].fillna(False)]
         if len(_prim) >= 1:
-            peaks = _prim.reset_index(drop=True)
-    if hasattr(peaks, "columns"):
-        centres = np.asarray(peaks["voltage"].values, float)
-        if "is_shoulder" in peaks.columns:
+            table = _prim.reset_index(drop=True)
+    if table is not None:
+        centres = np.asarray(table["voltage"].to_numpy(), float)
+        if "is_shoulder" in table.columns:
             shoulder_of = shoulder_parents(
-                centres, peaks["is_shoulder"].fillna(False).values
+                centres, table["is_shoulder"].fillna(False).to_numpy()
             )
 
         # START THE FIT WHERE DETECTION ALREADY IS.
@@ -2068,16 +2087,26 @@ def spec_for_profile(
         # propagates that into every later cycle, where re-reading detection
         # each time is self-correcting. At 170 evaluations there is nothing
         # left for a warm start to buy anyway.
-        def _num(col):
-            # numpy only: `fitting` does not import pandas, and the
-            # module-isolation build guard rightly refused the version of
-            # this that did.
+        def _num(col: str) -> npt.NDArray[np.float64] | None:
+            """
+            Read a column as floats, without importing pandas (the module-isolation build guard refuses it).
+
+            Parameters
+            ----------
+            col : str
+                The column.
+
+            Returns
+            -------
+            npt.NDArray[np.float64] | None
+                Its values, or None if it is missing or not numeric.
+            """
             try:
-                return np.asarray(peaks[col].values, dtype=float)
+                return np.asarray(table[col].to_numpy(), dtype=float)
             except KeyError, TypeError, ValueError:
                 return None
 
-        _w = _num("width_V") if "width_V" in peaks.columns else None
+        _w = _num("width_V") if "width_V" in table.columns else None
         if _w is not None:
             sigma0 = np.where(np.isfinite(_w) & (_w > 0), _w / 2.0, np.nan)
             # A SHOULDER HAS NO MEASURED WIDTH — it is not a local maximum, so
@@ -2092,7 +2121,7 @@ def spec_for_profile(
             _ok = np.isfinite(sigma0)
             if _ok.any() and not _ok.all():
                 sigma0 = np.where(_ok, sigma0, float(np.median(sigma0[_ok])))
-            _h = _num("height") if "height" in peaks.columns else None
+            _h = _num("height") if "height" in table.columns else None
             if _h is not None:
                 amp0 = np.where(
                     np.isfinite(_h) & np.isfinite(sigma0),
@@ -2100,10 +2129,10 @@ def spec_for_profile(
                     np.nan,
                 )
     else:
-        centres = np.asarray(peaks, float)
+        centres = np.asarray(cast("npt.ArrayLike", peaks), float)
 
-    cls = profile.get("class", "broad") if isinstance(profile, dict) else profile
-    kw = dict(PROFILE_SPECS.get(str(cls), PROFILE_SPECS["broad"]))
+    cls = profile.get("class", "broad") if isinstance(profile, Mapping) else profile
+    kw: dict[str, Any] = dict(PROFILE_SPECS.get(str(cls), PROFILE_SPECS["broad"]))
     if shoulder_of is not None:
         kw["shoulder_of"] = shoulder_of
     if fraction is not None:
