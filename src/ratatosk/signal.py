@@ -1199,32 +1199,52 @@ def binomial_kernel(half_width: int) -> npt.NDArray[np.float64]:
 
 
 def quantisation_ripple(
-    centres, dqdv, *, dq_per_record, bin_width_V, smooth_kernel, window_bins=None
-):
+    centres: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    *,
+    dq_per_record: float,
+    bin_width_V: float,  # pylint: disable=invalid-name
+    smooth_kernel: int | None,
+    window_bins: int | None = None,
+) -> npt.NDArray[np.float64]:
     """
-    How much structure would this binning invent on a perfectly smooth curve?
+    Estimate how much structure this binning would invent on a perfectly smooth curve.
 
-    THE NULL MODEL. A histogram dQ/dV counts records into voltage bins, and
-    each record carries the same charge, so a bin's value before smoothing can
-    only be an integer multiple of `dq_per_record / bin_width`. Where the bins
-    hold one record or none that quantum is the SIZE OF THE CURVE — on NMC111
-    cell A cycle 5 charge, 0.77 mAh/g into a 7.2 mV bin is 107 mAh/g/V against
-    a shelf standing at 118 — and the bins alternate between 0, one quantum
-    and two. Smoothing damps that telegraph signal but cannot remove it: what
-    comes out is a ripple at the beat period between the record spacing and
-    the bin width, which moves between cycles because the record spacing does.
+    THE NULL MODEL. A histogram dQ/dV counts records into voltage bins, and each record carries the same charge, so a
+    bin's value before smoothing can only be an integer multiple of ``dq_per_record / bin_width``. Where the bins hold
+    one record or none that quantum is the SIZE OF THE CURVE — on NMC111 cell A cycle 5 charge, 0.77 mAh/g into a
+    7.2 mV bin is 107 mAh/g/V against a shelf standing at 118 — and the bins alternate between 0, one quantum and two.
+    Smoothing damps that telegraph signal but cannot remove it: what comes out is a ripple at the beat period between
+    the record spacing and the bin width, which moves between cycles because the record spacing does.
 
-    So: take the delivered curve as the truth, work out where records WOULD
-    have landed if it were exactly that smooth (equal charge intervals along
-    its own integral), bin and smooth them the same way, and compare. The
-    difference is structure this binning manufactures from a smooth input.
+    So: take the delivered curve as the truth, work out where records WOULD have landed if it were exactly that smooth
+    (equal charge intervals along its own integral), bin and smooth them the same way, and compare. The difference is
+    structure this binning manufactures from a smooth input.
 
-    Nothing here is fitted or tuned. The inputs are this half-cycle's own bin
-    width, its own smoothing kernel and its own charge per record; the output
-    is in the same units as the curve, so detection can ask the only question
-    that matters — is this maximum bigger than what the binning invents?
+    Nothing here is fitted or tuned. The inputs are this half-cycle's own bin width, its own smoothing kernel and its
+    own charge per record; the output is in the same units as the curve, so detection can ask the only question that
+    matters — is this maximum bigger than what the binning invents?
 
-    Returns a per-bin ripple amplitude (local RMS), aligned with `centres`.
+    Parameters
+    ----------
+    centres : npt.ArrayLike
+        Bin centres of the delivered curve, in V.
+    dqdv : npt.ArrayLike
+        The delivered dQ/dV; only its magnitude is used.
+    dq_per_record : float
+        Charge one record carries, in mAh/g.
+    bin_width_V : float
+        Bin width actually used, in V.
+    smooth_kernel : int | None
+        Binomial kernel half-width in bins applied to the curve; 0 or None for none.
+    window_bins : int | None
+        Width in bins of the local RMS; by default wide enough to contain a beat period.
+
+    Returns
+    -------
+    npt.NDArray[np.float64]
+        Per-bin ripple amplitude (local RMS), aligned with ``centres``; zeros when the curve is too short, the inputs
+        are not positive and finite, or fewer than four records would be needed.
     """
     y = np.abs(np.asarray(dqdv, float))
     v = np.asarray(centres, float)
@@ -1241,7 +1261,7 @@ def quantisation_ripple(
     # Where the records would fall on a curve exactly this smooth.
     q = np.concatenate(([0.0], np.cumsum(0.5 * (y[1:] + y[:-1]) * np.diff(v))))
     q_tot = float(q[-1])
-    n_rec = int(round(q_tot / float(dq_per_record)))
+    n_rec = round(q_tot / float(dq_per_record))
     if n_rec < 4:
         return np.zeros(n)
     q_rec = (np.arange(1, n_rec + 1) - 0.5) * float(dq_per_record)

@@ -574,3 +574,70 @@ def test_binomial_kernel_normalised_and_symmetric(half_width: int) -> None:
     assert kernel.size == 2 * half_width + 1
     assert kernel.sum() == pytest.approx(1.0)
     np.testing.assert_allclose(kernel, kernel[::-1])
+
+
+RIPPLE_V = np.linspace(3.0, 4.0, 101)
+RIPPLE_Y = np.full(101, 100.0)
+
+
+@pytest.mark.parametrize(
+    ("dq_per_record", "bin_width_v"),
+    [
+        pytest.param(np.nan, 0.01, id="dq per record NaN"),
+        pytest.param(0.0, 0.01, id="dq per record zero"),
+        pytest.param(1.0, np.inf, id="bin width infinite"),
+        pytest.param(1.0, -0.01, id="bin width negative"),
+        pytest.param(50.0, 0.01, id="fewer than four records"),
+    ],
+)
+def test_quantisation_ripple_degenerate(
+    dq_per_record: float, bin_width_v: float
+) -> None:
+    ripple = signal.quantisation_ripple(
+        RIPPLE_V,
+        RIPPLE_Y,
+        dq_per_record=dq_per_record,
+        bin_width_V=bin_width_v,
+        smooth_kernel=1,
+    )
+    np.testing.assert_array_equal(ripple, np.zeros(101))
+
+
+def test_quantisation_ripple_short_curve() -> None:
+    ripple = signal.quantisation_ripple(
+        RIPPLE_V[:7], RIPPLE_Y[:7], dq_per_record=0.1, bin_width_V=0.01, smooth_kernel=0
+    )
+    np.testing.assert_array_equal(ripple, np.zeros(7))
+
+
+def test_quantisation_ripple_scales_with_record_charge() -> None:
+    """Fewer, larger records per bin quantise more coarsely, so the null model ripples more."""
+    fine = signal.quantisation_ripple(
+        RIPPLE_V, RIPPLE_Y, dq_per_record=0.013, bin_width_V=0.01, smooth_kernel=1
+    )
+    coarse = signal.quantisation_ripple(
+        RIPPLE_V, RIPPLE_Y, dq_per_record=0.7, bin_width_V=0.01, smooth_kernel=1
+    )
+    assert fine.shape == coarse.shape == RIPPLE_V.shape
+    assert (fine >= 0).all()
+    assert np.median(coarse[10:-10]) > np.median(fine[10:-10])
+
+
+def test_quantisation_ripple_ignores_sign() -> None:
+    positive = signal.quantisation_ripple(
+        RIPPLE_V,
+        RIPPLE_Y,
+        dq_per_record=0.7,
+        bin_width_V=0.01,
+        smooth_kernel=2,
+        window_bins=11,
+    )
+    negative = signal.quantisation_ripple(
+        RIPPLE_V,
+        -RIPPLE_Y,
+        dq_per_record=0.7,
+        bin_width_V=0.01,
+        smooth_kernel=2,
+        window_bins=11,
+    )
+    np.testing.assert_array_equal(positive, negative)
