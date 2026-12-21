@@ -39,3 +39,21 @@ def test_flag_reliable_peaks_without_columns() -> None:
     assert analyse._flag_reliable_peaks(pd.DataFrame()).empty
     symmetric = pd.DataFrame({"amplitude_area": [5.0], "sigma": [0.199]})
     assert analyse._flag_reliable_peaks(symmetric).tolist() == [False]
+
+
+def test_coherent_net_change() -> None:
+    cycles = [1, 2, 3, 4, 5, 6, 10, 11]
+    values = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 99.0, 99.0]
+    net, start, end, first, last, n = analyse._coherent_net_change(cycles, values)
+    assert (net, start, end, first, last, n) == (3.0, 11.0, 14.0, 1.0, 6.0, 6)
+    assert analyse._coherent_net_change(cycles, values, gap_break=4)[5] == 8
+    assert analyse._coherent_net_change(cycles, values, edge_n=1)[0] == 5.0
+
+
+def test_coherent_net_change_too_few() -> None:
+    net, _start, _end, first, last, n = analyse._coherent_net_change(
+        [1, 2, 3], [1.0, 2.0, np.nan]
+    )
+    assert np.isnan(net)
+    assert (first, last, n) == (1.0, 2.0, 2)
+    assert analyse._coherent_net_change([1], [1.0])[5] == 0

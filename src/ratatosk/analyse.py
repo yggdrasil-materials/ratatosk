@@ -89,6 +89,8 @@ from .style import CAPACITY_COLUMN_ALIASES, bullet, entry, section, verdict
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
+    import numpy.typing as npt
+
     from .classes import Dataset
     from .signal import HalfCycleSignal
 
@@ -449,16 +451,47 @@ def _flag_reliable_peaks(
     return ~degenerate
 
 
-def _coherent_net_change(cycles, values, gap_break=3, edge_n=3, min_points=5):
+def _coherent_net_change(
+    cycles: npt.ArrayLike,
+    values: npt.ArrayLike,
+    gap_break: int = 3,
+    edge_n: int = 3,
+    min_points: int = 5,
+) -> tuple[float, float, float, float, float, int]:
     """
-    Model-free magnitude of change over the leading coherent window.
+    Measure the model-free change over the leading coherent window.
 
-    Makes no linearity assumption: returns the difference between the
-    median of the last edge_n points and the first edge_n points within
-    the coherent window (the same leading window used elsewhere). Use this
-    for descriptors whose evolution is clearly not linear, e.g. ΔV.
+    Makes no linearity assumption: the change is the median of the last ``edge_n`` points minus the median of the
+    first ``edge_n`` within the coherent window — the cycles up to the first run of ``gap_break`` or more MISSING
+    cycles. Use this for descriptors whose evolution is clearly not linear, e.g. dV.
 
-    Returns (net_change, v_start, v_end, c_start, c_end, n_used).
+    Parameters
+    ----------
+    cycles : npt.ArrayLike
+        The cycle of each value.
+    values : npt.ArrayLike
+        The values; pairs with a NaN are dropped.
+    gap_break : int
+        Missing cycles in a row that end the window.
+    edge_n : int
+        Points at each end the medians are taken over (at most half the window).
+    min_points : int
+        Fewest points in the window for a change to be measured.
+
+    Returns
+    -------
+    net_change : float
+        End minus start; NaN with too few points.
+    v_start : float
+        The median at the start.
+    v_end : float
+        The median at the end.
+    c_start : float
+        The window's first cycle; NaN without points.
+    c_end : float
+        The window's last cycle; NaN without points.
+    n_used : int
+        Points in the window.
     """
     s = pd.DataFrame(
         {"c": np.asarray(cycles, float), "v": np.asarray(values, float)}
