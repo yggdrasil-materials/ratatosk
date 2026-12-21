@@ -1,9 +1,9 @@
 """
-Model construction and the fitting engine.
+Build the peak models and fit them: the fitting engine.
 
-The one design decision that matters
-------------------------------------
-A worker returns a plain dictionary, never an lmfit `ModelResult`.
+Notes
+-----
+THE ONE DESIGN DECISION THAT MATTERS. A worker returns a plain dictionary, never an lmfit `ModelResult`.
 
 In 1.8.x, parallel fitting was blocked because a `ModelResult` cannot be
 returned through stdlib pickle: `PolynomialModel` builds its function as a
@@ -16,9 +16,7 @@ actually uses is a few dozen floats. Returning those makes every backend work,
 makes the payload small, and makes a fit result something that can be written
 to disk and compared — which is what the 1.9.0 regression test needs.
 
-Parallelism
------------
-`fit_many` measures before it commits: it times a few half-cycles serially,
+PARALLELISM. `fit_many` measures before it commits: it times a few half-cycles serially,
 estimates the total, and only spawns workers if the estimate clears
 `PARALLEL_MIN_SECONDS`. Process start-up on Windows is expensive and a 40-second
 job does not repay it. Every branch says out loud which way it went.
@@ -47,6 +45,8 @@ It is a ceiling, not a leak: one worker's RSS over eighty consecutive NNM
 fits oscillated between 168 and 203 MB with no trend.
 """
 
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
 import contextlib
@@ -62,7 +62,7 @@ from joblib.externals.loky import ProcessPoolExecutor, reusable_executor
 from lmfit import Model as _LMModel
 from lmfit.models import PolynomialModel, PseudoVoigtModel
 from loguru import logger
-from scipy.special import erf
+from scipy.special import erf  # pylint: disable=no-name-in-module
 
 from .compat import trapezoid
 from .style import bullet, entry, section, verdict
@@ -1750,7 +1750,7 @@ def asym_rect_pseudo_voigt(
     return float(amplitude) * shape / (0.5 * (1.0 / hl + 1.0 / hr))
 
 
-PROFILE_SPECS = {
+PROFILE_SPECS: dict[str, dict[str, object]] = {
     # The values are 1.8.7 Module 4's: FIT_CENTRE_TOLERANCE_MV = 70,
     # FIT_SIGMA_MIN_MV = 5, FIT_SIGMA_MAX_MV = 200, BASELINE_DEGREE = 3, with the
     # sharp-profile overrides that cell applies. Read off the source, not recalled.
@@ -1810,25 +1810,25 @@ PROFILE_SPECS = {
     # background: see BAND_FROM_RESIDUAL for the measurement, and for what the
     # polynomial was doing instead. `quality.DEFAULT_DEGREES` no longer has a
     # sweep to make; `unattributed_fraction` is the quantity that replaces it.
-    "sharp": dict(
-        centre_tol=0.030,
-        sigma_min=0.0005,
-        sigma_max=0.030,
-        asymmetry=True,
-        baseline_degree=None,
-        band_width_max=0.0,
-    ),
+    "sharp": {
+        "centre_tol": 0.030,
+        "sigma_min": 0.0005,
+        "sigma_max": 0.030,
+        "asymmetry": True,
+        "baseline_degree": None,
+        "band_width_max": 0.0,
+    },
     # MODERATE DROPPED 3 -> 2 IN 1.9.0.36. See the note below the table.
     # Moderate: OFF until measured, on the same principle as the baseline
     # degree above it. Whoever brings a moderate dataset should try it.
-    "moderate": dict(
-        centre_tol=0.070,
-        sigma_min=0.005,
-        sigma_max=0.100,
-        asymmetry=False,
-        baseline_degree=None,
-        band_width_max=0.0,
-    ),
+    "moderate": {
+        "centre_tol": 0.070,
+        "sigma_min": 0.005,
+        "sigma_max": 0.100,
+        "asymmetry": False,
+        "baseline_degree": None,
+        "band_width_max": 0.0,
+    },
     # BROAD DROPPED 3 -> 2 IN 1.9.0.28. The cubic was 1.8.7's and it is the
     # single cause of the fitting not converging.
     #
@@ -1884,15 +1884,15 @@ PROFILE_SPECS = {
     # terminal component were measured through the whole pipeline and all
     # three are refuted; see ASYMMETRY_EDGE_ONLY for the numbers, including
     # this one, which was the closest and still lost a cell.
-    "broad": dict(
-        centre_tol=0.070,
-        sigma_min=0.005,
-        sigma_max=0.200,
-        asymmetry=False,
-        asymmetry_edge_only=True,
-        baseline_degree=None,
-        band_width_max=0.0,
-    ),
+    "broad": {
+        "centre_tol": 0.070,
+        "sigma_min": 0.005,
+        "sigma_max": 0.200,
+        "asymmetry": False,
+        "asymmetry_edge_only": True,
+        "baseline_degree": None,
+        "band_width_max": 0.0,
+    },
 }
 # MODERATE, MEASURED IN 1.9.0.36. There is still no real moderate dataset in
 # hand, so this was measured on SYNTHETIC half-cycles from `synthetic.py`
