@@ -49,6 +49,7 @@ fits oscillated between 168 and 203 MB with no trend.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import time
 from collections.abc import Mapping
@@ -56,6 +57,7 @@ from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import numpy as np
 import psutil
+from joblib.externals.loky import ProcessPoolExecutor
 from lmfit import Model as _LMModel
 from lmfit.models import PolynomialModel, PseudoVoigtModel
 from loguru import logger
@@ -3784,8 +3786,9 @@ def _cpu_budget(n_jobs: int | None) -> int:
 
 
 # Measured once per session, because it cannot change within one: it is the
-# cost of importing this module into a fresh interpreter.
-_WORKER_RSS_MB = None
+# cost of importing this module into a fresh interpreter. Kept in a mapping so
+# the measurement can be cached without a `global` statement.
+_WORKER_COST_MB: dict[str, float] = {}
 
 
 def _worker_rss_probe() -> float:
@@ -3819,55 +3822,50 @@ def _worker_rss_probe() -> float:
     return psutil.Process().memory_info().rss / (1024.0**2)
 
 
-def measure_worker_cost_mb(*, force=False):
-    """What one worker costs on this machine, in MB. None if unmeasurable.
-
-    Starts a single worker in a PRIVATE executor, asks it, and shuts that down.
-
-    Private matters. 1.9.0.43 used `get_reusable_executor`, which is joblib's
-    process-wide SINGLETON: the probe created it, shut it down, and joblib then
-    had to build a new one on top of a torn-down instance. Shutting a loky
-    executor down and immediately recreating it is the classic way to leave its
-    resource tracker or call queue in a state the next pool waits on forever,
-    and 1.9.0.44's first long run froze in Cell 10. That is a hypothesis, not a
-    proof — it did not reproduce on Linux — but the churn bought nothing, so it
-    is gone. A private `ProcessPoolExecutor` cannot touch the singleton at all.
-
-    One extra process spawn per session, ~5-8 s on Windows, against a pass
-    that has already been estimated at a minute or more. Cheap, and it is a
-    measurement rather than a guess about someone else's laptop.
+def measure_worker_cost_mb(*, force: bool = False) -> float | None:
     """
-    global _WORKER_RSS_MB
-    if _WORKER_RSS_MB is not None and not force:
-        return _WORKER_RSS_MB
+    Measure what one worker costs on this machine, in MB, once per session.
+
+    Starts a single worker in a PRIVATE executor, asks it (`_worker_rss_probe`), and shuts that down.
+
+    Private matters. 1.9.0.43 used ``get_reusable_executor``, which is joblib's process-wide SINGLETON: the probe
+    created it, shut it down, and joblib then had to build a new one on top of a torn-down instance. Shutting a loky
+    executor down and immediately recreating it is the classic way to leave its resource tracker or call queue in a
+    state the next pool waits on forever. A private ``ProcessPoolExecutor`` cannot touch the singleton at all.
+
+    One extra process spawn per session, ~5-8 s on Windows, against a pass that has already been estimated at a
+    minute or more. A FAILED PROBE MUST COST NOTHING BUT THE MEASUREMENT, so any failure — to spawn, pickle, run or
+    shut down — tears its own executor down and returns None, and the caller falls back to the assumed cost.
+
+    Parameters
+    ----------
+    force : bool
+        Measure again even if this session already has.
+
+    Returns
+    -------
+    float | None
+        The cost in MB; None if ``WORKER_PROBE`` is off or the probe failed or returned nonsense.
+    """
+    # pylint: disable=broad-exception-caught
+    if "rss" in _WORKER_COST_MB and not force:
+        return _WORKER_COST_MB["rss"]
     if not WORKER_PROBE:
         return None
     ex = None
     try:
-        # NOT `get_reusable_executor` — see the docstring. This is a private
-        # instance of the same class, so it uses the same cloudpickle path
-        # (which is what lets the flattened notebook send a `__main__`
-        # function to a worker) without going near joblib's singleton.
-        from joblib.externals.loky import ProcessPoolExecutor
-
         ex = ProcessPoolExecutor(max_workers=1)
         mb = float(ex.submit(_worker_rss_probe).result(timeout=180))
         ex.shutdown(kill_workers=True)
         ex = None
-    except Exception:
-        # A FAILED PROBE MUST COST NOTHING BUT THE MEASUREMENT. Its own
-        # executor is torn down on the way out; joblib's singleton was never
-        # touched, so the fitting that follows is unaffected either way, and
-        # the caller falls back to the assumed cost.
-        try:
+    except Exception:  # noqa: BLE001
+        with contextlib.suppress(Exception):
             if ex is not None:
                 ex.shutdown(kill_workers=True)
-        except Exception:
-            pass
         return None
     if not np.isfinite(mb) or mb <= 0:
         return None
-    _WORKER_RSS_MB = mb
+    _WORKER_COST_MB["rss"] = mb
     return mb
 
 

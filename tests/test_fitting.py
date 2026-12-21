@@ -4,12 +4,17 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 import pandas as pd
 import pytest
 from lmfit.lineshapes import pvoigt
 
 from ratatosk import fitting
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 VOLTAGE = np.linspace(3.0, 4.0, 501)
 GRID = np.linspace(3.0, 4.2, 241)
@@ -1124,3 +1129,105 @@ def test_worker_rss_probe() -> None:
     assert fitting._worker_rss_probe() == pytest.approx(
         fitting.psutil.Process().memory_info().rss / 1024.0**2, rel=0.2
     )
+
+
+class _Executor:
+    """A stand-in for loky's executor that runs the probe in this process, or fails."""
+
+    shutdowns = 0
+
+    def __init__(self, max_workers: int, *, fail: str = "") -> None:
+        """
+        Record how this executor should fail.
+
+        Parameters
+        ----------
+        max_workers : int
+            Ignored.
+        fail : str
+            ``"submit"`` to fail on submit, ``"nonsense"`` to return a negative cost, else succeed.
+        """
+        self.max_workers = max_workers
+        self.fail = fail
+        self.answer = float("nan")
+
+    def submit(self, fn: Callable[[], float]) -> _Executor:
+        """
+        Run the probe now.
+
+        Parameters
+        ----------
+        fn : Callable[[], float]
+            The probe.
+
+        Returns
+        -------
+        _Executor
+            Itself, holding the answer.
+
+        Raises
+        ------
+        RuntimeError
+            When asked to fail.
+        """
+        if self.fail == "submit":
+            message = "worker could not start"
+            raise RuntimeError(message)
+        assert callable(fn)
+        self.answer = -1.0 if self.fail == "nonsense" else 150.0
+        return self
+
+    def result(self, timeout: float) -> float:
+        """
+        Give the answer.
+
+        Parameters
+        ----------
+        timeout : float
+            Ignored.
+
+        Returns
+        -------
+        float
+            The answer.
+        """
+        assert timeout > 0
+        return self.answer
+
+    def shutdown(self, *, kill_workers: bool) -> None:
+        """
+        Count the shutdown.
+
+        Parameters
+        ----------
+        kill_workers : bool
+            Ignored.
+        """
+        assert kill_workers
+        _Executor.shutdowns += 1
+
+
+@pytest.mark.parametrize(
+    ("fail", "expected"), [("", 150.0), ("submit", None), ("nonsense", None)]
+)
+def test_measure_worker_cost_mb(
+    monkeypatch: pytest.MonkeyPatch, fail: str, expected: float | None
+) -> None:
+    monkeypatch.setattr(fitting, "_WORKER_COST_MB", {})
+    monkeypatch.setattr(
+        fitting,
+        "ProcessPoolExecutor",
+        lambda max_workers: _Executor(max_workers, fail=fail),
+    )
+    before = _Executor.shutdowns
+    assert fitting.measure_worker_cost_mb() == expected
+    assert _Executor.shutdowns == before + 1
+
+
+def test_measure_worker_cost_mb_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fitting, "_WORKER_COST_MB", {"rss": 99.0})
+    monkeypatch.setattr(fitting, "ProcessPoolExecutor", _Executor)
+    assert fitting.measure_worker_cost_mb() == 99.0
+    assert fitting.measure_worker_cost_mb(force=True) == 150.0
+    monkeypatch.setattr(fitting, "WORKER_PROBE", False)
+    assert fitting.measure_worker_cost_mb(force=True) is None
