@@ -51,7 +51,7 @@ from __future__ import annotations
 
 import os
 import time
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import numpy as np
 from lmfit import Model as _LMModel
@@ -63,7 +63,7 @@ from .compat import trapezoid
 from .style import bullet, entry, section, verdict
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     import numpy.typing as npt
 
@@ -874,64 +874,167 @@ class FitSpec:
     """
     Everything needed to fit one half-cycle, and nothing else.
 
-    Deliberately a value object with no reference to a dataset, a notebook
-    global or a file — so it can be pickled to a worker and so a test can
-    construct one by hand.
+    Deliberately a value object with no reference to a dataset, a notebook global or a file — so it can be pickled to
+    a worker and so a test can construct one by hand. Every value is coerced to its type on construction.
+
+    Parameters
+    ----------
+    centres : npt.ArrayLike
+        The seed centre of each component, in volts.
+    baseline_degree : int | None
+        Degree of the polynomial baseline; None fits no baseline. Defaults to 3, matching 1.8.7's
+        ``BASELINE_DEGREE``; `spec_for_profile` sets it from the profile class.
+    sigma_min : float
+        Narrowest a component may be, in volts.
+    sigma_max : float
+        Widest a component may be, in volts.
+    centre_tol : float
+        How far a centre may move from its seed, in volts (also held to half the distance to its neighbour).
+    max_nfev : int
+        Evaluation ceiling of the optimiser.
+    shoulder_of : Sequence[int | None] | None
+        The index of each component's parent, or None for a primary peak; every component primary when None. See
+        ``COUPLE_SHOULDER_SIGMA``.
+    fraction : float | None
+        The pseudo-Voigt mixing fraction, held; refined when None. See ``REFINE_FRACTION_PER_HALF_CYCLE``.
+    sigma_ratio : float | None
+        The shoulder-to-parent width ratio, held; refined when None.
+    sigma0 : npt.ArrayLike | None
+        A starting width per component, as measured by detection.
+    amp0 : npt.ArrayLike | None
+        A starting area per component, as measured by detection.
+    band_width_max : float | npt.ArrayLike
+        The widest composition window each component may claim, in volts: one value for all, or one each; zero keeps a
+        bare pseudo-Voigt. A detected PEAK gets zero, and only a component seeded from unattributed charge a band.
+    asymmetry : bool | None
+        Whether components may have two flanks; ``ASYMMETRY`` when None.
+    asymmetry_edge_only : bool | None
+        Whether only components near the window's edge may; ``ASYMMETRY_EDGE_ONLY`` when None.
+    band_from_residual : bool | None
+        Whether bands are seeded from the residual of a peaks-only fit; ``BAND_FROM_RESIDUAL`` when None.
+    band_residual_min_share : float | None
+        Least share of the half-cycle's charge a residual region needs to seed a band; ``BAND_RESIDUAL_MIN_SHARE`` when
+        None.
+    band_residual_max : int | None
+        Most bands seeded per half-cycle; ``BAND_RESIDUAL_MAX`` when None.
+    band_residual_min_span_mV : float | None
+        Narrowest residual region that seeds a band; ``BAND_RESIDUAL_MIN_SPAN_MV`` when None.
+    band_ceiling : float
+        The widest band the MECHANISM permits, as a FRACTION OF THE HALF-CYCLE'S OWN VOLTAGE SPAN (see
+        `band_ceiling_volts`); zero means bands are not this mechanism's model.
+    band_seeds : Iterable[tuple[float, float]] | None
+        THE DATASET'S band regions as ``(centre_V, span_mV)`` pairs, from `band_regions`. When given they replace the
+        per-half-cycle discovery and are fitted in every half-cycle of the step.
+    tolerance : float | None
+        The closure tolerance; ``FIT_TOLERANCE`` when None. Carried on the spec because a fit may run in a worker,
+        where a global set in the parent does not exist.
     """
 
+    # The unit-suffixed name is the keyword argument callers pass. pylint: disable=invalid-name
+
     __slots__ = (
-        "centres",
-        "baseline_degree",
-        "sigma_min",
-        "sigma_max",
-        "centre_tol",
-        "max_nfev",
-        "shoulder_of",
-        "fraction",
-        "sigma_ratio",
-        "sigma0",
         "amp0",
-        "band_width_max",
         "asymmetry",
         "asymmetry_edge_only",
-        # Staged band seeding — see BAND_FROM_RESIDUAL.
-        "band_from_residual",
-        "band_residual_min_share",
-        "band_residual_max",
-        "band_residual_min_span_mV",
         "band_ceiling",
+        "band_from_residual",
+        "band_residual_max",
+        "band_residual_min_share",
+        "band_residual_min_span_mV",
         "band_seeds",
-        # None means "use the module's FIT_TOLERANCE". Carried on the
-        # spec rather than read from a global because a fit may run
-        # in a worker process, where a global set in the parent does
-        # not exist. `quality.assess_closure` uses it.
+        "band_width_max",
+        "baseline_degree",
+        "centre_tol",
+        "centres",
+        "fraction",
+        "max_nfev",
+        "shoulder_of",
+        "sigma0",
+        "sigma_max",
+        "sigma_min",
+        "sigma_ratio",
         "tolerance",
     )
 
     def __init__(
         self,
-        centres,
-        baseline_degree=3,
-        sigma_min=0.003,
-        sigma_max=0.200,
-        centre_tol=0.070,
-        max_nfev=20000,
-        shoulder_of=None,
-        fraction=None,
-        sigma_ratio=None,
-        sigma0=None,
-        amp0=None,
-        band_width_max=0.0,
-        asymmetry=None,
-        asymmetry_edge_only=None,
-        band_from_residual=None,
-        band_residual_min_share=None,
-        band_residual_max=None,
-        band_residual_min_span_mV=None,
-        band_ceiling=0.0,
-        band_seeds=None,
-        tolerance=None,
-    ):
+        centres: npt.ArrayLike,
+        baseline_degree: int | None = 3,
+        sigma_min: float = 0.003,
+        sigma_max: float = 0.200,
+        centre_tol: float = 0.070,
+        max_nfev: int = 20000,
+        shoulder_of: Sequence[int | None] | None = None,
+        fraction: float | None = None,
+        sigma_ratio: float | None = None,
+        sigma0: npt.ArrayLike | None = None,
+        amp0: npt.ArrayLike | None = None,
+        band_width_max: float | npt.ArrayLike | None = 0.0,
+        asymmetry: bool | None = None,
+        asymmetry_edge_only: bool | None = None,
+        band_from_residual: bool | None = None,
+        band_residual_min_share: float | None = None,
+        band_residual_max: int | None = None,
+        band_residual_min_span_mV: float | None = None,
+        band_ceiling: float | None = 0.0,
+        band_seeds: Iterable[tuple[float, float]] | None = None,
+        tolerance: float | None = None,
+    ) -> None:
+        """
+        Initialise the spec, coercing each value to its type.
+
+        Parameters
+        ----------
+        centres : npt.ArrayLike
+            The seed centre of each component, in volts.
+        baseline_degree : int | None
+            Degree of the polynomial baseline; None fits no baseline. Defaults to 3, matching 1.8.7's
+            ``BASELINE_DEGREE``; `spec_for_profile` sets it from the profile class.
+        sigma_min : float
+            Narrowest a component may be, in volts.
+        sigma_max : float
+            Widest a component may be, in volts.
+        centre_tol : float
+            How far a centre may move from its seed, in volts (also held to half the distance to its neighbour).
+        max_nfev : int
+            Evaluation ceiling of the optimiser.
+        shoulder_of : Sequence[int | None] | None
+            The index of each component's parent, or None for a primary peak; every component primary when None. See
+            ``COUPLE_SHOULDER_SIGMA``.
+        fraction : float | None
+            The pseudo-Voigt mixing fraction, held; refined when None. See ``REFINE_FRACTION_PER_HALF_CYCLE``.
+        sigma_ratio : float | None
+            The shoulder-to-parent width ratio, held; refined when None.
+        sigma0 : npt.ArrayLike | None
+            A starting width per component, as measured by detection.
+        amp0 : npt.ArrayLike | None
+            A starting area per component, as measured by detection.
+        band_width_max : float | npt.ArrayLike
+            The widest composition window each component may claim, in volts: one value for all, or one each; zero keeps a
+            bare pseudo-Voigt. A detected PEAK gets zero, and only a component seeded from unattributed charge a band.
+        asymmetry : bool | None
+            Whether components may have two flanks; ``ASYMMETRY`` when None.
+        asymmetry_edge_only : bool | None
+            Whether only components near the window's edge may; ``ASYMMETRY_EDGE_ONLY`` when None.
+        band_from_residual : bool | None
+            Whether bands are seeded from the residual of a peaks-only fit; ``BAND_FROM_RESIDUAL`` when None.
+        band_residual_min_share : float | None
+            Least share of the half-cycle's charge a residual region needs to seed a band; ``BAND_RESIDUAL_MIN_SHARE`` when
+            None.
+        band_residual_max : int | None
+            Most bands seeded per half-cycle; ``BAND_RESIDUAL_MAX`` when None.
+        band_residual_min_span_mV : float | None
+            Narrowest residual region that seeds a band; ``BAND_RESIDUAL_MIN_SPAN_MV`` when None.
+        band_ceiling : float
+            The widest band the MECHANISM permits, as a FRACTION OF THE HALF-CYCLE'S OWN VOLTAGE SPAN (see
+            `band_ceiling_volts`); zero means bands are not this mechanism's model.
+        band_seeds : Iterable[tuple[float, float]] | None
+            THE DATASET'S band regions as ``(centre_V, span_mV)`` pairs, from `band_regions`. When given they replace the
+            per-half-cycle discovery and are fitted in every half-cycle of the step.
+        tolerance : float | None
+            The closure tolerance; ``FIT_TOLERANCE`` when None. Carried on the spec because a fit may run in a worker,
+            where a global set in the parent does not exist.
+        """
         # baseline_degree defaults to 3, matching 1.8.7's BASELINE_DEGREE. It
         # was 1, and that is not a small difference: on P3 cell A cycle 2
         # charge a linear baseline gives R2 0.27 against 0.54 for a cubic.
@@ -971,10 +1074,12 @@ class FitSpec:
         # rather than by a constant nobody can defend. Scalars still work and
         # apply to every component, which is what the historical behaviour
         # and every existing test expect.
-        if np.ndim(band_width_max) == 0:
-            self.band_width_max = float(band_width_max or 0.0)
-        else:
-            self.band_width_max = np.asarray(band_width_max, float)
+        widths = 0.0 if band_width_max is None else band_width_max
+        self.band_width_max: float | npt.NDArray[np.float64] = (
+            float(np.asarray(widths, float))
+            if np.ndim(widths) == 0
+            else np.asarray(widths, float)
+        )
         # None means "take the module default", so a spec built before the
         # asymmetry existed behaves as the constant says rather than as False.
         self.asymmetry = ASYMMETRY if asymmetry is None else bool(asymmetry)
@@ -1042,12 +1147,33 @@ class FitSpec:
         self.centre_tol = float(centre_tol)
         self.max_nfev = int(max_nfev)
 
-    def replace(self, **kw):
-        d = {k: getattr(self, k) for k in self.__slots__}
-        d.update(kw)
-        return FitSpec(**d)
+    def replace(self, **kw: Any) -> FitSpec:
+        """
+        Copy the spec with some values changed.
 
-    def __repr__(self):
+        Parameters
+        ----------
+        **kw : Any
+            Values to change, by argument name.
+
+        Returns
+        -------
+        FitSpec
+            The new spec; this one is unchanged.
+        """
+        merged: dict[str, Any] = {k: getattr(self, k) for k in self.__slots__}
+        merged.update(kw)
+        return FitSpec(**merged)
+
+    def __repr__(self) -> str:
+        """
+        Summarise the spec in one line.
+
+        Returns
+        -------
+        str
+            The number of components, baseline degree, sigma bounds, coupled shoulders and held shape.
+        """
         n_sh = sum(1 for x in self.shoulder_of if x is not None)
         return (
             f"FitSpec(n={len(self.centres)}, deg={self.baseline_degree}, "

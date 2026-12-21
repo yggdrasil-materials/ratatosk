@@ -237,3 +237,97 @@ def test_band_ceilings(
 ) -> None:
     spec = fitting.FitSpec([3.3, 3.5, 3.7], band_width_max=band_width_max)
     assert fitting._band_ceilings(spec).tolist() == expected
+
+
+def test_fit_spec_defaults() -> None:
+    spec = fitting.FitSpec([3.4, 3.6])
+    assert spec.centres.tolist() == [3.4, 3.6]
+    assert spec.baseline_degree == 3
+    assert (spec.sigma_min, spec.sigma_max, spec.centre_tol, spec.max_nfev) == (
+        0.003,
+        0.2,
+        0.07,
+        20000,
+    )
+    assert spec.shoulder_of == (None, None)
+    assert spec.fraction is None
+    assert spec.sigma_ratio is None
+    assert spec.sigma0 is None
+    assert spec.amp0 is None
+    assert spec.band_width_max == 0.0
+    assert spec.asymmetry is fitting.ASYMMETRY
+    assert spec.asymmetry_edge_only is fitting.ASYMMETRY_EDGE_ONLY
+    assert spec.band_from_residual is fitting.BAND_FROM_RESIDUAL
+    assert spec.band_residual_min_share == fitting.BAND_RESIDUAL_MIN_SHARE
+    assert spec.band_residual_max == fitting.BAND_RESIDUAL_MAX
+    assert spec.band_residual_min_span_mV == fitting.BAND_RESIDUAL_MIN_SPAN_MV
+    assert spec.band_ceiling == 0.0
+    assert not spec.band_seeds
+    assert spec.tolerance is None
+
+
+def test_fit_spec_coercion() -> None:
+    spec = fitting.FitSpec(
+        [3, 4],
+        sigma_min=1,
+        max_nfev=10,
+        shoulder_of=[None, 0],
+        fraction=1,
+        sigma_ratio=1,
+        sigma0=[0.01, 0.02],
+        amp0=(5, 6),
+        band_width_max=[0.1, 0.0],
+        asymmetry=False,
+        band_residual_max=2,
+        band_ceiling=None,
+        band_seeds=[(3, 200)],
+        tolerance=1,
+    )
+    assert spec.centres.dtype == float
+    assert isinstance(spec.sigma_min, float)
+    assert isinstance(spec.max_nfev, int)
+    assert spec.shoulder_of == (None, 0)
+    assert isinstance(spec.fraction, float)
+    assert isinstance(spec.sigma_ratio, float)
+    assert spec.sigma0 is not None
+    assert spec.sigma0.tolist() == [0.01, 0.02]
+    assert spec.amp0 is not None
+    assert spec.amp0.tolist() == [5.0, 6.0]
+    assert isinstance(spec.band_width_max, np.ndarray)
+    assert spec.asymmetry is False
+    assert isinstance(spec.band_residual_max, int)
+    assert spec.band_ceiling == 0.0
+    assert spec.band_seeds == ((3.0, 200.0),)
+    assert isinstance(spec.tolerance, float)
+    assert fitting.FitSpec([3.5], band_width_max=None).band_width_max == 0.0
+    assert fitting.FitSpec([3.5], band_width_max=np.float64(0.2)).band_width_max == 0.2
+
+
+def test_fit_spec_replace() -> None:
+    spec = fitting.FitSpec([3.4, 3.6], shoulder_of=[None, 0])
+    changed = spec.replace(fraction=0.4, band_seeds=[(3.9, 300.0)])
+    assert changed.fraction == 0.4
+    assert changed.band_seeds == ((3.9, 300.0),)
+    assert changed.shoulder_of == (None, 0)
+    assert spec.fraction is None
+    assert not spec.band_seeds
+    with pytest.raises(TypeError):
+        spec.replace(no_such_value=1)
+
+
+def test_fit_spec_repr() -> None:
+    assert (
+        repr(fitting.FitSpec([3.4, 3.6]))
+        == "FitSpec(n=2, deg=3, sigma=0.003-0.2, eta free)"
+    )
+    held = fitting.FitSpec(
+        [3.4, 3.6],
+        baseline_degree=None,
+        shoulder_of=[None, 0],
+        fraction=0.5,
+        sigma_ratio=0.4,
+    )
+    assert (
+        repr(held)
+        == "FitSpec(n=2, deg=None, sigma=0.003-0.2, 1 shoulder(s) coupled, eta=0.50, k=0.40)"
+    )
