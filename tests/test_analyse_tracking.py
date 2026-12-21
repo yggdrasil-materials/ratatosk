@@ -912,3 +912,19 @@ def test_capacity_attribution_nothing_tracked() -> None:
     tracking = _attributable()
     tracking.tracked_df = pd.DataFrame()
     assert not analyse.capacity_attribution(tracking, verbose=False)
+
+
+def test_assign_to_reference() -> None:
+    """Two overlapping references take different components; a component too far away, or without a centre, is not used."""
+    rel = pd.DataFrame(
+        {"cycle": [1, 1, 1, 2, 2], "centre": [3.700, 3.720, 3.900, 3.705, np.nan]},
+        index=[10, 11, 12, 20, 21],
+    )
+    assert analyse._assign_to_reference(rel, [3.71, 3.73], 0.07) == {
+        (1, 0): 10,
+        (1, 1): 11,
+        (2, 0): 20,
+    }
+    assert not analyse._assign_to_reference(rel, [3.0], 0.07)
+    assert not analyse._assign_to_reference(rel, [], 0.07)
+    assert not analyse._assign_to_reference(rel.iloc[0:0], [3.7], 0.07)

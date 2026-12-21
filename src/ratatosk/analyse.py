@@ -3300,37 +3300,51 @@ def capacity_attribution(  # pylint: disable=too-many-arguments,too-many-locals,
 # =============================================================================
 
 
-def _assign_to_reference(rel, ref_voltages, tol_V):
-    """One component per reference peak per cycle, chosen once.
+def _assign_to_reference(
+    rel: pd.DataFrame, ref_voltages: npt.ArrayLike, tol_v: float
+) -> dict[tuple[int, int], Any]:
+    """
+    Choose one component per reference peak per cycle, once.
 
-    Reference peaks less than 2 x COHERENCE_BAND_TOL_MV apart have
-    OVERLAPPING bands, and detection allows peaks 30 mV apart against a
-    70 mV tolerance. Selecting each band independently let two reference
-    peaks be judged from the same fitted component while another component
-    was never examined at all. Assigning them jointly, cycle by cycle, on
+    Reference peaks less than 2 x COHERENCE_BAND_TOL_MV apart have OVERLAPPING bands, and detection allows peaks 30 mV
+    apart against a 70 mV tolerance. Selecting each band independently let two reference peaks be judged from the same
+    fitted component while another component was never examined at all. Assigning them jointly, cycle by cycle, on
     minimum total distance makes the mapping one-to-one.
 
-    Returns {(cycle, ref_index): row index into `rel`}.
+    Parameters
+    ----------
+    rel : pd.DataFrame
+        One step's reliable components, with ``cycle`` and ``centre``.
+    ref_voltages : npt.ArrayLike
+        The reference peaks' voltages.
+    tol_v : float
+        The furthest a component may be from its reference, in volts.
+
+    Returns
+    -------
+    dict[tuple[int, int], Any]
+        ``(cycle, reference index)`` to the component's row label in ``rel``.
     """
-    out = {}
-    if rel.empty or not len(ref_voltages):
-        return out
+    out: dict[tuple[int, int], Any] = {}
     rv = np.asarray(ref_voltages, float)
-    for cyc, g in rel.groupby("cycle", dropna=True):
+    if rel.empty or rv.size == 0:
+        return out
+    unmatched = 1.0e6
+    for _cyc, g in rel.groupby("cycle", dropna=True):
+        cycle = int(g["cycle"].iloc[0])
         cv = pd.to_numeric(g["centre"], errors="coerce").to_numpy()
         ok = np.isfinite(cv)
         if not ok.any():
             continue
         idx = g.index.to_numpy()[ok]
         cv = cv[ok]
-        BIG = 1e6
         cost = np.abs(rv[:, None] - cv[None, :])
-        cost = np.where(cost <= tol_V, cost, BIG)
+        cost = np.where(cost <= tol_v, cost, unmatched)
         ri, cj = linear_sum_assignment(cost)
-        for i, j in zip(ri, cj):
-            if cost[i, j] >= BIG:
+        for i, j in zip(ri, cj, strict=True):
+            if cost[i, j] >= unmatched:
                 continue
-            out[(int(cyc), int(i))] = idx[j]
+            out[(cycle, int(i))] = idx[j]
     return out
 
 
