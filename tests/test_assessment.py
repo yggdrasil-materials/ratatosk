@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 import pytest
 
-from ratatosk import assessment, fitting
+from ratatosk import assessment, fitting, peak_fitting, quality
 from ratatosk.signal import HalfCycleSignal
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from ratatosk import classes
 
 GRID = np.linspace(3.0, 4.2, 241)
 TWO_PEAKS = 50.0 * np.exp(-0.5 * ((GRID - 3.4) / 0.02) ** 2) + 30.0 * np.exp(
@@ -72,3 +79,43 @@ def test_fidelities() -> None:
         (1, "Charge"): pytest.approx(0.9),
         (2, "Charge"): pytest.approx(0.9),
     }
+
+
+def test_run(
+    make_dataset: Callable[..., classes.Dataset], caplog: pytest.LogCaptureFixture
+) -> None:
+    fitted = peak_fitting.FittingResult(resolvability={}, jobs=_jobs(5))
+    result = assessment.run(make_dataset([{"Cycle": 1}]), _signals(), fitted, sample=2)
+    assert result.sampled == [(1, "Charge"), (5, "Charge")]
+    assert [interval["key"] for interval in result.closure] == result.sampled
+    assert result.intervals[(1, "Charge")] == pytest.approx((1.0, 1.0), abs=1e-3)
+    assert result.unattributed[(5, "Charge")] == pytest.approx(0.0, abs=1e-3)
+    assert set(result.fidelity) == {(1, "Charge"), (2, "Charge")}
+    text = " ".join(caplog.text.split())
+    assert "closure sample 2 of 5 half-cycles, one fit each" in text
+    assert "Closure — do the fitted peaks account for the curve?" in text
+    assert "Integral fidelity — does the curve account for the cell?" in text
+
+
+def test_run_swept(
+    make_dataset: Callable[..., classes.Dataset], caplog: pytest.LogCaptureFixture
+) -> None:
+    fitted = peak_fitting.FittingResult(
+        resolvability={}, jobs=_jobs(2, fitting.FitSpec([3.4, 3.8]))
+    )
+    result = assessment.run(make_dataset([{"Cycle": 1}]), _signals(), fitted)
+    assert all(interval["swept"] for interval in result.closure)
+    assert "half-cycles x 3 baseline degrees = 6 fits" in caplog.text
+
+
+def test_run_not_decomposed(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """Nothing was fitted, so there is no closure; the fidelity is still measured."""
+    fitted = peak_fitting.FittingResult(
+        resolvability={"verdict": quality.RESOLVABILITY_UNRESOLVED}, fitted=False
+    )
+    result = assessment.run(
+        make_dataset([{"Cycle": 1}]), _signals(), fitted, verbose=False
+    )
+    assert not result.closure
+    assert not result.intervals
+    assert len(result.fidelity) == 2

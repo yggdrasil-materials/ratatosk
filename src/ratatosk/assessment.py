@@ -23,19 +23,24 @@ so it releases the worker pool when it is done.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
+
+from loguru import logger
 
 from ratatosk import fitting, quality
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from ratatosk.classes import Dataset
+    from ratatosk.peak_fitting import FittingResult
     from ratatosk.signal import HalfCycleSignal
 
 __all__ = [
     "AssessmentResult",
     "closure_sample",
     "fidelities",
+    "run",
 ]
 
 
@@ -111,3 +116,64 @@ def fidelities(
         for key, sig in signals.items()
         if sig.voltage.size
     }
+
+
+def run(
+    dataset: Dataset,
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+    fitted: FittingResult,
+    *,
+    sample: int | None = quality.CLOSURE_SAMPLE_DEFAULT,
+    verbose: bool = True,
+) -> AssessmentResult:
+    """
+    Run the quality stage on one dataset.
+
+    Reproduces the notebook's Cell 10: the closure interval of an even sample of the fitted half-cycles, the integral
+    fidelity of every half-cycle, and the report of each. A dataset that was not decomposed has no closure to measure,
+    and its fidelity is still reported.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset, to label the messages.
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        Every half-cycle's signal from the preprocessing stage.
+    fitted : FittingResult
+        The fitting stage's result: its jobs are what is refitted.
+    sample : int | None
+        Half-cycles to measure the closure of; every one when None.
+    verbose : bool
+        Whether to report the sample and both measurements.
+
+    Returns
+    -------
+    AssessmentResult
+        The closure intervals and the integral fidelity.
+    """
+    name = str(dataset.name)
+    batch = closure_sample(fitted.jobs, sample)
+    if verbose and batch:
+        n_degrees = len(quality.degrees_for(batch[0][2]))
+        what = (
+            f"half-cycles x {n_degrees} baseline degrees = {len(batch) * n_degrees} fits"
+            if n_degrees > 1
+            else "half-cycles, one fit each — no free background to sweep"
+        )
+        logger.info(
+            f"[{name}] : closure sample {len(batch)} of {len(fitted.jobs)} {what}"
+        )
+    closure = quality.assess_closure(batch, verbose=verbose)
+    fidelity = fidelities(signals)
+    if verbose:
+        logger.info(f"[{name}] :\n{quality.describe_partition(closure)}")
+        logger.info(f"[{name}] :\n{quality.describe_fidelity(fidelity)}")
+    fitting.release_workers()
+    result = AssessmentResult(
+        sampled=[job[3] for job in batch], closure=closure, fidelity=fidelity
+    )
+    for interval in closure:
+        key = cast("tuple[int, str]", interval["key"])
+        result.intervals[key] = (interval["lo"], interval["hi"])
+        result.unattributed[key] = interval.get("unattributed", float("nan"))
+    return result

@@ -1,8 +1,8 @@
-"""Parity of the closure and integral fidelity with the 1.9.0.75 notebook.
+"""Parity of the quality stage, closure and integral fidelity, with the 1.9.0.75 notebook.
 
 The notebook results in ``tests/resources/notebook/quality`` were produced by the notebook's own code; see the
 ``README.md`` there. Checked for each test file: the half-cycles sampled, every closure interval, the integral fidelity
-of every half-cycle, and the two report blocks. P3 fits 430 half-cycles first, so it runs only with the ``e2e`` marker.
+of every half-cycle, and the two report blocks, from ``assessment.run`` called as the pipeline calls it. P3 fits 430 half-cycles first, so it runs only with the ``e2e`` marker.
 """
 
 from __future__ import annotations
@@ -16,9 +16,9 @@ import pandas as pd
 import pytest
 
 from ratatosk import (
+    assessment,
     classes,
     detection,
-    fitting,
     integrity,
     io,
     peak_fitting,
@@ -94,7 +94,7 @@ class Assessed(NamedTuple):
 
 def _assess(name: str) -> Assessed:
     """
-    Take a test file through the stages up to fitting, then assess it as Cell 10 does.
+    Take a test file through the stages up to fitting, then through the quality stage, as the pipeline does.
 
     Parameters
     ----------
@@ -115,23 +115,13 @@ def _assess(name: str) -> Assessed:
     checked = integrity.run(dataset, preprocessed.signals, preprocessed.window)
     found = detection.run(dataset, preprocessed, checked, verbose=False).detection
     fitted = peak_fitting.run(dataset, preprocessed, checked, found, verbose=False)
-    keys = [job[3] for job in fitted.jobs]
-    sample = set(quality.sample_half_cycles(keys, n=quality.CLOSURE_SAMPLE_DEFAULT))
-    closure = quality.assess_closure(
-        [job for job in fitted.jobs if job[3] in sample], verbose=False
-    )
-    fitting.release_workers()
-    fidelity = {
-        key: quality.integral_fidelity(sig.voltage, sig.dqdv, sig.capacity)
-        for key, sig in preprocessed.signals.items()
-        if sig.voltage.size
-    }
+    result = assessment.run(dataset, preprocessed.signals, fitted, verbose=False)
     return Assessed(
-        _plain(sorted([list(k) for k in sample])),
-        _plain(closure),
-        {f"{c}|{s}": v for (c, s), v in sorted(fidelity.items())},
-        quality.describe_partition(closure),
-        quality.describe_fidelity(fidelity),
+        _plain(sorted([list(k) for k in result.sampled])),
+        _plain(result.closure),
+        {f"{c}|{s}": v for (c, s), v in sorted(result.fidelity.items())},
+        quality.describe_partition(result.closure),
+        quality.describe_fidelity(result.fidelity),
     )
 
 
