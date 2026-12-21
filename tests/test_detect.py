@@ -372,3 +372,28 @@ def test_assess_truncation_edge_tolerance() -> None:
     assert detect._assess_truncation(
         3.5, 3.45, 3.97, 3.0, 4.0, 0.6, edge_tol_v=0.05
     ) == (True, False)
+
+
+def test_shoulder_sigma_gaussian() -> None:
+    """The inflection points of a Gaussian sit one sigma either side of the centre."""
+    samples = np.arange(201, dtype=float)
+    neg_d2 = -np.gradient(np.gradient(np.exp(-0.5 * ((samples - 100) / 12.0) ** 2)))
+    assert detect._shoulder_sigma(neg_d2, 100) == pytest.approx(12.0, abs=1.0)
+
+
+@pytest.mark.parametrize(
+    ("neg_d2", "i"),
+    [
+        pytest.param([1.0, 1.0, 1.0, -1.0], 1, id="runs off the left"),
+        pytest.param([-1.0, 1.0, 1.0, 1.0], 1, id="runs off the right"),
+        pytest.param([-1.0, 1.0, -1.0], 0, id="at the start"),
+        pytest.param([-1.0, 1.0, -1.0], 2, id="at the end"),
+        pytest.param([-1.0, -1.0, -1.0], 1, id="no lobe"),
+    ],
+)
+def test_shoulder_sigma_unmeasurable(neg_d2: list[float], i: int) -> None:
+    assert np.isnan(detect._shoulder_sigma(neg_d2, i))
+
+
+def test_shoulder_sigma_single_sample_lobe() -> None:
+    assert detect._shoulder_sigma([-1.0, 1.0, -1.0], 1) == 1.0

@@ -1045,38 +1045,46 @@ def _assess_truncation(
     return False, True  # discard
 
 
-def _shoulder_sigma(neg_d2, i):
+def _shoulder_sigma(neg_d2: npt.ArrayLike, i: int) -> float:
     """
-    A shoulder's width, measured — from the inflection points either side.
+    Measure a shoulder's width from the inflection points either side of it.
 
-    `peak_widths` cannot help here: a shoulder is not a local maximum, so
-    scipy never measured a width for it and detection left the value at zero.
-    That zero was then printed in a results table beside measured widths, and
-    (worse) it meant the fit had no starting width for the majority of
-    components on a broad profile, where most reference peaks are shoulders.
+    ``peak_widths`` cannot help here: a shoulder is not a local maximum, so scipy never measured a width for it and
+    detection left the value at zero. That zero was then printed in a results table beside measured widths, and (worse)
+    it meant the fit had no starting width for the majority of components on a broad profile, where most reference peaks
+    are shoulders.
 
-    But the second derivative already knows. For a Gaussian of width sigma,
-    d2 changes sign exactly at the inflection points, which sit at
-    centre +/- sigma. `neg_d2` is positive across the top of a feature and
-    goes negative outside it, so walking out from the candidate to the first
-    sign change on each side measures 2*sigma directly. It is the same array
-    the shoulder was found in, so nothing new is assumed.
+    But the second derivative already knows. For a Gaussian of width sigma, d2 changes sign exactly at the inflection
+    points, which sit at centre +/- sigma. ``neg_d2`` is positive across the top of a feature and goes negative outside
+    it, so walking out from the candidate to the first sign change on each side measures 2*sigma directly. It is the
+    same array the shoulder was found in, so nothing new is assumed.
 
-    Returns sigma in the units of the sample index -> converted by the caller,
-    or NaN if either crossing runs off the end of the curve.
+    Parameters
+    ----------
+    neg_d2 : npt.ArrayLike
+        The negated second derivative of the curve.
+    i : int
+        The shoulder's sample index.
+
+    Returns
+    -------
+    float
+        Sigma in samples (the caller converts to volts), or NaN if ``i`` is at an end or either crossing runs off the
+        end of the curve.
     """
-    n = len(neg_d2)
+    d2 = np.asarray(neg_d2, float)
+    n = d2.size
     if i <= 0 or i >= n - 1:
         return np.nan
-    L = i
-    while L > 0 and neg_d2[L] > 0:
-        L -= 1
-    R = i
-    while n - 1 > R and neg_d2[R] > 0:
-        R += 1
-    if neg_d2[L] > 0 or neg_d2[R] > 0:
+    left = i
+    while left > 0 and d2[left] > 0:
+        left -= 1
+    right = i
+    while n - 1 > right and d2[right] > 0:
+        right += 1
+    if d2[left] > 0 or d2[right] > 0:
         return np.nan  # never crossed: the lobe runs off the window
-    half = (R - L) / 2.0
+    half = (right - left) / 2.0
     return half if half > 0 else np.nan
 
 
