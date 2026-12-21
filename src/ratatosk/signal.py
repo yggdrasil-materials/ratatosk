@@ -823,37 +823,56 @@ HISTOGRAM_MIN_OCCUPANCY = 1.0
 HISTOGRAM_EXACT_CHARGE = True
 
 
-def _charge_in_bins(v0, v1, dq, edges):
+def _charge_in_bins(
+    v0: npt.NDArray[np.float64],
+    v1: npt.NDArray[np.float64],
+    dq: npt.NDArray[np.float64],
+    edges: npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
     """
-    Charge in each bin, spreading each increment over the span it covers.
+    Calculate the charge in each bin, spreading each increment over the span it covers.
 
-    `v0`/`v1` are the voltages either side of an increment carrying `dq`; the
-    order of the pair does not matter. Returns one total per bin.
+    Built as a cumulative: G(e) is the charge that passed below voltage ``e``, so the charge in a bin is a difference of
+    two values of G and the total over all bins telescopes to the charge that entered the calculation. An increment
+    whose two voltages are equal carries its whole charge at one voltage and goes into the bin containing it.
 
-    Built as a cumulative: G(e) is the charge that passed below voltage `e`,
-    so the charge in a bin is a difference of two values of G and the total
-    over all bins telescopes to the charge that entered the calculation.
+    Parameters
+    ----------
+    v0 : npt.NDArray[np.float64]
+        Voltage at one side of each increment.
+    v1 : npt.NDArray[np.float64]
+        Voltage at the other side of each increment; the order of the pair does not matter.
+    dq : npt.NDArray[np.float64]
+        Charge carried by each increment.
+    edges : npt.NDArray[np.float64]
+        Monotonically increasing bin edges.
+
+    Returns
+    -------
+    npt.NDArray[np.float64]
+        Charge in each of the ``edges.size - 1`` bins.
     """
     lo = np.minimum(v0, v1)
     hi = np.maximum(v0, v1)
     span = hi - lo
     moving = span > 0
-    G = np.zeros(edges.size, dtype=float)
+    cumulative = np.zeros(edges.size, dtype=float)
 
     if np.any(moving):
-        l = lo[moving]
-        h = hi[moving]
-        w = dq[moving]
+        lo_moving = lo[moving]
+        hi_moving = hi[moving]
+        dq_moving = dq[moving]
         # Chunked so a long half-cycle cannot build a huge intermediate.
         chunk = max(1, int(4_000_000 // max(edges.size, 1)))
-        for a in range(0, l.size, chunk):
-            b = min(a + chunk, l.size)
+        for a in range(0, lo_moving.size, chunk):
+            b = min(a + chunk, lo_moving.size)
             frac = np.clip(
-                (edges[None, :] - l[a:b, None]) / (h[a:b, None] - l[a:b, None]),
+                (edges[None, :] - lo_moving[a:b, None])
+                / (hi_moving[a:b, None] - lo_moving[a:b, None]),
                 0.0,
                 1.0,
             )
-            G += (w[a:b, None] * frac).sum(axis=0)
+            cumulative += (dq_moving[a:b, None] * frac).sum(axis=0)
 
     if np.any(~moving):
         # A stationary increment is all at one voltage: it belongs to the bin
@@ -862,9 +881,9 @@ def _charge_in_bins(v0, v1, dq, edges):
         k = np.clip(k, 1, edges.size - 1)
         add = np.zeros(edges.size, dtype=float)
         np.add.at(add, k, dq[~moving])
-        G += np.cumsum(add)
+        cumulative += np.cumsum(add)
 
-    return np.diff(G)
+    return np.diff(cumulative)
 
 
 def histogram_dqdv(

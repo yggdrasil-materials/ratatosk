@@ -349,3 +349,41 @@ def test_record_dv_spans_sum_to_range() -> None:
     """The spans of a monotonic sweep add up to its total range."""
     voltage = np.sort(np.random.default_rng(0).uniform(3.0, 4.0, 40))
     assert signal._record_dv(voltage).sum() == pytest.approx(voltage[-1] - voltage[0])
+
+
+EDGES = np.array([0.0, 1.0, 2.0, 3.0])
+
+
+@pytest.mark.parametrize(
+    ("v0", "v1", "dq", "expected"),
+    [
+        pytest.param([0.2], [0.8], [1.0], [1.0, 0.0, 0.0], id="inside one bin"),
+        pytest.param([0.5], [2.5], [2.0], [0.5, 1.0, 0.5], id="spread over three bins"),
+        pytest.param(
+            [2.5], [0.5], [2.0], [0.5, 1.0, 0.5], id="order of the pair ignored"
+        ),
+        pytest.param([1.5], [1.5], [3.0], [0.0, 3.0, 0.0], id="stationary increment"),
+        pytest.param(
+            [0.5, 1.5],
+            [1.5, 1.5],
+            [1.0, 2.0],
+            [0.5, 2.5, 0.0],
+            id="moving and stationary",
+        ),
+    ],
+)
+def test_charge_in_bins(
+    v0: list[float], v1: list[float], dq: list[float], expected: list[float]
+) -> None:
+    result = signal._charge_in_bins(np.array(v0), np.array(v1), np.array(dq), EDGES)
+    np.testing.assert_allclose(result, expected)
+
+
+def test_charge_in_bins_conserves_charge() -> None:
+    """Every increment inside the edges is counted exactly once."""
+    rng = np.random.default_rng(1)
+    v = np.sort(rng.uniform(0.0, 3.0, 200))
+    dq = rng.uniform(0.0, 1.0, 199)
+    v[50:60] = v[50]  # a stationary run
+    result = signal._charge_in_bins(v[:-1], v[1:], dq, EDGES)
+    assert result.sum() == pytest.approx(dq.sum())
