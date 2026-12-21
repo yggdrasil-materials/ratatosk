@@ -526,22 +526,33 @@ def _coherent_net_change(
     return v_end - v_start, v_start, v_end, c[0], c[-1], n
 
 
-def _discontinuity_events(pk_df):
+def _discontinuity_events(pk_df: pd.DataFrame) -> tuple[int, float, float, bool]:
     """
-    Detect discontinuity events for one (step, peak_id).
+    Detect the discontinuity events of one tracked peak.
 
-    pk_df: all rows for this peak (any status), with 'cycle',
-    'status', 'centre', and 'reliable' columns.
+    An event is EITHER a sustained dropout — a run of at least ``DISCONTINUITY_DROPOUT_RUN`` consecutive cycles that
+    are not reliably tracked, after the peak was once reliably tracked (``DISCONTINUITY_TERMINAL_RUN`` for a run that
+    reaches the end of the record) — OR a single-cycle centre step between consecutive reliably tracked cycles
+    exceeding the larger of ``DISCONTINUITY_STEP_FLOOR_MV`` and the median step plus ``DISCONTINUITY_STEP_K`` robust
+    spreads. WHERE THE RUN STOPPED FITTING IS NOT WHERE THE FEATURE FAILED: the ``no_fit`` rows past the fit limit are
+    dropped from the end of the record first.
 
-    An event is EITHER:
-      (a) a sustained dropout — a run of >= DISCONTINUITY_DROPOUT_RUN
-          consecutive cycles that are not reliably tracked, which is
-          preceded AND followed by at least one reliable tracked
-          cycle (vanish-and-return mid-life); OR
-      (b) a single-cycle centre step between consecutive reliable
-          tracked cycles exceeding max(FLOOR, K x median step).
+    Parameters
+    ----------
+    pk_df : pd.DataFrame
+        Every row of the peak, with ``cycle``, ``status``, ``centre`` and optionally ``reliable``.
 
-    Returns (n_events, first_event_cycle, max_centre_step_mV, established).
+    Returns
+    -------
+    n_events : int
+        The events found.
+    first_event_cycle : float
+        The cycle of the first; NaN without one.
+    max_centre_step_mV : float
+        The largest step between consecutive reliable cycles; NaN without one.
+    established : bool
+        Whether the peak was reliably tracked for ``DISCONTINUITY_ESTABLISH_MIN`` cycles before its first event; True
+        without one.
     """
     d = pk_df.sort_values("cycle")
     # WHERE THE RUN STOPPED FITTING IS NOT WHERE THE FEATURE FAILED.
@@ -605,11 +616,11 @@ def _discontinuity_events(pk_df):
     gd = d[good]
     gcyc = gd["cycle"].to_numpy()
     gcen = gd["centre"].to_numpy()
-    steps_mV = np.full(len(gcen), np.nan)
+    steps_mv = np.full(len(gcen), np.nan)
     adjacent = np.diff(gcyc) == 1  # only consecutive cycles
     raw_steps = np.abs(np.diff(gcen)) * 1000.0
-    steps_mV[1:] = np.where(adjacent, raw_steps, np.nan)
-    _valid = steps_mV[1:][np.isfinite(steps_mV[1:])]
+    steps_mv[1:] = np.where(adjacent, raw_steps, np.nan)
+    _valid = steps_mv[1:][np.isfinite(steps_mv[1:])]
     if _valid.size >= 3:
         med = np.median(_valid)
         # robust spread: median absolute deviation, scaled to ~sigma
@@ -617,13 +628,15 @@ def _discontinuity_events(pk_df):
         thresh = max(DISCONTINUITY_STEP_FLOOR_MV, med + DISCONTINUITY_STEP_K * mad)
     else:
         thresh = DISCONTINUITY_STEP_FLOOR_MV
-    for j in range(1, len(steps_mV)):
-        if np.isfinite(steps_mV[j]) and steps_mV[j] > thresh:
-            event_cycles.append(int(gcyc[j]))
+    event_cycles.extend(
+        int(gcyc[j])
+        for j in range(1, len(steps_mv))
+        if np.isfinite(steps_mv[j]) and steps_mv[j] > thresh
+    )
 
     # np.nanmax over an all-NaN array warns and returns NaN; a peak tracked
     # only on non-consecutive cycles hits that on every dataset.
-    max_step = float(np.nanmax(steps_mV)) if np.isfinite(steps_mV).any() else np.nan
+    max_step = float(np.nanmax(steps_mv)) if np.isfinite(steps_mv).any() else np.nan
     if not event_cycles:
         return 0, np.nan, max_step, True  # established irrelevant; no event
     first_event = int(min(event_cycles))
