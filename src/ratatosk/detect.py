@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import itertools
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -65,7 +66,7 @@ from .compat import trapezoid
 from .style import bullet, entry, verdict
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
     from .signal import HalfCycleSignal
 
@@ -2495,15 +2496,34 @@ def choose_reference_cycle(
     )
 
 
-def detect_spec_for_profile(profile, **overrides):
-    """A `DetectSpec` matching the profile of this dataset's own curve.
-
-    `profile` is `signal.classify_dqdv_profile`'s dict, or its class string.
-    Anything passed as a keyword overrides the profile's value, so an
-    operator setting `peak_min_distance_mV` in Cell 3b still wins.
+def detect_spec_for_profile(
+    profile: Mapping[str, object] | str, **overrides: Any
+) -> DetectSpec:
     """
-    cls = profile.get("class", "broad") if isinstance(profile, dict) else str(profile)
-    kw = {
+    Build a ``DetectSpec`` matching the profile of this dataset's own curve.
+
+    The profile sets the primary separation (``PROFILE_MIN_DISTANCE_MV``) and the minimum width
+    (``PROFILE_MIN_WIDTH_BY_CLASS``); an unknown class takes the defaults.
+
+    Parameters
+    ----------
+    profile : Mapping[str, object] | str
+        ``signal.classify_dqdv_profile``'s result, or its class string; a mapping without a ``class`` is ``"broad"``.
+    **overrides : Any
+        ``DetectSpec`` parameters that override the profile's, so an operator setting ``peak_min_distance_mV`` still
+        wins; None means "not set" and is ignored.
+
+    Returns
+    -------
+    DetectSpec
+        The spec.
+    """
+    cls = (
+        str(profile.get("class", "broad"))
+        if isinstance(profile, Mapping)
+        else str(profile)
+    )
+    kw: dict[str, Any] = {
         "min_distance_mV": PROFILE_MIN_DISTANCE_MV.get(cls, DEFAULT_MIN_DISTANCE_MV),
         "min_width_mV": PROFILE_MIN_WIDTH_BY_CLASS.get(cls, DEFAULT_MIN_WIDTH_MV),
     }

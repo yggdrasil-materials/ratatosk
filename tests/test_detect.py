@@ -1083,3 +1083,30 @@ def test_choose_reference_cycle_judges_existing_half_cycles() -> None:
         )[0]
         == 4
     )
+
+
+@pytest.mark.parametrize(
+    ("profile", "min_width_mv"),
+    [
+        pytest.param({"class": "sharp"}, 2.0, id="sharp mapping"),
+        pytest.param("sharp", 2.0, id="sharp string"),
+        pytest.param("moderate", 5.0, id="moderate"),
+        pytest.param({}, 5.0, id="no class is broad"),
+        pytest.param("unknown", detect.DEFAULT_MIN_WIDTH_MV, id="unknown class"),
+    ],
+)
+def test_detect_spec_for_profile(
+    profile: dict[str, str] | str, min_width_mv: float
+) -> None:
+    spec = detect.detect_spec_for_profile(profile)
+    assert spec.min_width_mV == min_width_mv
+    assert spec.min_distance_mV == 30.0
+
+
+def test_detect_spec_for_profile_overrides() -> None:
+    spec = detect.detect_spec_for_profile(
+        "sharp", min_width_mV=7, min_distance_mV=None, prominence_fraction=0.1
+    )
+    assert spec.min_width_mV == 7.0
+    assert spec.min_distance_mV == 30.0
+    assert spec.prominence_fraction == 0.1
