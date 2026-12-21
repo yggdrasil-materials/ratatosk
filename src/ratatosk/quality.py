@@ -1641,39 +1641,60 @@ def describe_partition(intervals: Sequence[ClosureInterval], indent: str = "  ")
     return "\n".join(lines)
 
 
-def describe_fidelity(fidelity, indent="  ", floor=0.80, ceiling=1.20):
+def describe_fidelity(
+    fidelity: Mapping[Any, float] | None,
+    indent: str = "  ",
+    floor: float = 0.80,
+    ceiling: float = 1.20,
+) -> str:
     """
-    The other half of the quality question, laid out the same way.
+    Lay out the other half of the quality question, the same way as `describe_partition`.
 
-    `fidelity` is `{(cycle, step): ratio}` from `integral_fidelity`. Closure
-    asks whether the peaks account for the CURVE; this asks whether the curve
-    accounts for the CELL. They are independent, and a dataset can pass one
-    completely while failing the other — the LTO triplicate scores 0.98–1.00
-    on closure and 0.58–0.68 here.
+    Closure asks whether the peaks account for the CURVE; this asks whether the curve accounts for the CELL. They are
+    independent, and a dataset can pass one completely while failing the other — the LTO triplicate scores 0.98-1.00 on
+    closure and 0.58-0.68 here.
+
+    Parameters
+    ----------
+    fidelity : Mapping[Any, float] | None
+        `integral_fidelity` by half-cycle, keyed by ``(cycle, step)`` (any other key is its own step).
+    indent : str
+        Prefix of the section heading.
+    floor : float
+        A step's median below this means the areas are not capacities.
+    ceiling : float
+        A step's median above this means the curve carries charge the cell never passed.
+
+    Returns
+    -------
+    str
+        The block: the median per step and the verdict.
     """
-    per = {}
+    per: dict[str, list[float]] = {}
     for key, f in (fidelity or {}).items():
         step = key[1] if isinstance(key, tuple) and len(key) > 1 else str(key)
         if np.isfinite(f):
             per.setdefault(str(step), []).append(float(f))
-    L = [indent + section("Integral fidelity — does the curve account for the cell?")]
+    lines = [
+        indent + section("Integral fidelity — does the curve account for the cell?")
+    ]
     if not per:
-        L.append(verdict("caution", "not measurable"))
-        return "\n".join(L)
+        lines.append(verdict("caution", "not measurable"))
+        return "\n".join(lines)
     worst = 1.0
     most = 1.0
     for step in sorted(per):
         med = float(np.median(per[step]))
         worst = min(worst, med)
         most = max(most, med)
-        L.append(
+        lines.append(
             entry(
                 step.lower(), f"{med:.2f}", f"median over {len(per[step])} half-cycles"
             )
         )
     if worst < floor:
-        L.append(verdict("bad", f"AREAS ARE NOT CAPACITIES — below {floor:.2f}"))
-        L.append(
+        lines.append(verdict("bad", f"AREAS ARE NOT CAPACITIES — below {floor:.2f}"))
+        lines.append(
             bullet(
                 f"Only {100 * worst:.0f}% of the delivered charge "
                 f"appears in the dQ/dV curve, so a peak area is a "
@@ -1683,7 +1704,7 @@ def describe_fidelity(fidelity, indent="  ", floor=0.80, ceiling=1.20):
                 f"is the usual reason."
             )
         )
-        L.append(
+        lines.append(
             bullet(
                 "Peak POSITIONS and drift do not use the integral and are unaffected."
             )
@@ -1691,8 +1712,8 @@ def describe_fidelity(fidelity, indent="  ", floor=0.80, ceiling=1.20):
     elif most > ceiling:
         # The other half of the docstring's promise. An excess is charge the
         # cell never passed, and nothing physical produces it.
-        L.append(verdict("bad", f"AREAS ARE NOT CAPACITIES — above {ceiling:.2f}"))
-        L.append(
+        lines.append(verdict("bad", f"AREAS ARE NOT CAPACITIES — above {ceiling:.2f}"))
+        lines.append(
             bullet(
                 f"The dQ/dV curve carries {100 * most:.0f}% of the "
                 f"charge the cycler counted. A curve cannot contain "
@@ -1702,14 +1723,14 @@ def describe_fidelity(fidelity, indent="  ", floor=0.80, ceiling=1.20):
                 f"visited."
             )
         )
-        L.append(
+        lines.append(
             bullet(
                 "Peak POSITIONS and drift do not use the integral and are unaffected."
             )
         )
     else:
-        L.append(verdict("ok", "the curve accounts for the cell's charge"))
-    return "\n".join(L)
+        lines.append(verdict("ok", "the curve accounts for the cell's charge"))
+    return "\n".join(lines)
 
 
 def describe_reconstruction(

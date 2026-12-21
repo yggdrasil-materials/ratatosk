@@ -610,3 +610,48 @@ def test_describe_partition_cases(
     intervals: list[quality.ClosureInterval], expected: str
 ) -> None:
     assert expected in _flat(quality.describe_partition(intervals))
+
+
+def test_describe_fidelity() -> None:
+    text = _flat(
+        quality.describe_fidelity(
+            {
+                (1, "Charge"): 0.99,
+                (2, "Charge"): 1.01,
+                (1, "Discharge"): 0.98,
+                "x": np.nan,
+            }
+        )
+    )
+    assert "Integral fidelity — does the curve account for the cell?" in text
+    assert "charge 1.00 median over 2 half-cycles" in text
+    assert "discharge 0.98 median over 1 half-cycles" in text
+    assert "the curve accounts for the cell's charge" in text
+
+
+@pytest.mark.parametrize(
+    ("fidelity", "expected"),
+    [
+        pytest.param(
+            {(1, "Charge"): 0.6},
+            "AREAS ARE NOT CAPACITIES — below 0.80 Only 60%",
+            id="low",
+        ),
+        pytest.param(
+            {(1, "Charge"): 1.3},
+            "AREAS ARE NOT CAPACITIES — above 1.20 The dQ/dV curve carries 130%",
+            id="high",
+        ),
+        pytest.param({}, "not measurable", id="nothing"),
+        pytest.param(None, "not measurable", id="none"),
+        pytest.param({"cell": 0.99}, "cell 0.99", id="other key"),
+    ],
+)
+def test_describe_fidelity_cases(
+    fidelity: dict[object, float] | None, expected: str
+) -> None:
+    assert expected in _flat(quality.describe_fidelity(fidelity))
+
+
+def test_describe_fidelity_limits() -> None:
+    assert "below 0.99" in quality.describe_fidelity({(1, "Charge"): 0.98}, floor=0.99)
