@@ -3943,7 +3943,6 @@ def termination_check(  # pylint: disable=too-many-locals
         ``end_reason``, ``is_last``, ``v_limit``, ``short_mV``, ``duration_frac``, ``reached`` and
         ``termination_class``. Empty if there are no half-cycles.
     """
-    # pylint: disable=protected-access
     keys = sorted(dataset.half_cycle_keys())
     rows = []
     for order, key in enumerate(keys):
@@ -3955,7 +3954,7 @@ def termination_check(  # pylint: disable=too-many-locals
             {
                 "cycle": int(key[0]),
                 "step": str(key[1]),
-                "direction": float(dataset._step_direction_fn(*key)),
+                "direction": float(dataset.step_direction(*key)),
                 "v_end": float(v[-1]),
                 "order": order,
                 "duration_s": _half_cycle_seconds(half_cycle),

@@ -743,7 +743,6 @@ class Dataset(BaseModel):
     # Add cleaning functions as private attributes
     _clean_fn: Callable = PrivateAttr()
     _half_cycles_fn: Callable = PrivateAttr()
-    _step_direction_fn: Callable = PrivateAttr()
     _capacity_fn: Callable = PrivateAttr()
     _record_spacing_mv_fn: Callable = PrivateAttr()
     _half_cycle_cache: dict[tuple[int, str], pd.DataFrame] = PrivateAttr(
@@ -771,9 +770,6 @@ class Dataset(BaseModel):
         # Thin wrappers binding this dataset's data to the dataframe-based functions.
         self._clean_fn = lambda: self.clean_df
         self._half_cycles_fn = lambda: self._half_cycle_cache
-        self._step_direction_fn = lambda cycle, step: step_direction(
-            self.half_cycle(cycle, step), step, self.labels_swapped
-        )
         self._capacity_fn = lambda cycle, step: capacity(
             self.half_cycle(cycle, step), step
         )
@@ -807,6 +803,27 @@ class Dataset(BaseModel):
         """
         columns = self.clean_df.columns if self.clean_df is not None else None
         return extract_cycle_step(self._half_cycle_cache, cycle, step, columns=columns)
+
+    def step_direction(self, cycle: int, step: str) -> float:
+        """
+        Determine whether the voltage rises or falls during one half-cycle.
+
+        MEASURED from the half-cycle's own voltages, never read off the step label, which on an anode with swapped labels
+        is the opposite of the direction of travel; the label is used only when the net change is too small to resolve.
+
+        Parameters
+        ----------
+        cycle : int
+            Cycle number.
+        step : str
+            Step label.
+
+        Returns
+        -------
+        float
+            ``1.0`` if the voltage rises, ``-1.0`` if it falls; from `step_direction`.
+        """
+        return step_direction(self.half_cycle(cycle, step), step, self.labels_swapped)
 
     def half_cycle_keys(self) -> list[tuple[int, str]]:
         """
