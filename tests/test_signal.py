@@ -1086,3 +1086,82 @@ def test_half_cycle_signal_reversal_summaries() -> None:
     )
     assert sig.reversed_charge_at_current == pytest.approx(1.5)
     assert sig.widest_reversal_mV == 7.5
+
+
+def _reversing_step(direction: float = 1.0) -> pd.DataFrame:
+    """
+    Build a ten-record half-cycle that reverses twice: once for one step at full current, once for two while tapering.
+
+    Parameters
+    ----------
+    direction : float
+        +1 for a rising half-cycle, -1 to mirror it into a falling one.
+
+    Returns
+    -------
+    pd.DataFrame
+        The half-cycle with ``Voltage``, ``Current(A)``, ``Charge_Capacity`` and ``Time``.
+    """
+    voltage = np.array([3.00, 3.01, 3.02, 3.015, 3.03, 3.04, 3.05, 3.045, 3.042, 3.06])
+    return pd.DataFrame(
+        {
+            "Voltage": voltage if direction > 0 else 7.0 - voltage,
+            "Current(A)": [0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.05, 0.05, 0.1],
+            "Charge_Capacity": np.arange(10.0),
+            "Time": [f"00:00:{s:02d}" for s in range(0, 20, 2)],
+        }
+    )
+
+
+@pytest.mark.parametrize("direction", [1.0, -1.0])
+def test_reversals(direction: float) -> None:
+    found = signal.reversals(
+        _reversing_step(direction), direction, capacity_col="Charge_Capacity"
+    )
+    assert [(r.i0, r.i1, r.n_records) for r in found] == [(2, 2, 1), (6, 7, 2)]
+    first, second = found
+    assert first.charge == pytest.approx(1.0)
+    assert first.span_mV == pytest.approx(5.0)
+    assert first.seconds == 2.0
+    assert first.at_full_current
+    assert second.charge == pytest.approx(2.0)
+    assert second.span_mV == pytest.approx(8.0)
+    assert second.seconds == 4.0
+    assert not second.at_full_current
+
+
+def test_reversals_without_optional_columns() -> None:
+    df = _reversing_step()[["Voltage"]]
+    found = signal.reversals(df, 1.0, capacity_col="Charge_Capacity")
+    assert len(found) == 2
+    assert all(
+        np.isnan(r.charge) and np.isnan(r.seconds) and not r.at_full_current
+        for r in found
+    )
+
+
+def test_reversals_min_records() -> None:
+    found = signal.reversals(_reversing_step(), 1.0, min_records=2)
+    assert [(r.i0, r.i1) for r in found] == [(6, 7)]
+
+
+def test_reversals_acquisition_order() -> None:
+    """The frame is put back in index order before the runs are found."""
+    df = _reversing_step()
+    reordered = signal.reversals(df.iloc[::-1], 1.0, capacity_col="Charge_Capacity")
+    assert reordered == signal.reversals(df, 1.0, capacity_col="Charge_Capacity")
+
+
+@pytest.mark.parametrize(
+    "df",
+    [
+        pytest.param(
+            pd.DataFrame({"Voltage": [3.0, 2.9]}), id="fewer than three records"
+        ),
+        pytest.param(
+            pd.DataFrame({"Voltage": np.linspace(3.0, 4.0, 10)}), id="monotonic"
+        ),
+    ],
+)
+def test_reversals_none(df: pd.DataFrame) -> None:
+    assert not signal.reversals(df, 1.0)

@@ -1887,41 +1887,68 @@ class HalfCycleSignal:  # pylint: disable=invalid-name,too-many-instance-attribu
         return float(max((r.span_mV for r in self.reversals), default=0.0))
 
 
-def reversals(df_step, direction, *, capacity_col=None, min_records=1):
+def reversals(
+    df_step: pd.DataFrame,
+    direction: float,
+    *,
+    capacity_col: str | None = None,
+    min_records: int = 1,
+) -> list[Reversal]:
     """
-    Inventory every contiguous run where the voltage moves against `direction`.
+    Inventory every contiguous run where the voltage moves against ``direction``.
 
-    Works in ACQUISITION order. `direction` must come from
-    `Dataset.step_direction` — measured — never from the step label.
+    Works in ACQUISITION order. ``direction`` must come from ``Dataset.step_direction`` — measured — never from the step
+    label. This measures and records; classifying a run as a plateau, a constant-voltage hold or a fault is left to
+    ``analyse``.
+
+    Parameters
+    ----------
+    df_step : pd.DataFrame
+        One half-cycle's records with a ``Voltage`` column and optionally a current column (``Current(A)``,
+        ``Current`` or ``current(A)``) and ``Time``.
+    direction : float
+        Measured direction of the half-cycle, +1 rising or -1 falling.
+    capacity_col : str | None
+        Capacity column used to measure the charge passed during each run; NaN without it.
+    min_records : int
+        Shortest run, in reversed steps, to report.
+
+    Returns
+    -------
+    list[Reversal]
+        One entry per run, in order; empty with fewer than three records.
     """
     d = df_step.sort_index()
-    v = pd.to_numeric(d["Voltage"], errors="coerce").values.astype(float)
+    v = pd.to_numeric(d["Voltage"], errors="coerce").to_numpy(dtype=float)
     n = v.size
     if n < 3:
         return []
 
-    q = None
+    q: npt.NDArray[np.float64] | None = None
     if capacity_col and capacity_col in d.columns:
-        q = pd.to_numeric(d[capacity_col], errors="coerce").values.astype(float)
+        q = pd.to_numeric(d[capacity_col], errors="coerce").to_numpy(dtype=float)
 
     cur_col = next(
         (c for c in ("Current(A)", "Current", "current(A)") if c in d.columns), None
     )
-    i_abs = pd.to_numeric(d[cur_col], errors="coerce").abs().values if cur_col else None
+    i_abs = (
+        pd.to_numeric(d[cur_col], errors="coerce").abs().to_numpy() if cur_col else None
+    )
     med_i = (
         float(np.nanmedian(i_abs[np.isfinite(i_abs)]))
         if i_abs is not None and np.isfinite(i_abs).any()
         else np.nan
     )
 
-    secs = None
+    secs: npt.NDArray[np.floating] | None = None
     if "Time" in d.columns:
         t = pd.to_timedelta(d["Time"].astype(str), errors="coerce")
         if t.notna().any():
-            secs = t.dt.total_seconds().values
+            secs = t.dt.total_seconds().to_numpy(dtype=float)
 
     back = (np.diff(v) * direction) < 0
-    out, k = [], 0
+    out: list[Reversal] = []
+    k = 0
     while k < back.size:
         if not back[k]:
             k += 1
@@ -1929,7 +1956,6 @@ def reversals(df_step, direction, *, capacity_col=None, min_records=1):
         j = k
         while j + 1 < back.size and back[j + 1]:
             j += 1
-        idx = slice(k, j + 1)
         charge = (
             float(np.nansum(np.abs(np.diff(q[k : j + 2]))))
             if q is not None
