@@ -1600,8 +1600,28 @@ def rect_pseudo_voigt(
     return float(amplitude) * ((1.0 - float(fraction)) * g + float(fraction) * l)
 
 
-def _rpv_area1(xc, width, sigma, fraction):
-    """`rect_pseudo_voigt` at unit amplitude, centred — the shape alone."""
+def _rpv_area1(
+    xc: npt.ArrayLike, width: float, sigma: float, fraction: float
+) -> npt.NDArray[np.float64]:
+    """
+    Evaluate `rect_pseudo_voigt` at unit amplitude, centred — the shape alone.
+
+    Parameters
+    ----------
+    xc : npt.ArrayLike
+        Distance from the centre, in volts.
+    width : float
+        Width of the rectangle, in volts; at or below ``_BAND_WIDTH_NEGLIGIBLE`` the bare pseudo-Voigt.
+    sigma : float
+        Half-width at half maximum of the pseudo-Voigt, in volts; floored at 1e-9.
+    fraction : float
+        Lorentzian fraction.
+
+    Returns
+    -------
+    npt.NDArray[np.float64]
+        The unit-area shape.
+    """
     sigma = max(float(sigma), 1e-9)
     w = float(width)
     xc = np.asarray(xc, float)

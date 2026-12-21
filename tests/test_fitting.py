@@ -7,6 +7,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from lmfit.lineshapes import pvoigt
 
 from ratatosk import fitting
 
@@ -331,3 +332,32 @@ def test_fit_spec_repr() -> None:
         repr(held)
         == "FitSpec(n=2, deg=None, sigma=0.003-0.2, 1 shoulder(s) coupled, eta=0.50, k=0.40)"
     )
+
+
+SHAPE_GRID = np.linspace(-0.6, 0.6, 24001)
+
+
+@pytest.mark.parametrize("width", [0.0, 0.05, 0.3])
+@pytest.mark.parametrize("fraction", [0.0, 0.4, 1.0])
+def test_rpv_area1_unit_area(width: float, fraction: float) -> None:
+    """The shape integrates to one (the Lorentzian tails are long, so only nearly)."""
+    shape = fitting._rpv_area1(SHAPE_GRID, width, 0.005, fraction)
+    assert np.trapezoid(shape, SHAPE_GRID) == pytest.approx(1.0, abs=0.01)
+
+
+def test_rpv_area1_is_pseudo_voigt_at_zero_width() -> None:
+    """With no rectangle it is lmfit's pseudo-Voigt, whose FWHM is twice sigma."""
+    shape = fitting._rpv_area1(SHAPE_GRID, 0.0, 0.02, 0.3)
+    assert shape == pytest.approx(pvoigt(SHAPE_GRID, 1.0, 0.0, 0.02, 0.3), rel=1e-9)
+    half = shape >= shape.max() / 2
+    assert SHAPE_GRID[half][-1] - SHAPE_GRID[half][0] == pytest.approx(0.04, abs=1e-4)
+
+
+def test_rpv_area1_flat_top() -> None:
+    """A wide rectangle is flat across most of its width, at the height that gives it unit area."""
+    shape = fitting._rpv_area1(np.array([-0.1, 0.0, 0.1]), 0.3, 0.001, 0.0)
+    assert shape == pytest.approx([1 / 0.3] * 3, rel=1e-6)
+
+
+def test_rpv_area1_sigma_floor() -> None:
+    assert np.isfinite(fitting._rpv_area1(np.array([0.1]), 0.0, 0.0, 0.5)).all()
