@@ -2154,20 +2154,43 @@ def trim_terminals(  # pylint: disable=too-many-arguments
 
 
 def terminal_trim(
-    voltage, dqdv, *, factor=None, max_fraction=None, band_mV=None
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    *,
+    factor: float | None = None,
+    max_fraction: float | None = None,
+    band_mV: float | None = None,  # pylint: disable=invalid-name
 ) -> tuple[float, float]:
-    """How far in from each end the curve is still the cut-off approach.
+    """
+    Measure how far in from each end the curve is still the cut-off approach.
 
-    Returns `(low_V, high_V)` — the span to remove at the bottom and top of
-    this half-cycle's voltage axis. Steps inward in `band_mV` bands while the
-    band's MEDIAN stands above `factor` x the interior median, and stops at
-    the first band that does not.
+    Steps inward in ``band_mV`` bands while the band's MEDIAN |dQ/dV| stands above ``factor`` x the interior median (the
+    middle ``TERMINAL_TRIM_INTERIOR`` of the points), and stops at the first band that does not, or at ``max_fraction``
+    of the voltage span.
 
-    The rule TARGETS ITSELF, which is the reason to trust it: a half-cycle has
-    only one cut-off, so only the terminating end trims. On the NNM triplicate
-    it returns (0, 120 mV) on CHARGE and (150 mV, 0) on DISCHARGE — the high
-    end for charge, the low end for discharge — and (0, 0) on every LTO
-    half-cycle, which has no such rise. Neither was put in by hand.
+    The rule TARGETS ITSELF, which is the reason to trust it: a half-cycle has only one cut-off, so only the terminating
+    end trims. On the NNM triplicate it returns (0, 120 mV) on CHARGE and (150 mV, 0) on DISCHARGE — the high end for
+    charge, the low end for discharge — and (0, 0) on every LTO half-cycle, which has no such rise. Neither was put in
+    by hand. See ``TERMINAL_TRIM`` for why its median across a whole run is not used by default.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        Voltage axis of the curve, rising.
+    dqdv : npt.ArrayLike
+        The dQ/dV on that axis; only its magnitude is used.
+    factor : float | None
+        Elevation above the interior median that still counts as the approach; ``TERMINAL_TRIM_FACTOR`` when None.
+    max_fraction : float | None
+        Most of the span that may be removed at either end; ``TERMINAL_TRIM_MAX_FRACTION`` when None.
+    band_mV : float | None
+        Width of each band in mV; ``TERMINAL_TRIM_BAND_MV`` when None.
+
+    Returns
+    -------
+    tuple[float, float]
+        ``(low, high)``: the span in V to remove at the bottom and top of the axis. ``(0, 0)`` with fewer than 40 points,
+        mismatched lengths, a non-positive band, interior or span.
     """
     factor = TERMINAL_TRIM_FACTOR if factor is None else factor
     max_fraction = TERMINAL_TRIM_MAX_FRACTION if max_fraction is None else max_fraction
@@ -2188,6 +2211,19 @@ def terminal_trim(
     thr = factor * interior
 
     def _walk(from_low: bool) -> float:
+        """
+        Step inward from one end while each band stays elevated.
+
+        Parameters
+        ----------
+        from_low : bool
+            Walk up from the lowest voltage if True, down from the highest otherwise.
+
+        Returns
+        -------
+        float
+            Span in V found to be elevated.
+        """
         d = (v - v[0]) if from_low else (v[-1] - v)
         step, out = band, 0.0
         while step <= cap:

@@ -1260,3 +1260,50 @@ def test_trim_terminals_min_points() -> None:
 
 def test_trim_terminals_no_half_cycles() -> None:
     assert not signal.trim_terminals({}, terminal_trim_fixed_mv=75.0)
+
+
+def test_terminal_trim_rising_top() -> None:
+    """A charge rising over its top 40 mV trims 40 mV off the top and nothing off the bottom."""
+    assert signal.terminal_trim(TRIM_V, _rising_top()) == pytest.approx((0.0, 0.04))
+
+
+def test_terminal_trim_rising_bottom() -> None:
+    """A discharge mirrored onto the low end trims the bottom instead; the sign of dQ/dV is ignored."""
+    assert signal.terminal_trim(TRIM_V, -_rising_top()[::-1]) == pytest.approx(
+        (0.04, 0.0)
+    )
+
+
+def test_terminal_trim_flat() -> None:
+    assert signal.terminal_trim(TRIM_V, np.full(TRIM_V.size, 100.0)) == (0.0, 0.0)
+
+
+def test_terminal_trim_capped() -> None:
+    """A rise covering most of the window is capped at max_fraction of the span."""
+    dqdv = np.where(TRIM_V > 3.5, 300.0, 100.0)
+    _low, high = signal.terminal_trim(TRIM_V, dqdv, max_fraction=0.1, factor=1.1)
+    assert high <= 0.1 + 1e-9
+
+
+def test_terminal_trim_options() -> None:
+    assert signal.terminal_trim(TRIM_V, _rising_top(), factor=5.0) == (0.0, 0.0)
+    # 30 mV bands: the first is all rise, the second only a third of it, so one band is trimmed.
+    assert signal.terminal_trim(TRIM_V, _rising_top(), band_mV=30.0) == pytest.approx(
+        (0.0, 0.03)
+    )
+
+
+@pytest.mark.parametrize(
+    ("voltage", "dqdv", "band"),
+    [
+        pytest.param(TRIM_V[:39], _rising_top()[:39], None, id="fewer than 40 points"),
+        pytest.param(TRIM_V, _rising_top()[:-1], None, id="mismatched lengths"),
+        pytest.param(TRIM_V, _rising_top(), 0.0, id="zero band"),
+        pytest.param(TRIM_V, np.zeros(TRIM_V.size), None, id="zero interior"),
+        pytest.param(TRIM_V[::-1], _rising_top(), None, id="falling axis"),
+    ],
+)
+def test_terminal_trim_degenerate(
+    voltage: np.ndarray, dqdv: np.ndarray, band: float | None
+) -> None:
+    assert signal.terminal_trim(voltage, dqdv, band_mV=band) == (0.0, 0.0)
