@@ -712,3 +712,67 @@ def test_rebin_dqdv_non_finite_bin() -> None:
     )
     assert np.isnan(y_binned[0])
     assert y_binned[-1] == 1.0
+
+
+def _two_plateaux() -> tuple[np.ndarray, np.ndarray]:
+    """
+    Build V(Q) with plateaux at 3.5 V and 3.9 V joined by a steep rise.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        Voltages and capacities.
+    """
+    capacity = np.linspace(0.0, 100.0, 201)
+    voltage = np.interp(
+        capacity,
+        [0, 5, 35, 45, 55, 65, 95, 100],
+        [3.3, 3.49, 3.51, 3.7, 3.89, 3.89, 3.91, 4.1],
+    )
+    return voltage, capacity
+
+
+def test_plateau_structure_two_plateaux() -> None:
+    voltage, capacity = _two_plateaux()
+    result = signal.plateau_structure(voltage, capacity)
+    flattest = {round(result["flattest_V"], 1), round(result["second_flattest_V"], 1)}
+    assert flattest == {3.5, 3.9}
+    assert result["separation_mV"] == pytest.approx(
+        abs(result["second_flattest_V"] - result["flattest_V"]) * 1000.0
+    )
+    assert result["separation_mV"] > 300.0
+
+
+def test_plateau_structure_order_of_records() -> None:
+    """Records are ordered by capacity first, so acquisition order does not matter."""
+    voltage, capacity = _two_plateaux()
+    order = np.random.default_rng(3).permutation(voltage.size)
+    assert signal.plateau_structure(
+        voltage[order], capacity[order]
+    ) == signal.plateau_structure(voltage, capacity)
+
+
+def test_plateau_structure_counts_minima() -> None:
+    """A slope of 2 + cos(4 pi Q / 100) flattens twice, at Q = 25 and 75, 100 mV apart."""
+    capacity = np.linspace(0.0, 100.0, 400)
+    slope = 2.0 + np.cos(2 * np.pi * 2 * capacity / 100.0)
+    voltage = (
+        3.0
+        + np.concatenate(
+            [[0.0], np.cumsum(0.5 * (slope[1:] + slope[:-1]) * np.diff(capacity))]
+        )
+        / 1000.0
+    )
+    result = signal.plateau_structure(voltage, capacity)
+    assert result["n_minima"] == 2
+    assert result["separation_mV"] == pytest.approx(100.0, abs=5.0)
+
+
+def test_plateau_structure_too_few_records() -> None:
+    voltage = np.linspace(3.0, 4.0, 25)
+    voltage[:10] = np.nan
+    result = signal.plateau_structure(voltage, np.linspace(0.0, 100.0, 25))
+    assert np.isnan(result["flattest_V"])
+    assert np.isnan(result["second_flattest_V"])
+    assert np.isnan(result["separation_mV"])
+    assert result["n_minima"] == 0

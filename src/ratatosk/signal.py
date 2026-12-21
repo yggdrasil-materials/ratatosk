@@ -66,6 +66,7 @@ __all__ = [
     "DqDvProfile",
     "HalfCycleSignal",
     "HistogramInfo",
+    "PlateauStructure",
     "PreprocessParams",
     "Reversal",
     "apply_terminal_trim",
@@ -1394,38 +1395,50 @@ def rebin_dqdv(
     return np.array(v_binned), np.array(dqdv_binned)
 
 
-def plateau_structure(voltage, capacity, n=40):
+class PlateauStructure(TypedDict):
+    """The plateaux of V(Q) found by `plateau_structure`."""
+
+    flattest_V: float
+    second_flattest_V: float
+    separation_mV: float
+    n_minima: int
+
+
+def plateau_structure(
+    voltage: npt.ArrayLike, capacity: npt.ArrayLike, n: int = 40
+) -> PlateauStructure:
     """
-    Read the voltage curve directly: is there really a second plateau?
+    Read the voltage curve directly to test whether there really is a second plateau.
 
-    A second dQ/dV peak REQUIRES a second plateau in V(Q) — the voltage must
-    flatten, steepen, and flatten again. This asks that question of V(Q)
-    rather than of dQ/dV, and needs no smoothing, binning or orientation to
-    do it, because Q is a monotonic integral where V is a quantised
-    measurement. It is therefore free of every processing choice that could
-    manufacture the feature being tested.
+    A second dQ/dV peak REQUIRES a second plateau in V(Q) — the voltage must flatten, steepen, and flatten again. This
+    asks that question of V(Q) rather than of dQ/dV, and needs no smoothing, binning or orientation to do it, because Q
+    is a monotonic integral where V is a quantised measurement. It is therefore free of every processing choice that
+    could manufacture the feature being tested.
 
-    `voltage` and `capacity` are the RAW records of one half-cycle.
+    How to read it, from the LTO triplicate: cell B's charge plateau is flattest at 1.546 +/- 1 mV in cycles 3-10, with
+    the second-flattest 1-3 mV away — ONE plateau, sampled twice. ``n_minima`` runs 2-8 per half-cycle at different
+    voltages every cycle and every cell. A phase transition does not move, so those are the cycler's 0.1 mV voltage
+    resolution showing through 1/(dV/dQ), not chemistry.
 
-    Returns a dict with `flattest_V` (where |dV/dQ| is smallest — the peak),
-    `second_flattest_V` (the flattest point at least 15 mAh/g away), their
-    separation, and `n_minima`, the count of interior local minima of
-    |dV/dQ|.
+    Two further tests no function can do for you, and both matter more than anything above: does the feature recur at
+    the SAME voltage in later cycles, and does it appear in the other cells of the triplicate? A feature that fails
+    either is not a property of the material.
 
-    How to read it, from the LTO triplicate:
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The RAW voltages of one half-cycle.
+    capacity : npt.ArrayLike
+        The RAW capacities of the same records, in mAh/g.
+    n : int
+        Number of points on the uniform capacity grid V(Q) is interpolated onto.
 
-      * cell B's charge plateau is flattest at 1.546 +/- 1 mV in cycles
-        3-10, with the second-flattest 1-3 mV away. ONE plateau, sampled
-        twice.
-      * `n_minima` runs 2-8 per half-cycle at different voltages every cycle
-        and every cell. A phase transition does not move, so those are the
-        cycler's 0.1 mV voltage resolution showing through 1/(dV/dQ), not
-        chemistry.
-
-    Two further tests no function can do for you, and both matter more than
-    anything above: does the feature recur at the SAME voltage in later
-    cycles, and does it appear in the other cells of the triplicate? A
-    feature that fails either is not a property of the material.
+    Returns
+    -------
+    PlateauStructure
+        ``flattest_V`` (where |dV/dQ| is smallest — the peak), ``second_flattest_V`` (the flattest point at least
+        15 mAh/g away), their separation in mV and ``n_minima``, the count of interior local minima of |dV/dQ|. With
+        fewer than 20 finite records the voltages are NaN and ``n_minima`` is 0.
     """
     v = np.asarray(voltage, float)
     q = np.asarray(capacity, float)
