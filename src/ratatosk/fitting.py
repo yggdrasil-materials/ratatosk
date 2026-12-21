@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import os
 import time
+from typing import TYPE_CHECKING, TypedDict
 
 import numpy as np
 from lmfit import Model as _LMModel
@@ -60,11 +61,15 @@ from scipy.special import erf
 from .compat import trapezoid
 from .style import bullet, entry, section, verdict
 
+if TYPE_CHECKING:
+    import numpy.typing as npt
+
 __all__ = [
     "FIT_TOLERANCE",
     "PARALLEL_MAX_WORKERS",
     "PARALLEL_MIN_SECONDS",
     "WORKER_MEMORY_HEADROOM",
+    "ExcessRegion",
     "FitSpec",
     "_describe_band_set",
     "band_regions",
@@ -265,23 +270,70 @@ BAND_REGION_MIN_OCCUPANCY = 0.34  # ...and it must recur in this share of them
 BAND_REGION_SHARED_OCCUPANCY = 1.01  # > 1 disables propagation entirely
 
 
-def residual_excess_regions(voltage, residual, *, min_span_mV=None):
+class ExcessRegion(TypedDict, total=False):
     """
-    Contiguous spans where the curve exceeds the model, largest area first.
+    A contiguous span where a curve exceeds its model.
 
-    `residual` is curve minus fit, in the curve's own units. Returns dicts of
-    `lo`, `hi`, `centre`, `span_mV` and `area`; the area is the charge the
-    model has not accounted for in that span.
+    Attributes
+    ----------
+    lo : float
+        Lower edge, in volts.
+    hi : float
+        Upper edge, in volts.
+    centre : float
+        Midpoint, in volts.
+    span_mV : float
+        Width.
+    area : float
+        The charge the model has not accounted for in the span, in the curve's units times volts.
+    from_bound : bool
+        True where the region is a component that ended at its width bound rather than a residual; see
+        ``BAND_REGION_FROM_AT_BOUND``.
+    key : tuple[int, str]
+        The half-cycle it was found in.
+    """
+
+    lo: float
+    hi: float
+    centre: float
+    span_mV: float  # pylint: disable=invalid-name
+    area: float
+    from_bound: bool
+    key: tuple[int, str]
+
+
+def residual_excess_regions(
+    voltage: npt.ArrayLike,
+    residual: npt.ArrayLike,
+    *,
+    min_span_mV: float | None = None,  # pylint: disable=invalid-name
+) -> list[ExcessRegion]:
+    """
+    Find the contiguous spans where the curve exceeds the model, largest area first.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The voltage grid, in volts.
+    residual : npt.ArrayLike
+        Curve minus fit on that grid, in the curve's own units.
+    min_span_mV : float | None
+        Narrowest span kept; ``BAND_RESIDUAL_MIN_SPAN_MV`` when None. A span of a single point is never kept.
+
+    Returns
+    -------
+    list[ExcessRegion]
+        The spans, with ``lo``, ``hi``, ``centre``, ``span_mV`` and ``area``, by descending area. Empty for fewer than
+        four points or a residual that does not match the grid.
     """
     v = np.asarray(voltage, float)
     r = np.asarray(residual, float)
     if v.size < 4 or r.size != v.size:
         return []
-    min_span_mV = (
-        BAND_RESIDUAL_MIN_SPAN_MV if min_span_mV is None else float(min_span_mV)
-    )
+    min_span = BAND_RESIDUAL_MIN_SPAN_MV if min_span_mV is None else float(min_span_mV)
     pos = np.isfinite(r) & (r > 0)
-    out, i = [], 0
+    out: list[ExcessRegion] = []
+    i = 0
     while i < pos.size:
         if not pos[i]:
             i += 1
@@ -289,16 +341,16 @@ def residual_excess_regions(voltage, residual, *, min_span_mV=None):
         j = i
         while j + 1 < pos.size and pos[j + 1]:
             j += 1
-        span_mV = (v[j] - v[i]) * 1000.0
-        if span_mV >= min_span_mV and j > i:
+        span = (v[j] - v[i]) * 1000.0
+        if span >= min_span and j > i:
             out.append(
-                dict(
-                    lo=float(v[i]),
-                    hi=float(v[j]),
-                    centre=float(0.5 * (v[i] + v[j])),
-                    span_mV=float(span_mV),
-                    area=float(trapezoid(r[i : j + 1], v[i : j + 1])),
-                )
+                {
+                    "lo": float(v[i]),
+                    "hi": float(v[j]),
+                    "centre": float(0.5 * (v[i] + v[j])),
+                    "span_mV": float(span),
+                    "area": float(trapezoid(r[i : j + 1], v[i : j + 1])),
+                }
             )
         i = j + 1
     return sorted(out, key=lambda d: -d["area"])
