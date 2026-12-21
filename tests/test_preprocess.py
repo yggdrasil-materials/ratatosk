@@ -195,3 +195,22 @@ def test_half_cycle_signals(make_dataset: Callable[..., classes.Dataset]) -> Non
     for (cycle, step), sig in signals.items():
         assert (sig.cycle, sig.step) == (cycle, step)
         assert sig.voltage.size > 0
+
+
+def test_voltage_reconstructions(make_dataset: Callable[..., classes.Dataset]) -> None:
+    dataset = _cell(make_dataset)
+    params: signal.PreprocessParams = {
+        "dqdv_method": "histogram",
+        "histogram_bin_mV": 10.0,
+    }
+    signals = preprocess.half_cycle_signals(dataset, params, (3.05, 3.95))
+    signals[(2, "Discharge")] = signal.HalfCycleSignal(
+        cycle=2, step="Discharge", direction=-1.0
+    )  # no curve
+    reconstruction = preprocess.voltage_reconstructions(dataset, signals)
+    assert len(reconstruction) == 3
+    for record in reconstruction:
+        assert {"ape_pct", "rmse_V", "q_reconstructed", "q_measured", "n"} <= set(
+            record
+        )
+        assert record["rmse_V"] < 0.01

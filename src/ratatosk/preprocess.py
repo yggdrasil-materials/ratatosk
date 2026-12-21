@@ -25,9 +25,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
+import pandas as pd
 from loguru import logger
 
-from ratatosk import signal
+from ratatosk import quality, signal
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -41,6 +42,7 @@ __all__ = [
     "half_cycle_signals",
     "operator_overrides",
     "preprocess_parameters",
+    "voltage_reconstructions",
 ]
 
 PREPROCESS_DEFAULTS: dict[str, object] = {
@@ -253,3 +255,46 @@ def half_cycle_signals(
         )
         for cycle, step in keys
     }
+
+
+def voltage_reconstructions(
+    dataset: Dataset, signals: Mapping[tuple[int, str], signal.HalfCycleSignal]
+) -> list[dict[str, float]]:
+    """
+    Measure how well each half-cycle's curve gives its voltage curve back.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset the signals were built from.
+    signals : Mapping[tuple[int, str], signal.HalfCycleSignal]
+        The signals, keyed by ``(cycle, step)``.
+
+    Returns
+    -------
+    list[dict[str, float]]
+        `quality.voltage_reconstruction` for each half-cycle that has a curve and a capacity column, in order.
+    """
+    out: list[dict[str, float]] = []
+    for (cycle, step), sig in signals.items():
+        if not sig.voltage.size:
+            continue
+        # Dataset exposes its half-cycle frames only as a private bound function.
+        # pylint: disable-next=protected-access
+        half_cycle = dataset._extract_cycle_step_fn(cycle, step)
+        q_col = (
+            "Charge_Capacity"
+            if str(step).lower().startswith("c")
+            else "Discharge_Capacity"
+        )
+        if q_col not in half_cycle.columns:
+            continue
+        out.append(
+            quality.voltage_reconstruction(
+                sig.voltage,
+                sig.dqdv,
+                pd.to_numeric(half_cycle[q_col], errors="coerce").to_numpy(),
+                pd.to_numeric(half_cycle["Voltage"], errors="coerce").to_numpy(),
+            )
+        )
+    return out
