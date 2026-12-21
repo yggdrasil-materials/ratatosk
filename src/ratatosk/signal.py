@@ -513,8 +513,22 @@ def smooth_dqdv(
 REBIN_WEIGHTED = True
 
 
-def _record_dv(voltage: npt.NDArray[np.float64]):
-    """The voltage span each record stands for, by the mid-point rule."""
+def _record_dv(voltage: npt.ArrayLike) -> npt.NDArray[np.float64]:
+    """
+    Calculate the voltage span each record stands for, by the mid-point rule.
+
+    Each record is credited with half the gap to each neighbour; the first and last records take only the inward half.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        Voltages of the records, in order.
+
+    Returns
+    -------
+    npt.NDArray[np.float64]
+        Absolute voltage span of each record. With fewer than two records every span is 1.
+    """
     v = np.asarray(voltage, float)
     if v.size < 2:
         return np.ones_like(v)

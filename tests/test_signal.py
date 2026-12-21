@@ -1,5 +1,7 @@
 """Tests of the dQ/dV signal-processing functions in ``ratatosk.signal``."""
 
+# pylint: disable=protected-access
+
 from __future__ import annotations
 
 import numpy as np
@@ -327,3 +329,23 @@ def test_smooth_dqdv_filter_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     smoothed, was_smoothed = signal.smooth_dqdv(SMOOTH_VALUES, 7)
     assert not was_smoothed
     np.testing.assert_array_equal(smoothed, SMOOTH_VALUES)
+
+
+@pytest.mark.parametrize(
+    ("voltage", "expected"),
+    [
+        pytest.param([1.0, 2.0, 4.0], [0.5, 1.5, 1.0], id="uneven spacing"),
+        pytest.param([4.0, 2.0, 1.0], [1.0, 1.5, 0.5], id="falling voltage"),
+        pytest.param([1.0, 1.0, 1.0], [0.0, 0.0, 0.0], id="stationary"),
+        pytest.param([3.0], [1.0], id="single record"),
+        pytest.param([], [], id="empty"),
+    ],
+)
+def test_record_dv(voltage: list[float], expected: list[float]) -> None:
+    np.testing.assert_allclose(signal._record_dv(voltage), expected)
+
+
+def test_record_dv_spans_sum_to_range() -> None:
+    """The spans of a monotonic sweep add up to its total range."""
+    voltage = np.sort(np.random.default_rng(0).uniform(3.0, 4.0, 40))
+    assert signal._record_dv(voltage).sum() == pytest.approx(voltage[-1] - voltage[0])
