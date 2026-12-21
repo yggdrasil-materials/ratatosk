@@ -3763,7 +3763,20 @@ def evaluate(
 # ---------------------------------------------------------------------------
 
 
-def _cpu_budget(n_jobs):
+def _cpu_budget(n_jobs: int | None) -> int:
+    """
+    Decide how many processes the fitting may use, before memory is considered.
+
+    Parameters
+    ----------
+    n_jobs : int | None
+        The caller's choice; every core but one when None.
+
+    Returns
+    -------
+    int
+        At least one.
+    """
     if n_jobs is not None:
         return max(1, int(n_jobs))
     return max(1, (os.cpu_count() or 2) - 1)

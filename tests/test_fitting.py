@@ -1108,3 +1108,12 @@ def test_evaluate_nothing() -> None:
     curves = fitting.evaluate({}, GRID)
     assert list(curves) == ["total"]
     assert not curves["total"].any()
+
+
+def test_cpu_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert fitting._cpu_budget(4) == 4
+    assert fitting._cpu_budget(0) == 1
+    monkeypatch.setattr(fitting.os, "cpu_count", lambda: 8)
+    assert fitting._cpu_budget(None) == 7
+    monkeypatch.setattr(fitting.os, "cpu_count", lambda: None)
+    assert fitting._cpu_budget(None) == 1
