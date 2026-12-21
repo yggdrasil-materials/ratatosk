@@ -189,3 +189,14 @@ def test_auto_pair_peaks_constraints() -> None:
         :2
     ] == (1, 1)
     assert not analyse._auto_pair_peaks(pd.DataFrame(), _ref([3.5]))
+
+
+def test_area() -> None:
+    frame = pd.DataFrame(
+        {"area_in_window": [-2.0, np.nan], "amplitude_area": [3.0, 4.0]}
+    )
+    assert analyse._area(frame).tolist()[0] == 2.0
+    assert np.isnan(analyse._area(frame).tolist()[1])
+    older = pd.DataFrame({"amplitude_area": [-3.0, "4"]})
+    assert analyse._area(older).tolist() == [3.0, 4.0]
+    assert analyse._area(frame.assign(area_in_window=np.nan)).tolist() == [3.0, 4.0]

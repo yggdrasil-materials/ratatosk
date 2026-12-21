@@ -787,11 +787,20 @@ def _auto_pair_peaks(
 CAPACITY_AREA_COLUMN = "area_in_window"
 
 
-def _area(df):
-    """The area column the capacity numbers are computed from.
+def _area(df: pd.DataFrame) -> pd.Series:
+    """
+    Read the area the capacity numbers are computed from. See ``CAPACITY_AREA_COLUMN``.
 
-    Falls back to `amplitude_area` where `area_in_window` is absent, so a
-    table written by an older build still reads.
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Fitted components, with ``area_in_window`` and ``amplitude_area``.
+
+    Returns
+    -------
+    pd.Series
+        The magnitude of ``area_in_window``, or of ``amplitude_area`` where that is absent or entirely NaN, so a table
+        written by an older build still reads.
     """
     if CAPACITY_AREA_COLUMN in getattr(df, "columns", ()):
         _a = pd.to_numeric(df[CAPACITY_AREA_COLUMN], errors="coerce")
