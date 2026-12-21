@@ -42,7 +42,7 @@ spinel systems it was measured on — see the project notes.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, SupportsFloat, TypedDict
+from typing import TYPE_CHECKING, Any, SupportsFloat, TypedDict
 
 import numpy as np
 
@@ -51,6 +51,8 @@ from .fitting import FitSpec, fit_half_cycle, fit_many
 from .style import bullet, entry, section, verdict
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     import numpy.typing as npt
 
 __all__ = [
@@ -415,8 +417,20 @@ def voltage_reconstruction(
     return out
 
 
-def closure(fit_result) -> float:
-    """Component area over curve area, from a result `fitting` already made."""
+def closure(fit_result: Mapping[str, Any]) -> float:
+    """
+    Read a fit's closure: its component area over its curve area.
+
+    Parameters
+    ----------
+    fit_result : Mapping[str, Any]
+        A result ``fitting`` already made, with ``component_area_sum`` and ``curve_area``.
+
+    Returns
+    -------
+    float
+        The closure; NaN without a positive curve area.
+    """
     curve = fit_result.get("curve_area", float("nan"))
     if not np.isfinite(curve) or curve <= 0:
         return float("nan")

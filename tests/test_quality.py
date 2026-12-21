@@ -100,3 +100,20 @@ def test_voltage_reconstruction_too_short() -> None:
     assert np.isnan(result["ape_pct"])
     assert np.isnan(result["rmse_V"])
     assert result["n"] == 0
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        pytest.param(
+            {"curve_area": 10.0, "component_area_sum": 9.0}, 0.9, id="closure"
+        ),
+        pytest.param(
+            {"curve_area": 0.0, "component_area_sum": 9.0}, float("nan"), id="no curve"
+        ),
+        pytest.param({"curve_area": 10.0}, float("nan"), id="no components"),
+        pytest.param({}, float("nan"), id="nothing"),
+    ],
+)
+def test_closure(result: dict[str, float], expected: float) -> None:
+    np.testing.assert_equal(quality.closure(result), expected)
