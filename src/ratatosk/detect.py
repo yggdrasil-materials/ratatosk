@@ -869,42 +869,68 @@ def _ensure_curve_maximum(
     return out.sort_values("voltage").reset_index(drop=True)
 
 
-def _deduplicate_peaks(peaks_df, min_separation_mV=20, primary_min_separation_mV=None):
+def _deduplicate_peaks(
+    peaks_df: pd.DataFrame,
+    min_separation_mV: float = 20,  # pylint: disable=invalid-name
+    primary_min_separation_mV: float | None = None,  # pylint: disable=invalid-name
+) -> pd.DataFrame:
     """
-    Remove peaks closer than min_separation_mV after merge.
+    Remove peaks closer than the separation rules allow after the detection passes are merged.
 
-    When both find_peaks and the second-derivative pass detect the same
-    physical feature at nearly identical voltages, this keeps the detection
-    with higher prominence and drops the duplicate. Generalises to any
-    system — LIB, NIB, or otherwise.
+    When both ``find_peaks`` and the second-derivative pass detect the same physical feature at nearly identical
+    voltages, this keeps the detection with higher prominence and drops the duplicate. Generalises to any system — LIB,
+    NIB, or otherwise.
 
-    `primary_min_separation_mV` is the wider rule applied when NEITHER peak
-    is a shoulder: `min_distance_mV`, the parameter that defines what counts
-    as two distinct peaks in the first place. The two passes each honoured
-    it internally, but a peak from the scale-free rescue pass and one from
-    the primary pass were only ever compared at the 20 mV shoulder
-    threshold. On P3 cell A cycle 10 Discharge that admitted a pair 24 mV
-    apart whose heights differ 30-fold, and the fit could not resolve them:
-    the smaller component slid onto the larger, collapsed to zero area, and
-    took a quarter of the larger peak's area and 0.074 of R2 with it. A
-    shoulder legitimately sits close to its parent and keeps the narrow
-    threshold.
+    ``primary_min_separation_mV`` is the rule applied when NEITHER peak is a shoulder: ``min_distance_mV``, the parameter
+    that defines what counts as two distinct peaks in the first place. A peak from the scale-free rescue pass and one
+    from the primary pass were once only compared at the 20 mV shoulder threshold; on P3 cell A cycle 10 Discharge that
+    admitted a pair 24 mV apart whose heights differ 30-fold, which the fit could not resolve. Two primaries are held to
+    exactly this separation, even below the shoulder threshold: taking the wider of the two rules hid a 6 mV doublet in
+    LTO cell C cycle 1 charge. A shoulder legitimately sits close to its parent and keeps the narrow threshold.
+
+    Parameters
+    ----------
+    peaks_df : pd.DataFrame
+        The merged peaks, with ``voltage`` and ``prominence`` columns and optionally ``is_shoulder``.
+    min_separation_mV : float
+        Separation below which a pair involving a shoulder (or any pair, without ``is_shoulder``) is a duplicate.
+    primary_min_separation_mV : float | None
+        Separation below which two primaries are duplicates; ``min_separation_mV`` when None or 0.
+
+    Returns
+    -------
+    pd.DataFrame
+        The surviving peaks sorted by voltage and renumbered from 1; ``peaks_df`` itself when it has fewer than two
+        rows.
     """
     if peaks_df.empty or len(peaks_df) < 2:
         return peaks_df
 
     df = peaks_df.sort_values("voltage").reset_index(drop=True)
-    min_sep_V = min_separation_mV / 1000.0 + 1e-9  # float tolerance
-    primary_sep_V = (
+    min_sep_v = min_separation_mV / 1000.0 + 1e-9  # float tolerance
+    primary_sep_v = (
         (primary_min_separation_mV / 1000.0 + 1e-9)
         if primary_min_separation_mV
-        else min_sep_V
+        else min_sep_v
     )
 
-    def _sep(i, j):
+    def _sep(i: int, j: int) -> float:
+        """
+        Separation that rows ``i`` and ``j`` must keep.
+
+        Parameters
+        ----------
+        i, j : int
+            Row positions in the sorted table.
+
+        Returns
+        -------
+        float
+            The separation in volts.
+        """
         # TWO PRIMARIES ARE SEPARATED BY `min_distance_mV`, FULL STOP.
         #
-        # This was `max(min_sep_V, primary_sep_V)`, and the reasoning behind
+        # This was `max(min_sep_v, primary_sep_v)`, and the reasoning behind
         # it was sound while `min_distance_mV` was 30 mV on every profile:
         # a primary pair should not be held to the NARROW shoulder rule, so
         # take the wider of the two. The moment a profile asks for a
@@ -922,16 +948,19 @@ def _deduplicate_peaks(peaks_df, min_separation_mV=20, primary_min_separation_mV
         # 17.8 — a lineshape parameter standing in for a peak. That is the
         # doublet that has been invisible to the pipeline since 1.8.7.
         #
-        # `min_sep_V` still governs any pair involving a shoulder, which is
+        # `min_sep_v` still governs any pair involving a shoulder, which is
         # what it was written for: a shoulder legitimately sits close to its
         # parent, and the 20 mV rule stops the second-derivative pass
         # re-reporting a feature the primary pass already has.
-        if "is_shoulder" in df.columns and not (
-            bool(df.loc[i, "is_shoulder"]) or bool(df.loc[j, "is_shoulder"])
-        ):
-            return primary_sep_V
-        return min_sep_V
+        if shoulder is not None and not (shoulder[i] or shoulder[j]):
+            return primary_sep_v
+        return min_sep_v
 
+    volts = df["voltage"].to_numpy(float)
+    prominence = df["prominence"].to_numpy(float)
+    shoulder = (
+        [bool(x) for x in df["is_shoulder"]] if "is_shoulder" in df.columns else None
+    )
     keep = [True] * len(df)
     for i in range(len(df) - 1):
         if not keep[i]:
@@ -939,16 +968,14 @@ def _deduplicate_peaks(peaks_df, min_separation_mV=20, primary_min_separation_mV
         for j in range(i + 1, len(df)):
             if not keep[j]:
                 continue
-            if df.loc[j, "voltage"] - df.loc[i, "voltage"] < _sep(i, j):
+            if volts[j] - volts[i] < _sep(i, j):
                 # Too close — drop lower prominence
-                if df.loc[i, "prominence"] >= df.loc[j, "prominence"]:
+                if prominence[i] >= prominence[j]:
                     keep[j] = False
                 else:
                     keep[i] = False
                     break
-            elif df.loc[j, "voltage"] - df.loc[i, "voltage"] >= max(
-                min_sep_V, primary_sep_V
-            ):
+            elif volts[j] - volts[i] >= max(min_sep_v, primary_sep_v):
                 # Past the WIDEST threshold any later pair could use, so
                 # nothing further can be a duplicate of i. Breaking on the
                 # pair's own threshold would skip a non-shoulder pair that

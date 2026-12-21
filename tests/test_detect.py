@@ -274,3 +274,70 @@ def test_ensure_curve_maximum_unchanged(signal: np.ndarray | None) -> None:
         detect._ensure_curve_maximum(peaks, VOLTAGE, signal, min_distance_mV=30.0)
         is peaks
     )
+
+
+def test_deduplicate_peaks_keeps_more_prominent() -> None:
+    peaks = _peak_table(
+        {"voltage": 3.51, "prominence": 5.0, "is_shoulder": True},
+        {"voltage": 3.50, "prominence": 9.0},
+        {"voltage": 3.80, "prominence": 1.0},
+    )
+    out = detect._deduplicate_peaks(peaks)
+    assert out["voltage"].tolist() == pytest.approx([3.50, 3.80])
+    assert out["peak_id"].tolist() == [1, 2]
+
+
+def test_deduplicate_peaks_later_more_prominent() -> None:
+    """When the higher-voltage peak of a pair is the more prominent, the lower one goes."""
+    peaks = _peak_table(
+        {"voltage": 3.50, "prominence": 1.0}, {"voltage": 3.51, "prominence": 9.0}
+    )
+    assert detect._deduplicate_peaks(peaks)["voltage"].tolist() == pytest.approx([3.51])
+
+
+def test_deduplicate_peaks_primary_separation() -> None:
+    """Two primaries are held to the primary rule, wider or narrower than the shoulder rule."""
+    pair = _peak_table(
+        {"voltage": 3.500, "prominence": 9.0}, {"voltage": 3.524, "prominence": 1.0}
+    )
+    assert len(detect._deduplicate_peaks(pair)) == 2
+    assert len(detect._deduplicate_peaks(pair, primary_min_separation_mV=30)) == 1
+    doublet = _peak_table(
+        {"voltage": 3.500, "prominence": 9.0}, {"voltage": 3.506, "prominence": 7.0}
+    )
+    assert len(detect._deduplicate_peaks(doublet)) == 1
+    assert len(detect._deduplicate_peaks(doublet, primary_min_separation_mV=3)) == 2
+
+
+def test_deduplicate_peaks_shoulder_keeps_narrow_rule() -> None:
+    peaks = _peak_table(
+        {"voltage": 3.500, "prominence": 9.0},
+        {"voltage": 3.524, "prominence": 1.0, "is_shoulder": True},
+    )
+    assert len(detect._deduplicate_peaks(peaks, primary_min_separation_mV=30)) == 2
+
+
+def test_deduplicate_peaks_without_shoulder_column() -> None:
+    peaks = _peak_table(
+        {"voltage": 3.500, "prominence": 9.0}, {"voltage": 3.524, "prominence": 1.0}
+    )
+    peaks = peaks.drop(columns="is_shoulder")
+    assert len(detect._deduplicate_peaks(peaks, primary_min_separation_mV=30)) == 2
+
+
+def test_deduplicate_peaks_scans_past_near_shoulder() -> None:
+    """A primary pair beyond a nearer shoulder is still compared."""
+    peaks = _peak_table(
+        {"voltage": 3.500, "prominence": 9.0},
+        {"voltage": 3.525, "prominence": 1.0, "is_shoulder": True},
+        {"voltage": 3.528, "prominence": 2.0},
+    )
+    out = detect._deduplicate_peaks(peaks, primary_min_separation_mV=40)
+    assert out["voltage"].tolist() == pytest.approx([3.500, 3.525])
+
+
+def test_deduplicate_peaks_small_tables() -> None:
+    single = _peak_table({"voltage": 3.5})
+    assert detect._deduplicate_peaks(single) is single
+    empty = pd.DataFrame()
+    assert detect._deduplicate_peaks(empty) is empty
