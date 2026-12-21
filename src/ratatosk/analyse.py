@@ -12,9 +12,9 @@ This module does four things, and one of them is new.
     coherence_audit      does each peak move like a redox feature?
     integrity            NEW: what the reversed charge in a half-cycle means
 
-What the mechanism classification is for
-----------------------------------------
-1.8.x had one number, `f_wrong_sign` — the share of |dQ/dV| carried by points
+Notes
+-----
+**What the mechanism classification is for.** 1.8.x had one number, `f_wrong_sign` — the share of |dQ/dV| carried by points
 of the wrong sign — and used it as a gate. It conflated three unrelated things:
 
     at a redox plateau, at full current, every cycle      a two-phase feature
@@ -69,6 +69,8 @@ straight line, and `detect.choose_reference_cycle` can be handed the callable
 `integrity_report` returns.
 """
 
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -82,7 +84,7 @@ from loguru import logger
 # The one definition of "this half-cycle is unfinished", shared with the
 # cycling tables so the fit and the headline metrics omit the same thing.
 from scipy.optimize import linear_sum_assignment
-from scipy.special import erf
+from scipy.special import erf  # pylint: disable=no-name-in-module
 
 from .quality import PARTITION_DETERMINED_BELOW, UNATTRIBUTED_QUALIFIED_ABOVE
 from .style import CAPACITY_COLUMN_ALIASES, bullet, entry, section, verdict
