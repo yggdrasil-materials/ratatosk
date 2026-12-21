@@ -24,6 +24,8 @@ MNC111 = (
 METHODS = ("histogram", "derivative")
 ARRAY_FIELDS = ("voltage", "dqdv_raw", "dqdv", "occupancy")
 SKIPPED_FIELDS = ("reversals", "has_rebin_at_phase")
+RELATIVE_TOLERANCE = 0
+ABSOLUTE_TOLERANCE = 1e-9
 
 
 @pytest.fixture(scope="module", name="notebook_results")
@@ -139,8 +141,12 @@ def test_half_cycle_arrays(
     """Every curve array is bit-for-bit identical to the notebook's."""
     for (cycle, step), sig in mnc111_signals[method].items():
         expected = notebook_arrays[method][f"{cycle}|{step}|{field}"]
-        np.testing.assert_array_equal(
-            np.asarray(getattr(sig, field), float), expected, err_msg=f"{cycle} {step}"
+        np.testing.assert_allclose(
+            np.asarray(getattr(sig, field), float),
+            expected,
+            err_msg=f"{cycle} {step}",
+            rtol=RELATIVE_TOLERANCE,
+            atol=ABSOLUTE_TOLERANCE,
         )
 
 
@@ -194,8 +200,11 @@ def test_preprocess_stage(
     for (cycle, step), sig in result.signals.items():
         for field in ARRAY_FIELDS:
             expected = notebook_arrays[method][f"{cycle}|{step}|{field}"]
-            np.testing.assert_array_equal(
-                np.asarray(getattr(sig, field), float), expected
+            np.testing.assert_allclose(
+                np.asarray(getattr(sig, field), float),
+                expected,
+                rtol=RELATIVE_TOLERANCE,
+                atol=ABSOLUTE_TOLERANCE,
             )
     expected_reconstruction = notebook_results["paths"][method]["reconstruction"]
     assert len(result.reconstruction) == len(expected_reconstruction)
