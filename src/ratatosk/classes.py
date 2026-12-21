@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from functools import partial
+import hashlib
+import re
+from enum import Enum
 from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -13,13 +15,14 @@ if TYPE_CHECKING:
     from pydantic_settings.sources import InitSettingsSource
 
 import numpy as np
-
-# import numpy.typing as npt
 import pandas as pd
 import yaml
 
+# import numpy.typing as npt
+from loguru import logger
+
 # from loguru import logger
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 from pydantic_settings import (  # pylint: disable=ungrouped-imports
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -29,6 +32,8 @@ from pydantic_settings import (  # pylint: disable=ungrouped-imports
 
 import ratatosk
 
+# pylint: disable=too-many-lines
+
 DEFAULT_CONFIG = Path(str(files(ratatosk) / "default_config.yaml"))
 DEFAULT_DATA_DICTIONARY = Path(str(files(ratatosk) / "default_dictionary.yaml"))
 # We use a consistent ConfigDict across all classes
@@ -37,6 +42,13 @@ MODEL_CONFIG = ConfigDict(
     arbitrary_types_allowed=True,
     validate_assignment=True,
     str_strip_whitespace=True,
+)
+
+# Regular expression which matches one or two letter symbols used in composition
+ELEMENTS = re.compile(
+    r"(?:A[cglmrstu]|B[aehikr]?|C[adeflmnorsu]?|D[bsy]|E[rsu]|F[elmr]?|G[ade]"
+    r"|H[efgos]?|I[nr]?|Kr?|L[airuv]|M[cdgnot]|N[abdehiop]?|O[gs]?|P[abdmortu]?"
+    r"|R[abefghnu]|S[bcegimnr]?|T[abcehilms]|U|V|W|Xe|Yb?|Z[nr])(?![a-z])"
 )
 
 # pylint: disable=protected-access
@@ -63,6 +75,13 @@ def load_default_yaml(
     resource = files(ratatosk).joinpath(yaml_file)
     data = yaml.safe_load(resource.read_text(encoding=encoding))
     return data or {}
+
+
+class CounterMetalDensity(float, Enum):
+    """Density (g/cm3) of the counter electrode metals."""
+
+    Li = 0.534  # pylint: disable=invalid-name
+    Na = 0.971  # pylint: disable=invalid-name
 
 
 class DefaultYamlSource(PydanticBaseSettingsSource):
@@ -131,7 +150,7 @@ class TerminalTrim(BaseModel):
     """A class for type-checking the `terminal_trim` options."""
 
     model_config = MODEL_CONFIG
-    run: bool = Field(default=True, description="Whether to trim half-cycles.")
+    run: bool = Field(default=False, description="Whether to trim half-cycles.")
     fixed_mv: float = Field(default=75.0, description="Fixed mV to trim by.")
     factor: float = Field(default=1.4, description="???")
     max_fraction: float = Field(default=0.1, description="???")
@@ -295,7 +314,7 @@ class Electrode(BaseModel):
     model_config = MODEL_CONFIG
     area_cm2: float | None = Field(default=None, description="Electrode area in cm2.")
     diameter_mm: float | None = Field(
-        default=None, description="Electrode diameter in mm."
+        default=12.0, description="Electrode diameter in mm."
     )
     type: str | None = Field(
         default="Positive",
@@ -312,9 +331,18 @@ class CounterElectrode(BaseModel):
         default=None,
         description="Whether the Counter Electrode features were measured.",
     )
-    metal: str | None = Field(
-        default=None, description="Metal type of counter electrode."
+    diameter_mm: float | None = Field(
+        default=16.0, description="Electrode diameter in mm."
     )
+    thickness_mm: float | None = Field(
+        default=0.5, description="Electrode diameter in mm."
+    )
+    metal: str | None = Field(
+        default=None,
+        description="Metal type of counter electrode.",
+        pattern=r"Li|Na",
+    )
+    metal_density: float | None = Field(default=None, description="Metal density.")
     metal_source: str | None = Field(
         default="assumed",
         description="Source of metal type of counter electrode (default is 'assumed').",
@@ -365,65 +393,33 @@ class Parameters(BaseSettings):
         validate_assignment=True,
         str_strip_whitespace=True,
     )
-
-    # Attributes are listed alphabetically to facilitate discovery, please maintain this when adding new attributes.
-    active: Active = Field(
-        default_factory=Active, description="Active configuration options."
-    )
-    anode_labels_swapped: bool = Field(
-        default=False, description="Anode labels swapped."
-    )
     base_dir: Path = Field(default=Path("./"), description="Base directory.")
-    barcode: str | None = Field(
-        default=None, description="Barcode (typically mirrors the filename)."
+    output_dir: Path = Field(
+        default=Path("./output/"),
+        description="Path to save the output to, default is './output/'.",
     )
-
-    battery_chemistry: str | None = Field(
-        default=None, description="Battery chemistry."
-    )
-    blend: list[float] = Field(default=[80.0, 10.0, 10.0], description="Blend.")
-    cell_id: str | None = Field(default=None, description="Cell ID.")
-    charge_current_a_from_file: float | None = Field(
-        default=None, description="Charge current A from file."
-    )
-    charge_rate_c: float | None = Field(
-        default=None, description="Charge rate current."
-    )
-
-    composition: str | None = Field(default=None, description="Composition.")
-    counter_electrode: CounterElectrode = Field(
-        default_factory=CounterElectrode,
-        description="Counter electrode configuration options.",
-    )
+    log_level: str = Field(default="info", description="Log level")
     cores: int = Field(
         default=2, description="Cores to run optimisation on in parallel."
+    )
+    file_ext: str = Field(
+        default="xlsx", description="File extension of battery monitoring results."
+    )
+    blend: list[float] = Field(
+        default_factory=lambda: [80.0, 10.0, 10.0], title="Blend."
+    )
+    composition: str | None = Field(default=None, description="Battery composition.")
+    counter_electrode: CounterElectrode = Field(
+        default_factory=CounterElectrode, description="Counter electrode."
     )
     cycling_verbose: bool = Field(
         default=True, description="How much of the cycling is reported."
     )
-    dead_cell: DeadCell = Field(
-        default_factory=DeadCell, description="Dead cell configuration options."
-    )
-    discharge_current_a_from_file: float | None = Field(
-        default=None, description="Discharge current A from file."
-    )
-    dqdv: DqDv = Field(default_factory=DqDv, description="dq/dv configuration options.")
-    file_ext: str = Field(
-        default="xlsx", description="File extension of battery monitoring results."
-    )
-    edge_exclusion_mv: float | None = Field(
-        default=50, description="Edge exclusion in mV."
-    )
-
-    electrode: Electrode = Field(
-        default_factory=Electrode, description="Electrode attributes."
+    electrode: Electrode | None = Field(
+        default_factory=Electrode, title="Electrode data.", description="FIXME"
     )
     electrolyte: Electrolyte = Field(
         default_factory=Electrolyte, description="Electrolyte composition."
-    )
-    fit_unresolved: bool = Field(
-        default=True,
-        description="Fit a dataset whose reference cycle says its peaks are not resolvable.",
     )
     figure: Figure = Field(
         default_factory=Figure, description="Figure plotting options."
@@ -432,17 +428,10 @@ class Parameters(BaseSettings):
         default=[1, 5, 10, 20, 30, 40, 50],
         description="Key cycles to summarise and plot.",
     )
-    log_level: str = Field(default="info", description="Log level")
-    output_dir: Path = Field(
-        default=Path("./output/"),
-        description="Path to save the output to, default is './output/'.",
-    )
     max_cycle: int | None = Field(
         default=None,
         description="Cap the analysis at the given cycle, default is 'None' which includes all cycles.",
     )
-    peak: Peak = Field(default_factory=Peak, description="Peak fitting options.")
-    polyorder: int = Field(default=3, description="Polyorder.")
     power_energy_analysis: bool = Field(
         default=True, description="Whether to run power energy analysis."
     )
@@ -450,40 +439,17 @@ class Parameters(BaseSettings):
         default=3,
         description="Which cycle the preprocessing quality control figure shows raw against.",
     )
-    rebin_width_mv: str | int | None = Field(
-        default="auto", description="Rebin width, either 'auto' or an integer."
-    )
     reference_cycle: int = Field(default=2, description="Reference cycle.")
     run_peak_fitting: bool = Field(
         default=True, description="Whether to fit the dQ/dV peaks."
-    )
-    second_smooth_window: str | int | None = Field(
-        default="auto",
-        description="Second order smoothing window, either 'auto' or an integer.",
     )
     separator_type: str | None = Field(default=None, description="Separator type.")
     shoulder_detection: bool = Field(
         default=True, description="Whether to enable shoulder detection."
     )
-    smoothing_window: str | int | None = Field(
-        default="auto", description="Smoothing window, either 'auto' or an integer."
-    )
-    spike: Spike = Field(
-        default_factory=Spike, description="Spike configuration options."
-    )
-    stop_fitting_at_death: bool = Field(
-        default=True,
-        description="Stop fitting once the cell has stopped delivering charge.",
-    )
-    terminal_trim: TerminalTrim = Field(
-        default_factory=TerminalTrim,
-        description="Terminal trimming configuration options.",
-    )
     termination: Termination = Field(
         default_factory=Termination, description="Termination configuration options."
     )
-    test_start_date: str | None = Field(default=None, description="Test start date")
-
     theoretical_capacity: TheoreticalCapacity = Field(
         default_factory=TheoreticalCapacity,
         description="Theoretical capacity configuration options.",
@@ -492,22 +458,69 @@ class Parameters(BaseSettings):
         default_factory=TheoreticalCharge,
         description="Theoretical charge configuration options.",
     )
-    total_electrode_coating_mg: float | None = Field(
-        default=None, description="Total electrode coating in mg"
-    )
-    total_loading_mg_cm2: float | None = Field(
-        default=None, description="Total loading in mg/cm2"
-    )
-
     tracking_tolerance_mv: float = Field(
         default=80.0, description="Tracking tolerance in mV."
-    )
-    voltage: Voltage = Field(
-        default_factory=Voltage, description="Voltage configuration options."
     )
 
     # Used to select the YAML source, not as an application setting.
     config_file: Path | None = Field(default=None, exclude=True)
+
+    def model_post_init(self, context, /) -> None:  # noqa: ARG002, pylint: disable=used-before-assignment
+        """
+        Derive attributes from the data.
+
+        Parameters
+        ----------
+        context : Any
+            Context.
+        """
+        self.electrode.area_cm2 = (self.electrode.diameter_mm / 20) ** 2 * np.pi
+        self.counter_electrode.measured = self.counter_electrode is not None
+        if (
+            not self.counter_electrode.measured
+            and self.counter_electrode.metal is not None
+        ):
+            self.counter_electrode.mass_mg = (
+                np.pi
+                * (self.counter_electrode.diameter_mm / 20)
+                ** 2  # area cm2 (mm -> cm radius)
+                * (self.counter_electrode.thickness_mm / 10)  # thickness cm
+                * CounterMetalDensity[self.counter_electrode.metal]  # g/cm3
+                * 1000  # g -> mg
+            )
+
+    @field_validator("composition")
+    @classmethod
+    def check_composition(cls, composition: str | None) -> str | None:
+        """
+        Validate the composition.
+
+        This is used in preference over the `Field(..., pattern=ELEMENTS)` parameter as it allows a more explicit
+        message that the composition is invalid. Using `Field(..., pattern=ELEMENTS)` would require anchoring the regex
+        (encapsulating in `^...$`) and would simply read `Strings should match pattern...` which users may find
+        confusing.
+
+        Parameters
+        ----------
+        composition : str, optional
+            Composition to be checked.
+
+        Returns
+        -------
+        str | None
+            Returns the `composition` if it is a valid combination of periodic elements or `None`.
+
+        Raises
+        ------
+        ValueError
+            If the `composition` is not made of valid periodic elements.
+        """
+        if composition is None:
+            return composition
+        if not is_composition_valid(composition):
+            error_msg = f"Invalid composition: {composition!r}"
+            raise ValueError(error_msg)
+        return composition
 
     @classmethod
     def settings_customise_sources(
@@ -563,6 +576,13 @@ class FileStructures(BaseSettings):
     # values easy
     neware: dict[str, Any] | None = Field(
         default=None, description="Neware data dictionary."
+    )
+    specific_capacity_library: dict[str, dict[str, float | str | list[str]]] | None = (
+        Field(
+            default=None,
+            title="Specific capacity library",
+            description="Derived from Ratatosks `default_dictionary.yaml`.",
+        )
     )
     # Used to select the YAML source, not as an application setting.
     config_file: Path | None = Field(
@@ -627,8 +647,11 @@ class Dataset(BaseModel):
     """
 
     model_config = MODEL_CONFIG
-    name: Path | str = Field(description="Filename data is derived from.")
+    name: Path = Field(description="Filename data is derived from.")
     df: pd.DataFrame = Field(description="Dataframe of battery charge cycle data.")
+    clean_df: pd.DataFrame | None = Field(
+        default=None, description="Cleaned dataframe of battery charge cycle data."
+    )
     meta: dict = Field(
         default={}, description="Metadata on the battery charging cycle."
     )
@@ -639,22 +662,14 @@ class Dataset(BaseModel):
     labels_swapped: bool = Field(
         default=False, description="Whether electrode labels have been swapped or not."
     )
-    source_path: str | Path = Field(description="Path to the original file.")
+    source_path: Path = Field(description="Path to the original file.")
     source_sha256: str = Field(
         default="", description="SHA256 checksum of the original file."
     )
-    active_loading_mg_cm2: float | None = Field(
-        default=None, description="Active loading in milligrams/cm^2."
+    active: Active | None = Field(
+        default_factory=Active, title="Active parameters", description="FIXME"
     )
-    active_fraction: float | None = Field(default=None, title="Active fraction.")
-    active_material_mass_mg: float | None = Field(
-        default=None, title="Active material mass in mg"
-    )
-    barcode: str | None = Field(default=None, title="Barcode derived from filename.")
     battery_chemistry: str | None = Field(default=None, title="Battery chemistry.")
-    blend: list[float] = Field(
-        default_factory=lambda: [80.0, 10.0, 10.0], title="Blend."
-    )
     cell_id: str | None = Field(default=None, title="Cell ID.")
     charge_current_a_from_file: float | None = Field(
         default=None, description="Charge current from file."
@@ -663,9 +678,61 @@ class Dataset(BaseModel):
         default=None, description="Charge rate current."
     )
     composition: str | None = Field(default=None, description="Battery composition.")
-    counter_electrode: CounterElectrode = Field(
-        default_factory=CounterElectrode, description="Counter electrode."
+    cycle_count: int | None = Field(default=None, description="Cycle count.")
+    dead_cell: DeadCell = Field(
+        default_factory=DeadCell, description="Dead cell configuration options."
     )
+    discharge_current_a_from_file: float | None = Field(
+        default=None, description="Discharge current A from file."
+    )
+    dqdv: DqDv = Field(default_factory=DqDv, description="dq/dv configuration options.")
+    edge_exclusion_mv: float | None = Field(
+        default=50, description="Edge exclusion in mV."
+    )
+    fit_unresolved: bool = Field(
+        default=True,
+        description="Fit a dataset whose reference cycle says its peaks are not resolvable.",
+    )
+    peak: Peak = Field(default_factory=Peak, description="Peak fitting options.")
+    polyorder: int = Field(default=3, description="Polyorder.")
+    rebin_width_mv: str | int | None = Field(
+        default="auto", description="Rebin width, either 'auto' or an integer."
+    )
+    second_smooth_window: str | int | None = Field(
+        default="auto",
+        description="Second order smoothing window, either 'auto' or an integer.",
+    )
+    smoothing_window: str | int | None = Field(
+        default="auto", description="Smoothing window, either 'auto' or an integer."
+    )
+    spike: Spike = Field(
+        default_factory=Spike, description="Spike configuration options."
+    )
+    stop_fitting_at_death: bool = Field(
+        default=True,
+        description="Stop fitting once the cell has stopped delivering charge.",
+    )
+    terminal_trim: TerminalTrim = Field(
+        default_factory=TerminalTrim,
+        description="Terminal trimming configuration options.",
+    )
+    test_start_date: str | None = Field(default=None, description="Test start date")
+
+    theoretical_capacity: TheoreticalCapacity = Field(
+        default_factory=TheoreticalCapacity,
+        description="Theoretical capacity configuration options.",
+    )
+    theoretical_charge: TheoreticalCharge = Field(
+        default_factory=TheoreticalCharge,
+        description="Theoretical charge configuration options.",
+    )
+    total_electrode_coating_mg: float | None = Field(
+        default=None, description="Total electrode coating in mg"
+    )
+    total_loading_mg_cm2: float | None = Field(
+        default=None, description="Total loading in mg/cm2"
+    )
+    voltage: Voltage = Field(default_factory=Voltage, title="Voltage")
     voltage_envelope: VoltageEnvelope = Field(
         default_factory=VoltageEnvelope, title="Voltage envelope."
     )
@@ -681,149 +748,208 @@ class Dataset(BaseModel):
     _step_direction_fn: Callable = PrivateAttr()
     _capacity_fn: Callable = PrivateAttr()
     _record_spacing_mv_fn: Callable = PrivateAttr()
+    _half_cycle_cache: dict[tuple[int, str], pd.DataFrame] | None = PrivateAttr(
+        default=None
+    )
+
+    _required_cols = ("Voltage", "Cycle", "Step", "dQ/dV")
 
     def model_post_init(self, context, /) -> None:  # noqa: ARG002
         """
-        Setup partial functions for private attributes.
+        Derive attributes from the data and bind the processing functions to this dataset.
+
+        The checksum, cleaned dataframe and half-cycle mapping are calculated once. The private attributes (`_clean_fn`,
+        `_half_cycles_fn`, `_extract_cycle_step_fn`, ...) are thin wrappers that call the module-level dataframe-based
+        functions with this dataset's data, so those functions can also be used and tested on plain dataframes.
 
         Parameters
         ----------
         context : Any
             Context.
         """
-        self._clean_fn = partial(clean, self)
-        self._half_cycles_fn = partial(half_cycles, self)
-        self._extract_cycle_step_fn = partial(extract_cycle_step, self)
-        self._half_cycle_keys_fn = partial(half_cycle_keys, self)
-        self._step_direction_fn = partial(step_direction, self)
-        self._capacity_fn = partial(capacity, self)
-        self._record_spacing_mv_fn = partial(record_spacing_mv, self)
+        self.source_sha256 = file_sha256(self.source_path)
+        self.clean_df = clean(df=self.df, required_cols=self._required_cols)
+        self._half_cycle_cache = half_cycles(self.clean_df)
+        # Thin wrappers binding this dataset's data to the dataframe-based functions.
+        self._clean_fn = lambda: self.clean_df
+        self._half_cycles_fn = lambda: self._half_cycle_cache
+        self._extract_cycle_step_fn = lambda cycle, step: extract_cycle_step(
+            self._half_cycle_cache, cycle, step, columns=self.clean_df.columns
+        )
+        self._half_cycle_keys_fn = lambda: half_cycle_keys(self._half_cycle_cache)
+        self._step_direction_fn = lambda cycle, step: step_direction(
+            self._extract_cycle_step_fn(cycle, step), step, self.labels_swapped
+        )
+        self._capacity_fn = lambda cycle, step: capacity(
+            self._extract_cycle_step_fn(cycle, step), step
+        )
+        self._record_spacing_mv_fn = lambda step=None: record_spacing_mv(
+            self._half_cycle_cache, step
+        )
+        logger.info(f"[{self.name}] Dataset cleaned.")
+        self.theoretical_capacity = self.parameters.theoretical_capacity
+        self.theoretical_charge = self.parameters.theoretical_charge
+        self.active.material_mass_mg = self.meta.get("active_material_mass_mg")
+        self.voltage.limit_lower_v_from_file = self.meta.get("voltage_lower_V")
+        self.voltage.limit_upper_v_from_file = self.meta.get("voltage_upper_V")
+        self.cycle_count = self.meta.get("cycle_count")
 
-    _required_cols = ("Voltage", "Cycle", "Step", "dQ/dV")
+    @field_validator("composition")
+    @classmethod
+    def check_composition(cls, composition: str | None) -> str | None:
+        """
+        Validate the composition.
+
+        This is used in preference over the `Field(..., pattern=ELEMENTS)` parameter as it allows a more explicit
+        message that the composition is invalid. Using `Field(..., pattern=ELEMENTS)` would require anchoring the regex
+        (encapsulating in `^...$`) and would simply read `Strings should match pattern...` which users may find
+        confusing.
+
+        Parameters
+        ----------
+        composition : str, optional
+            Composition to be checked.
+
+        Returns
+        -------
+        str | None
+            Returns the `composition` if it is a valid combination of periodic elements or `None`.
+
+        Raises
+        ------
+        ValueError
+            If the `composition` is not made of valid periodic elements.
+        """
+        if composition is None:
+            error_msg = f"Composition is missing : {composition!r}"
+            raise ValueError(error_msg)
+        if not is_composition_valid(composition):
+            error_msg = f"Invalid composition : {composition!r}"
+            raise ValueError(error_msg)
+        return composition
 
 
-def clean(ds: Dataset) -> pd.DataFrame:
+def clean(df: pd.DataFrame, required_cols: list[str] | set[str]) -> pd.DataFrame:
     """
     Return rows that have values for the required columns.
 
     Parameters
     ----------
-    ds : Dataset
-        Dataset whose dataframe will be filtered.
+    df : pandas.DataFrame
+        Dataframe to be filtered.
+    required_cols : list[str] | set[str]
+        Columns that must not be missing. Columns absent from `df` are ignored.
 
     Returns
     -------
     pandas.DataFrame
-        Rows from `ds.df` with no missing values in the required columns
-        that are present in the dataframe. The result is cached on `ds`.
+        Rows from `df` with no missing values in the required columns.
     """
-    cached = ds.__dict__.get("_clean_cache")
-    if cached is None:
-        cols = [c for c in ds._required_cols if c in ds.df.columns]
-        cached = ds.df.dropna(subset=cols)
-        ds.__dict__["_clean_cache"] = cached
-    return cached
+    cols = [c for c in required_cols if c in df.columns]
+    return df.dropna(subset=cols)
 
 
-def half_cycles(ds: Dataset) -> dict[tuple[int, str], pd.DataFrame]:
+def half_cycles(df: pd.DataFrame) -> dict[tuple[int, str], pd.DataFrame]:
     """
-    Return half-cycle dataframes keyed by cycle and step.
+    Split a dataframe into half-cycle dataframes keyed by cycle and step.
 
     Parameters
     ----------
-    ds : Dataset
-        Dataset to group by cycle and step.
+    df : pandas.DataFrame
+        Cleaned dataframe with `Cycle` and `Step` columns.
 
     Returns
     -------
     dict[tuple[int, str], pandas.DataFrame]
-        Mapping from `(cycle, step)` pairs to dataframes. Each dataframe
-        preserves the row order from the cleaned source dataframe. The
-        mapping is cached on `ds`.
+        Mapping from `(cycle, step)` pairs to dataframes, sorted by cycle then step. Each dataframe preserves the
+        acquisition (row) order of `df`. Empty if `df` lacks either the `Cycle` or `Step` column.
     """
-    cached = ds.__dict__.get("_half_cycle_cache")
-    if cached is None:
-        f = ds._clean_fn()
-        if not {"Cycle", "Step"} <= set(f.columns):
-            cached = {}
-        else:
-            cached = {
-                (int(c), str(s)): d
-                for (c, s), d in f.groupby(["Cycle", "Step"], sort=True)
-            }
-        ds.__dict__["_half_cycle_cache"] = cached
-    return cached
+    if not {"Cycle", "Step"} <= set(df.columns):
+        return {}
+    return {
+        (int(c), str(s)): d for (c, s), d in df.groupby(["Cycle", "Step"], sort=True)
+    }
 
 
-def extract_cycle_step(ds: Dataset, cycle: int, step: str) -> pd.DataFrame:
+def extract_cycle_step(
+    half_cycles: dict[tuple[int, str], pd.DataFrame],  # pylint: disable=redefined-outer-name
+    cycle: int,
+    step: str,
+    columns: pd.Index | list[str] | None = None,
+) -> pd.DataFrame:
     """
     Return the data for one cycle and step.
 
     Parameters
     ----------
-    ds : Dataset
-        Dataset to retrieve data from.
+    half_cycles : dict[tuple[int, str], pandas.DataFrame]
+        Half-cycle mapping as returned by `half_cycles()`.
     cycle : int
         Cycle number.
     step : str
         Step label, such as `"Charge"` or `"Discharge"`.
+    columns : pandas.Index | list[str], optional
+        Columns for the empty dataframe returned when the pair is absent. If `None`, the columns of the first
+        half-cycle are used, or no columns if `half_cycles` is empty.
 
     Returns
     -------
     pandas.DataFrame
-        Dataframe for the requested cycle and step. If the pair is absent,
-        returns an empty dataframe with the cleaned dataframe's columns.
+        Dataframe for the requested cycle and step, or an empty dataframe with `columns` if the pair is absent.
     """
-    return ds._half_cycles_fn().get(
-        (int(cycle), str(step)),
-        ds._clean_fn().iloc[:0],
-    )
+    key = (int(cycle), str(step))
+    if key in half_cycles:
+        return half_cycles[key]
+    if columns is None:
+        columns = next(iter(half_cycles.values())).columns if half_cycles else []
+    return pd.DataFrame(columns=columns)
 
 
-def half_cycle_keys(ds: Dataset) -> list[tuple[int, str]]:
+def half_cycle_keys(
+    half_cycles: dict[tuple[int, str], pd.DataFrame],  # pylint: disable=redefined-outer-name
+) -> list[tuple[int, str]]:
     """
     Return the available cycle and step pairs.
 
     Parameters
     ----------
-    ds : Dataset
-        Dataset to inspect.
+    half_cycles : dict[tuple[int, str], pandas.DataFrame]
+        Half-cycle mapping as returned by `half_cycles()`.
 
     Returns
     -------
     list[tuple[int, str]]
-        Available `(cycle, step)` pairs in the ordering of the cached
-        half-cycle mapping.
+        Available `(cycle, step)` pairs in the ordering of `half_cycles`.
     """
-    return list(ds._half_cycles_fn())
+    return list(half_cycles)
 
 
-def step_direction(ds: Dataset, cycle: int, step: str) -> float:
+def step_direction(df: pd.DataFrame, step: str, labels_swapped: bool = False) -> float:
     """
     Determine whether voltage rises or falls during a half-cycle.
 
-    The direction is measured from the first and last finite voltage values.
-    If the net change is too small to resolve, direction is inferred from the
-    step label and adjusted when electrode labels have been swapped.
+    The direction is measured from the first and last finite voltage values. If the net change is too small to
+    resolve, direction is inferred from the step label and adjusted when electrode labels have been swapped.
 
     Parameters
     ----------
-    ds : Dataset
-        Dataset containing the half-cycle.
-    cycle : int
-        Cycle number.
+    df : pandas.DataFrame
+        Dataframe for a single half-cycle with a `Voltage` column, in acquisition order.
     step : str
-        Step label.
+        Step label of the half-cycle.
+    labels_swapped : bool
+        Whether electrode labels have been swapped, default `False`.
 
     Returns
     -------
     float
-        `1.0` if voltage rises or is inferred to rise, or `-1.0` if it
-        falls or is inferred to fall.
+        `1.0` if voltage rises or is inferred to rise, or `-1.0` if it falls or is inferred to fall.
     """
-    v = pd.to_numeric(
-        ds._extract_cycle_step_fn(cycle, step)["Voltage"], errors="coerce"
-    ).to_numpy()
+    v = (
+        pd.to_numeric(df["Voltage"], errors="coerce").to_numpy()
+        if "Voltage" in df.columns
+        else np.array([])
+    )
     v = v[np.isfinite(v)]
 
     if v.size >= 2:
@@ -832,74 +958,70 @@ def step_direction(ds: Dataset, cycle: int, step: str) -> float:
             return 1.0 if net > 0 else -1.0
 
     implied = 1.0 if str(step).lower().startswith("c") else -1.0
-    return -implied if ds.labels_swapped else implied
+    return -implied if labels_swapped else implied
 
 
-def capacity(ds: Dataset, cycle: int, step: str) -> float:
+def capacity(df: pd.DataFrame, step: str) -> float:
     """
     Calculate charge passed during a half-cycle from the cycler's counter.
 
     Parameters
     ----------
-    ds : Dataset
-        Dataset containing the half-cycle.
-    cycle : int
-        Cycle number.
+    df : pandas.DataFrame
+        Dataframe for a single half-cycle.
     step : str
-        Step label. Labels beginning with `"c"` use the charge-capacity
-        column; other labels use the discharge-capacity column.
+        Step label. Labels beginning with `"c"` use the `Charge_Capacity` column; other labels use the
+        `Discharge_Capacity` column.
 
     Returns
     -------
     float
-        Difference between the maximum and minimum finite capacity values,
-        or `nan` if the required column is absent or fewer than two finite
-        values are available.
+        Difference between the maximum and minimum finite capacity values, or `nan` if the required column is absent
+        or fewer than two finite values are available.
     """
     col = (
         "Charge_Capacity" if str(step).lower().startswith("c") else "Discharge_Capacity"
     )
-    d = ds._extract_cycle_step_fn(cycle, step)
-    if col not in d.columns:
+    if col not in df.columns:
         return float("nan")
 
-    q = pd.to_numeric(d[col], errors="coerce").to_numpy()
+    q = pd.to_numeric(df[col], errors="coerce").to_numpy()
     q = q[np.isfinite(q)]
-    return float(np.nanmax(q) - np.nanmin(q)) if q.size >= 2 else float("nan")
+    return float(np.max(q) - np.min(q)) if q.size >= 2 else float("nan")
 
 
-def record_spacing_mv(ds: Dataset, step: str | None = None) -> dict[str, float]:
+def record_spacing_mv(
+    half_cycles: dict[tuple[int, str], pd.DataFrame],  # pylint: disable=redefined-outer-name
+    step: str | None = None,
+) -> dict[str, float]:
     """
     Summarize consecutive voltage-record spacing.
 
-    Only half-cycles with at least 50 finite voltage records are included.
-    Duplicate records are counted where consecutive voltages are identical;
-    spacing statistics use only non-zero absolute voltage differences.
+    Only half-cycles with at least 50 finite voltage records are included. Duplicate records are counted where
+    consecutive voltages are identical; spacing statistics use only non-zero absolute voltage differences.
 
     Parameters
     ----------
-    ds : Dataset
-        Dataset to analyze.
+    half_cycles : dict[tuple[int, str], pandas.DataFrame]
+        Half-cycle mapping as returned by `half_cycles()`.
     step : str or None, optional
-        If provided, include only half-cycles with this step label.
-        By default, all steps are included.
+        If provided, include only half-cycles with this step label. By default, all steps are included.
 
     Returns
     -------
     dict[str, float]
-        Dictionary containing `"median_mV"`, `"min_mV"`, and
-        `"duplicate_fraction"`. If no eligible non-zero voltage
+        Dictionary containing `"median_mV"`, `"min_mV"`, and `"duplicate_fraction"`. If no eligible non-zero voltage
         differences are found, the values are `nan`.
     """
     diff_voltage, zeros, total = [], 0, 0
 
-    for cycle, _step in ds._half_cycle_keys_fn():
+    for (_cycle, _step), df in half_cycles.items():
         if step is not None and _step != step:
             continue
+        if "Voltage" not in df.columns:
+            continue
 
-        voltage = pd.to_numeric(
-            ds._extract_cycle_step_fn(cycle, _step)["Voltage"], errors="coerce"
-        ).to_numpy()
+        voltage = pd.to_numeric(df["Voltage"], errors="coerce").to_numpy()
         voltage = voltage[np.isfinite(voltage)]
         if voltage.size < 50:
             continue
@@ -924,3 +1046,68 @@ def record_spacing_mv(ds: Dataset, step: str | None = None) -> dict[str, float]:
         "min_mV": float(all_non_zero.min()),
         "duplicate_fraction": zeros / total if total else float("nan"),
     }
+
+
+def file_sha256(path: str | Path, block: int = 1 << 20) -> str:
+    """Calculate SHA256 checksum for a given file.
+
+    Parameters
+    ----------
+    path : str | Path
+        Path to file.
+    block : int
+        Block size for reading file in chunks.
+
+    Returns
+    -------
+    str
+        SHA256 checksum for the file.
+    """
+    h = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(block), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def is_composition_valid(composition: str | None) -> bool:
+    """Check if a composition consists of valid elements.
+
+    Parameters
+    ----------
+    composition : str
+        The composition string to be checked.
+
+    Returns
+    -------
+    bool
+        Logical indicator of whether the composition is a valid combination of the 118 periodic elements.
+
+    Examples
+    --------
+    >>> from ratatosk.classes import is_element_string
+    >>>
+    >>> composition = "NaMnO"
+    >>> is_element_string(composition)
+    >>>
+    >>> lots_of_compositions = ["NaMnO", "BeOCa", "CHO", "XaRgX"]
+    >>> [is_element_string(composition) for composition in lots_of_compositions]
+    """
+    if composition:
+        return ELEMENTS.search(composition) is not None
+    error_msg = (
+        "Can not check an empty composition value, you *must* specify the composition."
+    )
+    raise ValueError(error_msg)
+
+
+# def theoretical_capacity(ds: Dataset) -> None:
+#     """
+#     Derive the theoretical capacity attributes.
+
+#     Parameters
+#     ----------
+#     ds : Dataset
+#         Dataset to analyze.
+#     """
+#     ds.mah = ds.mass_

@@ -39,81 +39,83 @@ neware:
     "CC DCHG": "Discharge"
     "CCCV DChg": "Discharge"
 
-# specific_capacity_library:
-#   "LiCoO2":
-#     n : 1.0
-#     M : 97.871
-#     ion : "Li"
-#     note : "1 Li per formula unit (full extraction to CoO2)"
-#     aliases :
-#       - "lco"
-#       - "licoo2"
-#       - "lithiumcobaltoxide"
-#       - "lithiumcobaltate"
-#   "LiMn2O4":
-#     n : 1.0
-#     M : 180.812
-#     ion : "Li"
-#     note : "1 Li per formula unit (spinel 4 V plateau)"
-#     aliases :
-#       - "lmo"
-#       - "limn2o4"
-#       - "lithiummanganeseoxide"
-#       - "lithiummanganatespinel"
-#   "LiNi1/3Mn1/3Co1/3O2":
-#     n : 1.0
-#     M : 96.460
-#     ion : "Li"
-#     note : "1 Li per formula unit (full delithiation)"
-#     aliases :
-#       - "nmc111"
-#       - "ncm111"
-#       - "mnc111"
-#       - "lini13mn13co13o2"
-#       - "lini033mn033co033o2"
-#       - "lini0333mn0333co0333o2"
-#   "LiNi0.8Mn0.1Co0.1O2":
-#     n : 1.0
-#     M : 97.280
-#     ion : "Li"
-#     note : "1 Li per formula unit (full delithiation)"
-#     aliases :
-#       - "nmc811"
-#       - "ncm811"
-#       - "mnc811"
-#       - "lini08mn01co01o2"
-#   "LiCoMnO4":
-#     n : 1.0
-#     M : 184.807
-#     ion : "Li"
-#     note : "1 Li per formula unit (5 V spinel)"
-#     aliases :
-#       - "licomno4"
-#       - "lcmo"
-#       - "limncoo4"
-#   "Li4Ti5O12":
-#     n : 3.0
-#     M : 459.083
-#     ion : "Li"
-#     note : "3 Li per formula unit (8a -> 16c Ti4+/Ti3+)"
-#     aliases :
-#       - "lto"
-#       - "li4ti5o12"
-#       - "lithiumtitanate"
-#       - "lithiumtitaniumoxide"
-#   "Na0.67Ni0.33Mn0.67O2":
-#     n : 0.67
-#     M : 103.578
-#     ion : "Na"
-#     note : "0.67 Na per formula unit UNDOPED parent P3 composition — a doped sample is not this number"
-#         # NOT `Na2/3Ni1/3Mn2/3O2`: that stoichiometry is M = 103.514 and
-#         # 172.6 mAh/g and answering it with 173.4 under a formula the
-#         # operator did not write is exactly the near-match this library
-#         # refuses everywhere else. It gets no default until it is entered
-#         # here with its own arithmetic.
-#     aliases :
-#       - "nnm"
-#       - "na067ni033mn067o2"
+specific_capacity_library:
+  "LiCoO2":
+    n: 1.0
+    M: 97.871
+    ion: "Li"
+    note: "1 Li per formula unit (full extraction to CoO2)"
+    aliases:
+      - "lco"
+      - "licoo2"
+      - "lithiumcobaltoxide"
+      - "lithiumcobaltate"
+  "LiMn2O4":
+    n: 1.0
+    M: 180.812
+    ion: "Li"
+    note: "1 Li per formula unit (spinel 4 V plateau)"
+    aliases:
+      - "lmo"
+      - "limn2o4"
+      - "lithiummanganeseoxide"
+      - "lithiummanganatespinel"
+  "LiNi1/3Mn1/3Co1/3O2":
+    n: 1.0
+    M: 96.460
+    ion: "Li"
+    note: "1 Li per formula unit (full delithiation)"
+    aliases:
+      - "nmc111"
+      - "ncm111"
+      - "mnc111"
+      - "lini13mn13co13o2"
+      - "lini033mn033co033o2"
+      - "lini0333mn0333co0333o2"
+  "LiNi0.8Mn0.1Co0.1O2":
+    n: 1.0
+    M: 97.280
+    ion: "Li"
+    note: "1 Li per formula unit (full delithiation)"
+    aliases:
+      - "nmc811"
+      - "ncm811"
+      - "mnc811"
+      - "lini08mn01co01o2"
+  "LiCoMnO4":
+    n: 1.0
+    M: 184.807
+    ion: "Li"
+    note: "1 Li per formula unit (5 V spinel)"
+    aliases:
+      - "licomno4"
+      - "lcmo"
+      - "limncoo4"
+  "Li4Ti5O12":
+    n: 3.0
+    M: 459.083
+    ion: "Li"
+    note: "3 Li per formula unit (8a -> 16c Ti4+/Ti3+)"
+    aliases:
+      - "lto"
+      - "li4ti5o12"
+      - "lithiumtitanate"
+      - "lithiumtitaniumoxide"
+  "Na0.67Ni0.33Mn0.67O2":
+    n: 0.67
+    M: 103.578
+    ion: "Na"
+    note:
+      "0.67 Na per formula unit UNDOPED parent P3 composition — a doped sample
+      is not this number"
+      # NOT `Na2/3Ni1/3Mn2/3O2`: that stoichiometry is M = 103.514 and
+      # 172.6 mAh/g and answering it with 173.4 under a formula the
+      # operator did not write is exactly the near-match this library
+      # refuses everywhere else. It gets no default until it is entered
+      # here with its own arithmetic.
+    aliases:
+      - "nnm"
+      - "na067ni033mn067o2"
 
 # counter_metal_density:
 #   - Li : 0.534

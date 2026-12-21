@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import re
 from argparse import Namespace
 from dataclasses import replace
@@ -45,28 +44,6 @@ _STEP_NAMES = {
     "CC DCHG": "Discharge",
     "CCCV DChg": "Discharge",
 }
-
-
-def file_sha256(path: str | Path, block: int = 1 << 20) -> str:
-    """Calculate SHA256 checksum for a given file.
-
-    Parameters
-    ----------
-    path : str | Path
-        Path to file.
-    block : int
-        Block size for reading file in chunks.
-
-    Returns
-    -------
-    str
-        SHA256 checksum for the file.
-    """
-    h = hashlib.sha256()
-    with Path(path).open("rb") as fh:
-        for chunk in iter(lambda: fh.read(block), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def read_yaml(filename: str | Path) -> Any:
@@ -518,9 +495,10 @@ def read_neware(
     log_msg = (
         f"      {len(df):,} records, {n_cyc} cycles [anode: labels swapped]"
         if swapped
-        else ""
+        else "Anodes were not swapped."
     )
     logger.info(log_msg)
+    parameters = Parameters() if parameters is None else parameters
     return Dataset(
         name=name,
         df=df.reset_index(drop=True),
@@ -528,7 +506,7 @@ def read_neware(
         electrode_type=electrode_type,
         labels_swapped=swapped,
         source_path=str(path),
-        source_sha256=file_sha256(path),
+        # source_sha256=file_sha256(path),
         parameters=parameters,
     )
 

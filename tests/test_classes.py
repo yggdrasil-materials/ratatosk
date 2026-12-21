@@ -1,5 +1,7 @@
 """Tests for the classes module."""
 
+import os
+import sys
 from importlib.resources import files
 from pathlib import Path
 
@@ -10,11 +12,14 @@ import pytest
 import ratatosk
 from ratatosk import classes
 
+GITHUB_WIN = os.getenv("GITHUB_ACTIONS") == "true" and sys.platform == "win32"
+
 BASE_DIR = Path.cwd()
 RESOURCES = BASE_DIR / "tests" / "resources"
+CSV_DIR = RESOURCES / "csv"
 YAML = RESOURCES / "yaml"
 
-# pylint: disable=no-member,invalid-name
+# pylint: disable=no-member,invalid-name,protected-access
 
 
 @pytest.mark.parametrize(
@@ -139,11 +144,13 @@ def test_Electroylte(composition: str | None, volume_ul: float) -> None:
 @pytest.mark.parametrize(
     ("area_cm2", "diameter_mm", "electrode_type"),
     [
-        pytest.param(None, None, "Positive", id="default"),
+        pytest.param(None, 12.0, "Positive", id="default"),
     ],
 )
 def test_Electrode(
-    area_cm2: float | None, diameter_mm: float | None, electrode_type: str
+    area_cm2: float | None,
+    diameter_mm: float | None,
+    electrode_type: str,
 ) -> None:
     """Test for `Electrode()`."""
     electrode = classes.Electrode()
@@ -153,19 +160,38 @@ def test_Electrode(
 
 
 @pytest.mark.parametrize(
-    ("mass_mg", "measured", "metal", "metal_source"),
+    (
+        "mass_mg",
+        "measured",
+        "metal",
+        "metal_source",
+        "metal_density",
+        "diameter_mm",
+        "thickness_mm",
+    ),
     [
         pytest.param(
             None,
             None,
             None,
+            None,
+            "12.0",
+            "0.5",
             "assumed",
             id="default",
             marks=pytest.mark.skip(reason="Attributes not present 2026-11-16"),
         )
     ],
 )
-def test_CounterElectrode(mass_mg, measured, metal, metal_source) -> None:
+def test_CounterElectrode(
+    mass_mg: float | None,
+    measured: bool | None,
+    metal: str | None,
+    metal_source: str | None,
+    metal_density: float | None,
+    diameter_mm: float | None,
+    thickness_mm: float | None,
+) -> None:
     """Test for `CounterElectrode()`."""
     counter_electrode = classes.CounterElectrode()
     print(f"\n{dir(counter_electrode)=}\n")
@@ -173,7 +199,10 @@ def test_CounterElectrode(mass_mg, measured, metal, metal_source) -> None:
     assert counter_electrode.mass_mg == mass_mg
     assert counter_electrode.measured == measured
     assert counter_electrode.metal == metal
+    assert counter_electrode.metal_density == metal_density
     assert counter_electrode.metal_source == metal_source
+    assert counter_electrode.diameter_mm == diameter_mm
+    assert counter_electrode.thickness_mm == thickness_mm
 
 
 @pytest.mark.parametrize(
@@ -199,48 +228,16 @@ def test_Active(
         "log_level",
         "cores",
         "file_ext",
-        "active",
-        "anode_labels_swapped",
-        "barcode",
-        "battery_chemistry",
-        "blend",
-        "cell_id",
-        "charge_current_a_from_file",
-        "charge_rate_c",
         "composition",
-        "counter_electrode",
         "cycling_verbose",
-        "dead_cell",
-        "discharge_current_a_from_file",
-        "dqdv",
-        "edge_exclusion_mv",
-        "electrode",
-        "electrolyte",
         "figure",
-        "fit_unresolved",
         "key_cycles",
         "max_cycle",
-        "peak",
-        "polyorder",
         "power_energy_analysis",
         "qc_cycle",
-        "rebin_width_mv",
         "reference_cycle",
         "run_peak_fitting",
-        "second_smooth_window",
-        "separator_type",
-        "shoulder_detection",
-        "smoothing_window",
-        "spike",
-        "stop_fitting_at_death",
-        "terminal_trim",
-        "termination",
-        "theoretical_capacity",
-        "theoretical_charge",
-        "total_electrode_coating_mg",
-        "total_loading_mg_cm2",
         "tracking_tolerance_mv",
-        "voltage",
     ),
     [
         pytest.param(
@@ -249,42 +246,8 @@ def test_Active(
             "info",  # log_level
             2,  # cores
             "xlsx",  # file_ext
-            {  # active
-                "fraction": 0.8,
-                "loading_mg_cm2": 4.173396285520811,
-                "material_mass_mg": 4.72,
-            },
-            False,  # anode_labels_swapped
-            None,  # barcode
-            None,  # battery_chemistry
-            [80.0, 10.0, 10.0],  # blend
-            "A",  # cell_id
-            8.18e-05,  # charge_current_a_from_file
-            0.1741,  # charge_rate_c
             None,  # composition
-            {  # counter_electrode
-                "mass_mg": 97.61556693234206,
-                "measured": False,
-                "metal": "Na",
-                "metal_source": "assumed",
-            },
             True,  # cycling_verbose
-            {  # dead_cell
-                "capacity_fraction": 0.02,
-                "run": 3,
-            },
-            None,  # discharge_current_a_from_file
-            {"computation": "histogram", "bin_mv": None},  # dqdv
-            50,  # edge_exclusion_mv
-            {  # electrode:
-                "area_cm2": 1.1309733552923256,
-                "diameter_mm": 12.0,
-                "type": "Positive",
-            },
-            {  # electrolyte
-                "composition": None,
-                "volume_ul": 100.0,
-            },
             {  # figure
                 "colour_palette": "viridis_r",
                 "file_format": "png",
@@ -294,7 +257,6 @@ def test_Active(
                 "theme": "viridis_r",
                 "width_in": 6.73,
             },
-            True,  # fit_unresolved
             [  # key_cycles
                 1,
                 5,
@@ -305,60 +267,11 @@ def test_Active(
                 50,
             ],
             None,  # max_cycle
-            {  # peak
-                "min_distance_mv": None,
-                "min_width_mvv": 5,
-                "prominence_fraction": 0.05,
-            },
-            3,  # polyorder
             True,  # power_energy_analysis
             3,  # qc_cycle
-            "auto",  # rebin_width_mv
             2,  # reference_cycle
             True,  # run_peak_fitting
-            "auto",  # second_smooth_window
-            "SLS Select GF/6 glass microfibre (SLS4522)",  # separator_type
-            True,  # shoulder_detection
-            "auto",  # smoothing_window
-            {  # spike:
-                "removal": "auto",
-                "threshold_multiplier": "auto",
-                "window_size": 5,
-            },
-            True,  # stop_fitting_at_death
-            {  # terminal_trim
-                "run": True,
-                "fixed_mv": 75.0,
-                "factor": 1.4,
-                "max_fraction": 0.1,
-                "band_mv": 20.0,
-                "interior": (0.2, 0.8),
-            },
-            {  # termination
-                "tol_mv": 20.0,
-                "tol_spreads": 5.0,
-                "reference_n": 10,
-            },
-            {  # theoretical_capacity
-                "library_formula": None,
-                "mah": 0.4719999999999999,
-                "mah_g": 100.0,
-                "source": None,
-            },
-            {  # theoretical_charge:
-                "current_ma": 0.08217519999999999,
-                "rate_mah_g": 17.41,
-            },
-            5.8999999999999995,  # total_electrode_coating_mg
-            5.216745356901013,  # total_loading_mg_cm2
-            80,  # tracking_tolerance_mv
-            {  # voltage
-                "limit_lower_v_from_file": 1.9,
-                "limit_upper_v_from_file": 4.3,
-                "lower_v": 2.0,
-                "upper_v": 4.2,
-                "window_source": "measured from data",
-            },
+            80.0,  # tracking_tolerance_mv
             id="Default configuration",
         ),
     ],
@@ -369,48 +282,16 @@ def test_Parameters(
     log_level: str,
     cores: int,
     file_ext: str,
-    active: dict[str, float],
-    anode_labels_swapped: bool,
-    barcode: str | None,
-    battery_chemistry: str | None,
-    blend: list[float],
-    cell_id: str | None,
-    charge_current_a_from_file: float | None,
-    charge_rate_c: float | None,
     composition: str | None,
-    counter_electrode: dict[str, str | float | bool],
     cycling_verbose: bool,
-    dead_cell: dict[str, int | float],
-    discharge_current_a_from_file: float | None,
-    dqdv: dict[str, str | None],
-    edge_exclusion_mv: float,
-    electrode: dict[str, float | str],
-    electrolyte: dict[str, float | str | None],
     figure: dict[str, float | str],
-    fit_unresolved: bool,
     key_cycles: list[int],
     max_cycle: int | None,
-    peak: dict[str, str | int | float],
-    polyorder: int,
     power_energy_analysis: bool,
     qc_cycle: int,
-    rebin_width_mv: str | None,
     reference_cycle: int,
     run_peak_fitting: bool,
-    second_smooth_window: str | None,
-    separator_type: str,
-    shoulder_detection: bool,
-    smoothing_window: str | None,
-    spike: dict[str, str | int],
-    stop_fitting_at_death: bool,
-    terminal_trim: dict[str, float | list[float]],
-    termination: dict[str, float | int],
-    theoretical_capacity: dict[str, float | None],
-    theoretical_charge: dict[str, float],
-    total_electrode_coating_mg: float,
-    total_loading_mg_cm2: float,
     tracking_tolerance_mv: float,
-    voltage: dict[str, float | str],
 ) -> None:
     """Test for the `Parameters` class."""
     parameters = classes.Parameters()
@@ -419,62 +300,16 @@ def test_Parameters(
     assert parameters.log_level == log_level
     assert parameters.cores == cores
     assert parameters.file_ext == file_ext
-    assert isinstance(parameters.active, classes.Active)
-    assert parameters.active.model_dump() == active
-    assert parameters.anode_labels_swapped == anode_labels_swapped
-    assert parameters.barcode == barcode
-    assert parameters.battery_chemistry == battery_chemistry
-    assert parameters.blend == blend
-    assert parameters.cell_id == cell_id
-    assert parameters.charge_current_a_from_file == charge_current_a_from_file
-    assert parameters.charge_rate_c == charge_rate_c
     assert parameters.composition == composition
-    # assert isinstance(parameters.counter_electrode, classes.CounterElectrode)
-    assert parameters.counter_electrode.model_dump() == counter_electrode
     assert parameters.cycling_verbose == cycling_verbose
-    assert isinstance(parameters.dead_cell, classes.DeadCell)
-    assert parameters.dead_cell.model_dump() == dead_cell
-    assert parameters.discharge_current_a_from_file == discharge_current_a_from_file
-    assert isinstance(parameters.dqdv, classes.DqDv)
-    assert parameters.dqdv.model_dump() == dqdv
-    assert parameters.edge_exclusion_mv == edge_exclusion_mv
-    assert isinstance(parameters.electrode, classes.Electrode)
-    assert parameters.electrode.model_dump() == electrode
-    assert isinstance(parameters.electrolyte, classes.Electrolyte)
-    assert parameters.electrolyte.model_dump() == electrolyte
-    assert isinstance(parameters.figure, classes.Figure)
     assert parameters.figure.model_dump() == figure
-    assert parameters.fit_unresolved == fit_unresolved
     assert parameters.key_cycles == key_cycles
     assert parameters.max_cycle == max_cycle
-    assert isinstance(parameters.peak, classes.Peak)
-    assert parameters.peak.model_dump() == peak
-    assert parameters.polyorder == polyorder
     assert parameters.power_energy_analysis == power_energy_analysis
     assert parameters.qc_cycle == qc_cycle
-    assert parameters.rebin_width_mv == rebin_width_mv
     assert parameters.reference_cycle == reference_cycle
     assert parameters.run_peak_fitting == run_peak_fitting
-    assert parameters.second_smooth_window == second_smooth_window
-    assert parameters.separator_type == separator_type
-    assert parameters.shoulder_detection == shoulder_detection
-    assert parameters.smoothing_window == smoothing_window
-    assert isinstance(parameters.spike, classes.Spike)
-    assert parameters.spike.model_dump() == spike
-    assert parameters.stop_fitting_at_death == stop_fitting_at_death
-    assert isinstance(parameters.terminal_trim, classes.TerminalTrim)
-    assert parameters.terminal_trim.model_dump() == terminal_trim
-    assert isinstance(parameters.termination, classes.Termination)
-    assert parameters.termination.model_dump() == termination
-    assert isinstance(parameters.theoretical_capacity, classes.TheoreticalCapacity)
-    assert parameters.theoretical_capacity.model_dump() == theoretical_capacity
-    assert isinstance(parameters.theoretical_charge, classes.TheoreticalCharge)
-    assert parameters.theoretical_charge.model_dump() == theoretical_charge
-    assert parameters.total_electrode_coating_mg == total_electrode_coating_mg
-    assert parameters.total_loading_mg_cm2 == total_loading_mg_cm2
     assert parameters.tracking_tolerance_mv == tracking_tolerance_mv
-    assert isinstance(parameters.voltage, classes.Voltage)
-    assert parameters.voltage.model_dump() == voltage
 
 
 @pytest.mark.parametrize(
@@ -552,21 +387,8 @@ def test_data_dictionary_neware(
     assert data_dictionary.neware["sheets"] == neware_sheets
 
 
-# Test the cleaning functions, we setup two helper functions used in constructing parameters as input
-def make_dataset(
-    rows: list[dict[str, object]],
-    *,
-    labels_swapped: bool = False,
-) -> classes.Dataset:
-    """Build a minimal Dataset for tests."""
-    return classes.Dataset(
-        name="test.csv",
-        source_path="test.csv",
-        df=pd.DataFrame(rows),
-        labels_swapped=labels_swapped,
-    )
-
-
+# Test the cleaning functions. `make_rows()` is a plain helper (not a fixture) because it is used inside
+# `pytest.mark.parametrize`, which is evaluated at collection time. `make_dataset` is a fixture in `conftest.py`.
 def make_rows(
     *,
     cycle: int = 1,
@@ -601,15 +423,17 @@ def make_rows(
 
 
 @pytest.mark.parametrize(
-    ("rows", "expected_voltages"),
+    ("rows", "required_cols", "expected_voltages"),
     [
         pytest.param(
             make_rows(voltages=[3.0, 3.1]),
+            ("Voltage", "Cycle", "Step", "dQ/dV"),
             [3.0, 3.1],
             id="keeps-rows-with-required-values",
         ),
         pytest.param(
-            make_rows(voltages=[3.0, 3.1]) + [{**make_rows()[0], "Voltage": np.nan}],
+            [*make_rows(voltages=[3.0, 3.1]), {**make_rows()[0], "Voltage": np.nan}],
+            ("Voltage", "Cycle", "Step", "dQ/dV"),
             [3.0, 3.1],
             id="drops-row-with-missing-required-value",
         ),
@@ -617,12 +441,10 @@ def make_rows(
 )
 def test_clean(
     rows: list[dict[str, object]],
+    required_cols: set[str],
     expected_voltages: list[float],
 ) -> None:
-    ds = make_dataset(rows)
-
-    result = classes.clean(ds)
-
+    result = classes.clean(df=pd.DataFrame(rows), required_cols=required_cols)
     assert result["Voltage"].tolist() == expected_voltages
 
 
@@ -639,92 +461,98 @@ def test_clean(
             [(1, "Charge"), (2, "Charge")],
             id="sorts-groups-by-cycle",
         ),
+        pytest.param([], [], id="no-cycle-step-columns"),
     ],
 )
 def test_half_cycles(
     rows: list[dict[str, object]],
     expected_keys: list[tuple[int, str]],
 ) -> None:
-    ds = make_dataset(rows)
-
-    result = classes.half_cycles(ds)
-
+    """Test the `classes.half_cycles()` function."""
+    result = classes.half_cycles(pd.DataFrame(rows))
     assert list(result) == expected_keys
 
 
+def test_half_cycles_preserves_acquisition_order() -> None:
+    """Rows within a half-cycle keep their original order, they are not sorted by voltage."""
+    result = classes.half_cycles(pd.DataFrame(make_rows(voltages=[3.3, 3.1, 3.2])))
+    assert result[(1, "Charge")]["Voltage"].tolist() == [3.3, 3.1, 3.2]
+
+
 @pytest.mark.parametrize(
-    ("cycle", "step", "expected_voltages"),
+    ("cycle", "step", "columns", "expected_voltages", "expected_columns"),
     [
-        pytest.param(1, "Charge", [3.0, 3.1], id="returns-existing-half-cycle"),
-        pytest.param(9, "Charge", [], id="missing-cycle-returns-empty-frame"),
-        pytest.param(1, "Rest", [], id="missing-step-returns-empty-frame"),
+        pytest.param(
+            1, "Charge", None, [3.0, 3.1], None, id="returns-existing-half-cycle"
+        ),
+        pytest.param(
+            9,
+            "Charge",
+            None,
+            [],
+            list(make_rows()[0]),
+            id="missing-cycle-uses-first-half-cycle-columns",
+        ),
+        pytest.param(
+            1,
+            "Rest",
+            ["Voltage", "Step"],
+            [],
+            ["Voltage", "Step"],
+            id="missing-step-uses-given-columns",
+        ),
     ],
 )
 def test_extract_cycle_step(
     cycle: int,
     step: str,
+    columns: list[str] | None,
     expected_voltages: list[float],
+    expected_columns: list[str] | None,
 ) -> None:
     """Test `classes.extract_cycle_step()` function."""
-    ds = make_dataset(make_rows())
-
-    result = classes.extract_cycle_step(ds, cycle, step)
-
+    half_cycles = classes.half_cycles(pd.DataFrame(make_rows()))
+    result = classes.extract_cycle_step(half_cycles, cycle, step, columns=columns)
     assert result["Voltage"].tolist() == expected_voltages
-    if not expected_voltages:
-        assert list(result.columns) == list(ds._clean_fn().columns)  # pylint: disable=protected-access
+    if expected_columns is not None:
+        assert list(result.columns) == expected_columns
+
+
+def test_extract_cycle_step_empty_mapping() -> None:
+    """An empty mapping with no `columns` returns an empty dataframe."""
+    result = classes.extract_cycle_step({}, 1, "Charge")
+    assert result.empty
 
 
 @pytest.mark.parametrize(
-    ("rows", "expected_keys"),
+    ("half_cycles", "expected_keys"),
     [
         pytest.param(
-            make_rows(cycle=1, step="Charge") + make_rows(cycle=2, step="Discharge"),
+            {(1, "Charge"): pd.DataFrame(), (2, "Discharge"): pd.DataFrame()},
             [(1, "Charge"), (2, "Discharge")],
             id="returns-cycle-step-pairs",
         ),
-        pytest.param([], [], id="empty-dataframe-has-no-half-cycle-keys"),
+        pytest.param({}, [], id="empty-mapping-has-no-keys"),
     ],
 )
 def test_half_cycle_keys(
-    rows: list[dict[str, object]],
+    half_cycles: dict[tuple[int, str], pd.DataFrame],
     expected_keys: list[tuple[int, str]],
 ) -> None:
-    ds = make_dataset(rows)
-
-    assert classes.half_cycle_keys(ds) == expected_keys
+    """Test the `classes.half_cycle_keys()` function."""
+    assert classes.half_cycle_keys(half_cycles) == expected_keys
 
 
 @pytest.mark.parametrize(
     ("voltages", "step", "labels_swapped", "expected"),
     [
+        pytest.param([3.0, 3.2], "Charge", False, 1.0, id="measured-rising-voltage"),
+        pytest.param([3.2, 3.0], "Charge", False, -1.0, id="measured-falling-voltage"),
         pytest.param(
-            [3.0, 3.2],
-            "Charge",
-            False,
-            1.0,
-            id="measured-rising-voltage",
+            [3.0, 3.0], "Charge", False, 1.0, id="constant-voltage-uses-charge-label"
         ),
         pytest.param(
-            [3.2, 3.0],
-            "Charge",
-            False,
-            -1.0,
-            id="measured-falling-voltage",
-        ),
-        pytest.param(
-            [3.0, 3.0],
-            "Charge",
-            False,
-            1.0,
-            id="constant-voltage-uses-charge-label",
-        ),
-        pytest.param(
-            [3.0, 3.0],
-            "Charge",
-            True,
-            -1.0,
-            id="constant-voltage-charge-label-swapped",
+            [3.0, 3.0], "Charge", True, -1.0, id="constant-voltage-charge-label-swapped"
         ),
         pytest.param(
             [3.0, 3.0],
@@ -733,6 +561,14 @@ def test_half_cycle_keys(
             -1.0,
             id="constant-voltage-uses-discharge-label",
         ),
+        pytest.param(
+            [3.0, np.nan, 3.0],
+            "Discharge",
+            True,
+            1.0,
+            id="nan-ignored-discharge-label-swapped",
+        ),
+        pytest.param([], "Charge", False, 1.0, id="empty-half-cycle-uses-label"),
     ],
 )
 def test_step_direction(
@@ -741,12 +577,25 @@ def test_step_direction(
     labels_swapped: bool,
     expected: float,
 ) -> None:
-    ds = make_dataset(
-        make_rows(step=step, voltages=voltages),
-        labels_swapped=labels_swapped,
-    )
+    """Test the `classes.step_direction()` function."""
+    df = pd.DataFrame({"Voltage": voltages})
+    assert classes.step_direction(df, step, labels_swapped=labels_swapped) == expected
 
-    assert classes.step_direction(ds, 1, step) == expected
+
+def test_dataset_wrappers(make_dataset) -> None:
+    """The `Dataset` private wrappers delegate to the dataframe-based functions."""
+    rows = make_rows(cycle=1, step="Charge", voltages=[3.0, 3.2]) + make_rows(
+        cycle=1, step="Discharge", voltages=[3.2, 3.0]
+    )
+    ds = make_dataset(rows)
+    assert ds._half_cycle_keys_fn() == [(1, "Charge"), (1, "Discharge")]
+    assert ds._extract_cycle_step_fn(1, "Charge")["Voltage"].tolist() == [3.0, 3.2]
+    assert list(ds._extract_cycle_step_fn(9, "Charge").columns) == list(
+        ds.clean_df.columns
+    )
+    assert ds._step_direction_fn(1, "Discharge") == -1.0
+    assert ds._capacity_fn(1, "Charge") == pytest.approx(1.0)
+    assert np.isnan(ds._record_spacing_mv_fn()["median_mV"])
 
 
 @pytest.mark.parametrize(
@@ -772,7 +621,13 @@ def test_step_direction(
             [0.0],
             float("nan"),
             id="fewer-than-two-capacity-values",
-            marks=pytest.mark.skip(reason="Indexing fails on single capacity."),
+        ),
+        pytest.param(
+            "Charge",
+            [0.5, np.nan],
+            [0.0, 0.0],
+            float("nan"),
+            id="nan-capacity-ignored",
         ),
     ],
 )
@@ -783,19 +638,28 @@ def test_capacity(
     expected: float,
 ) -> None:
     """Test the `classes.capacity()` function."""
-    rows = make_rows(
-        step=step,
-        charge_capacities=charge_capacities,
-        discharge_capacities=discharge_capacities,
+    df = pd.DataFrame(
+        make_rows(
+            step=step,
+            voltages=[3.0 + 0.1 * i for i in range(len(charge_capacities))],
+            charge_capacities=charge_capacities,
+            discharge_capacities=discharge_capacities,
+        )
     )
-    ds = make_dataset(rows)
 
-    result = classes.capacity(ds, 1, step)
+    result = classes.capacity(df, step)
 
     if np.isnan(expected):
         assert np.isnan(result)
     else:
         assert result == pytest.approx(expected)
+
+
+def test_capacity_missing_column() -> None:
+    """A half-cycle without the capacity column returns `nan`."""
+    assert np.isnan(
+        classes.capacity(pd.DataFrame({"Voltage": [3.0, 3.1]}), "Discharge")
+    )
 
 
 @pytest.mark.parametrize(
@@ -825,6 +689,14 @@ def test_capacity(
             float("nan"),
             id="skips-half-cycle-with-fewer-than-50-records",
         ),
+        pytest.param(
+            make_rows(step="Discharge", voltages=[3.0 + i * 0.001 for i in range(50)]),
+            "Charge",
+            float("nan"),
+            float("nan"),
+            float("nan"),
+            id="step-filter-excludes-other-steps",
+        ),
     ],
 )
 def test_record_spacing_mv(
@@ -835,9 +707,9 @@ def test_record_spacing_mv(
     expected_duplicates: float,
 ) -> None:
     """Test the `classes.record_spacing_mv()` function."""
-    ds = make_dataset(rows)
+    half_cycles = classes.half_cycles(pd.DataFrame(rows))
 
-    result = classes.record_spacing_mv(ds, step)
+    result = classes.record_spacing_mv(half_cycles, step)
 
     if np.isnan(expected_median):
         assert np.isnan(result["median_mV"])
@@ -847,3 +719,76 @@ def test_record_spacing_mv(
         assert result["median_mV"] == pytest.approx(expected_median)
         assert result["min_mV"] == pytest.approx(expected_min)
         assert result["duplicate_fraction"] == pytest.approx(expected_duplicates)
+
+
+@pytest.mark.skipif(GITHUB_WIN, reason="SHA256 checksums differ under M$-Win")
+@pytest.mark.parametrize(
+    ("fixture_str", "expected_hash"),
+    [
+        pytest.param(
+            "file_path_simple_text_file",
+            "2d91bf37028af60bed34bae8895d99c36c6e14ca9ff3ba6c137665d9992f225b",
+            id="plain text file",
+        ),
+        pytest.param(
+            "file_path_namimno2_xlsx",
+            "5e0afad0ea7d4f9ef350e39a67e964803a2e32a36d395b428b81481d07f97353",
+            id="NaNiMnO2 .xlsx file",
+        ),
+        pytest.param(
+            "file_path_mnc111_xlsx",
+            "f3def1c0625658c01cd8a1188e4a8ed9ae56b897b6987cccf5b80cec0fe26a4c",
+            id="MNC .xlsx file",
+        ),
+    ],
+)
+def test_file_sha256(fixture_str, expected_hash: str, request) -> None:
+    """Test `io.file_sha156()` function."""
+    path = request.getfixturevalue(fixture_str)
+    assert classes.file_sha256(str(path)) == expected_hash
+
+
+@pytest.mark.parametrize(
+    ("composition", "expected"),
+    [
+        pytest.param("NaMnO", True, id="NaMnO"),
+        pytest.param("NaCl", True, id="NaCl"),
+        pytest.param("LiHO", True, id="LiHO"),
+        pytest.param("AuAgTi", True, id="AuAgTi"),
+        pytest.param("ZpIt", False, id="ZpIt"),
+        pytest.param("H0", True, id="H0"),
+        pytest.param("H2O", True, id="H20"),
+        pytest.param("LiCoO2", True, id="LiCoO2"),
+        pytest.param("Li4Ti5O12", True, id="Li4Ti5O12"),
+        pytest.param("LiMn2O4", True, id="LiMn2O4"),
+        pytest.param("NaNiMnO2", True, id="NaNiMnO2"),
+        pytest.param("Na0.67Ni0.33Mn0.67O2", True, id="Na0.67Ni0.33Mn0.67O2"),
+        pytest.param("LiNi0.8Mn0.1Co0.1O2", True, id="LiNi0.8Mn0.1Co0.1O2"),
+        pytest.param("Li2+xNi2-2xCrxV2O8", True, id="Li2+xNi2-2xCrxV2O8"),
+        pytest.param("LTO", True, id="LTO"),
+        pytest.param("NNM", True, id="NNM"),
+        pytest.param("asdfasd", False, id="asdfasd"),
+        pytest.param("12345", False, id="12345"),
+        pytest.param("qwerty", False, id="qwerty"),
+        pytest.param("my sample 3", False, id="my sample 3"),
+    ],
+)
+def test_is_composition_valid(composition: str, expected: bool) -> None:
+    """Test for `is_string_valid_elements()`."""
+    assert classes.is_composition_valid(composition) == expected
+
+
+@pytest.mark.parametrize(
+    ("composition"),
+    [
+        pytest.param("", id="empty string"),
+        pytest.param(None, id="None"),
+    ],
+)
+def test_is_composition_valid_value_error(composition: str) -> None:
+    """Test for `is_string_valid_elements()`."""
+    with pytest.raises(
+        ValueError,
+        match=r"Can not check an empty composition value, you \*must\* specify the composition\.",
+    ):
+        classes.is_composition_valid(composition)

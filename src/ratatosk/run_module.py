@@ -156,7 +156,7 @@ def analysis(
     ###############################################################################
     signal_reports = {}
     window = signal.voltage_window(dataset)
-    for cycle_step in dataset._half_cycle_keys_fn():
+    for cycle_step in dataset._half_cycle_keys_fn():  # pylint: disable=protected-access
         signal_reports[cycle_step] = signal.half_cycle_report(
             dataset=dataset,
             cycle=cycle_step[0],
@@ -182,7 +182,7 @@ def analysis(
             if cycle_step[1].lower().startswith("c")
             else "Discharce_Capacity"
         )
-        half_cycle_df = dataset._extract_cycle_step_fn(
+        half_cycle_df = dataset._extract_cycle_step_fn(  # pylint: disable=protected-access
             cycle=cycle_step[0], step=cycle_step[1]
         )
         if capacity not in half_cycle_df.columns:
@@ -201,14 +201,14 @@ def analysis(
     ###############################################################################
     ## Terminal Trim (Optional)                                                  ##
     ###############################################################################
-    if parameters.terminal_trim:
+    if dataset.terminal_trim:
         signal.trim_terminals(
             signal_reports,
-            terminal_trim_fixed_mv=parameters.terminal_trim.fixed_mv,
-            voltage_threshold=parameters.terminal_trim.band_mv,
+            terminal_trim_fixed_mv=dataset.terminal_trim.fixed_mv,
+            voltage_threshold=dataset.terminal_trim.band_mv,
         )
         logger.info(f"[{filename}] : Voltages trimmed.")
-    if parameters.dqdv.computation == "derivative":
+    if dataset.dqdv.computation == "derivative":
         # ns-rse 2026-10-27 : Needs work, crashes if items in the dictionary (which are all `Dataset`) are all missing
         # the `n.orientated` attribute, may be due to not running with 'derivative' in previous steps.
         n_orientated = {
@@ -242,7 +242,7 @@ def analysis(
         window=window,
         filename=filename_stem,
         verbose=True,
-        theoretical_mAh_g=parameters.theoretical_capacity.mah_g,
+        theoretical_mAh_g=dataset.theoretical_capacity.mah_g,
     )
     integrity_report.to_csv(
         # ns-rse 2026-10-27 - Why is this have `output/tests/resources/xls` checking its just ``
@@ -263,10 +263,10 @@ def analysis(
         not_measurements = ()
     last_cycle, last_cycle_reason = analyse.last_useful_cycle(
         capacities=capacities,
-        fraction=parameters.dead_cell.capacity_fraction,
-        run=parameters.dead_cell.run,
+        fraction=dataset.dead_cell.capacity_fraction,
+        run=dataset.dead_cell.run,
     )
-    fit_limit = last_cycle if parameters.stop_fitting_at_death else None
+    fit_limit = last_cycle if dataset.stop_fitting_at_death else None
     max_charge_cycle = max(key for key, _ in capacities)
     if fit_limit:
         logger.warning(
@@ -276,7 +276,7 @@ def analysis(
     elif last_cycle:
         logger.warning(
             f"[{filename_stem}] : The cell died but the whole record will be fitted anyway. Reason for failure "
-            f" ({parameters.stop_fitting_at_death=})...\n"
+            f" ({dataset.stop_fitting_at_death=})...\n"
             f"[{filename_stem}] :    {last_cycle_reason}"
         )
     else:
@@ -288,13 +288,13 @@ def analysis(
     ###############################################################################
     # ns-rse 2026-10-27 - do we need _another_ dataframe, should we not update the dataset.df attribute?
     termination_check = analyse.termination_check(
-        dataset=dataset, tol_mv=parameters.termination.tol_mv
+        dataset=dataset, tol_mv=dataset.parameters.termination.tol_mv
     )
     # Check and print output
     # ns-rse 2026-10-27 - do we need to do this? Writing to disk is a heavy overhead and should only be done _after_ all
     # analyses have been completed.
     in_progress, in_progress_why = analyse.half_cycles_in_progress(
-        dataset, tol_mv=parameters.termination.tol_mv, checked=termination_check
+        dataset, tol_mv=dataset.parameters.termination.tol_mv, checked=termination_check
     )
     if in_progress:
         logger.warning(
@@ -312,7 +312,7 @@ def analysis(
     ###############################################################################
     early_terminations = analyse.early_terminations(
         dataset=dataset,
-        tol_mv=parameters.termination.tol_mv,
+        tol_mv=dataset.parameters.termination.tol_mv,
         checked=termination_check,
     )
     if not early_terminations.empty:
