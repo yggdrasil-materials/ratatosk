@@ -641,3 +641,18 @@ def test_quantisation_ripple_ignores_sign() -> None:
         window_bins=11,
     )
     np.testing.assert_array_equal(positive, negative)
+
+
+@pytest.mark.parametrize(
+    ("step", "expected"),
+    [
+        pytest.param("Charge", 1.0, id="Charge"),
+        pytest.param("charge", 1.0, id="lower case"),
+        pytest.param("CHARGE_CC", 1.0, id="prefix"),
+        pytest.param("Discharge", -1.0, id="Discharge"),
+        pytest.param("Rest", -1.0, id="other label"),
+        pytest.param(None, -1.0, id="None"),
+    ],
+)
+def test_dqdv_sign(step: object, expected: float) -> None:
+    assert signal.dqdv_sign(step) == expected

@@ -1303,14 +1303,23 @@ def quantisation_ripple(
     return np.sqrt(np.maximum(ms[:n], 0.0))
 
 
-def dqdv_sign(step):
+def dqdv_sign(step: object) -> float:
     """
-    Ratatosk's display convention: +1 on Charge, -1 on Discharge.
+    Return Ratatosk's display sign for a half-cycle: +1 on Charge, -1 on Discharge.
 
-    Read off the STEP LABEL, not the direction of travel — on an anode with
-    swapped labels the half-cycle called Charge is the one whose voltage
-    falls, and it still carries a positive dQ/dV. Verified against both the
-    LTO (labels swapped) and P3 (not swapped) exports.
+    Read off the STEP LABEL, not the direction of travel — on an anode with swapped labels the half-cycle called Charge
+    is the one whose voltage falls, and it still carries a positive dQ/dV. Verified against both the LTO (labels
+    swapped) and P3 (not swapped) exports.
+
+    Parameters
+    ----------
+    step : object
+        Step label; anything whose string form starts with ``charge`` (any case) is a charge.
+
+    Returns
+    -------
+    float
+        ``1.0`` for a charge step, ``-1.0`` otherwise.
     """
     return 1.0 if str(step).lower().startswith("charge") else -1.0
 
