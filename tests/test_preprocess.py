@@ -214,3 +214,53 @@ def test_voltage_reconstructions(make_dataset: Callable[..., classes.Dataset]) -
             record
         )
         assert record["rmse_V"] < 0.01
+
+
+def test_run(make_dataset: Callable[..., classes.Dataset]) -> None:
+    result = preprocess.run(_cell(make_dataset))
+    assert result.profile["class"] == "broad"
+    assert result.params["dqdv_method"] == "histogram"
+    assert result.window == pytest.approx((3.05, 3.95))
+    assert len(result.signals) == 4
+    assert len(result.reconstruction) == 4
+    assert not result.trims
+    assert not result.overrides_ignored
+
+
+def test_run_terminal_trim(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """Only when asked, the cut-off approach is trimmed off the terminating end of each step."""
+    trimmed = preprocess.run(
+        _cell(
+            make_dataset, terminal_trim=classes.TerminalTrim(run=True, fixed_mv=100.0)
+        )
+    )
+    untrimmed = preprocess.run(_cell(make_dataset))
+    assert trimmed.trims == {"Charge": (0.0, 0.1), "Discharge": (0.1, 0.0)}
+    charge, discharge = (
+        trimmed.signals[(1, "Charge")],
+        trimmed.signals[(1, "Discharge")],
+    )
+    assert charge.voltage.max() < untrimmed.signals[(1, "Charge")].voltage.max() - 0.09
+    assert (
+        discharge.voltage.min()
+        > untrimmed.signals[(1, "Discharge")].voltage.min() + 0.09
+    )
+    assert (
+        trimmed.reconstruction == untrimmed.reconstruction
+    )  # measured before the trim
+
+
+def test_run_derivative_reports_orientation(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    """On the derivative path a plateau's backward records are re-signed and counted."""
+    up = np.linspace(3.0, 4.0, 200)
+    up[[50, 52, 54]] = up[[49, 51, 53]] - 1e-4  # voltage steps backwards while charging
+    rows = _rows(1, "Charge", up) + _rows(1, "Discharge", np.linspace(4.0, 3.0, 200))
+    for i in (50, 52, 54):
+        rows[i]["dQ/dV"] = -5000.0
+    result = preprocess.run(
+        make_dataset(rows, dqdv=classes.DqDv(computation="derivative"))
+    )
+    assert result.params["dqdv_method"] == "derivative"
+    assert result.signals[(1, "Charge")].n_oriented == 3

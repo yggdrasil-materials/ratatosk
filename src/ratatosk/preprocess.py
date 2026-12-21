@@ -42,6 +42,7 @@ __all__ = [
     "half_cycle_signals",
     "operator_overrides",
     "preprocess_parameters",
+    "run",
     "voltage_reconstructions",
 ]
 
@@ -298,3 +299,72 @@ def voltage_reconstructions(
             )
         )
     return out
+
+
+def run(dataset: Dataset) -> PreprocessResult:
+    """
+    Run the preprocessing stage on one dataset.
+
+    Classifies the profile, chooses the parameters, takes the voltage window once for the whole dataset, builds every
+    half-cycle's curve, measures each curve's voltage reconstruction and, if ``terminal_trim.run`` is set, trims the
+    cut-off approach. Reproduces the notebook's Cell 4.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset to preprocess.
+
+    Returns
+    -------
+    PreprocessResult
+        The profile, parameters, window, signals, reconstruction and any trims.
+    """
+    profile = signal.classify_dqdv_profile(dataset.df, filename=str(dataset.name))
+    logger.info(
+        f"[{dataset.name}] : profile {profile['class']} — {profile['description']}"
+    )
+    params, ignored = preprocess_parameters(dataset, profile)
+    window = signal.voltage_window(dataset)
+    signals = half_cycle_signals(dataset, params, window)
+    n_curve = sum(1 for sig in signals.values() if sig.voltage.size)
+    logger.info(
+        f"[{dataset.name}] : {n_curve} of {len(signals)} half-cycles have a curve; "
+        f"axis {window[0]:.4f}-{window[1]:.4f} V, {params['dqdv_method']} path"
+    )
+    reconstruction = voltage_reconstructions(dataset, signals)
+
+    trims: dict[str, tuple[float, float]] = {}
+    if dataset.terminal_trim.run and signals:
+        trims = signal.trim_terminals(
+            signals,
+            terminal_trim_fixed_mv=dataset.terminal_trim.fixed_mv,
+            factor=dataset.terminal_trim.factor,
+            max_fraction=dataset.terminal_trim.max_fraction,
+            band_mV=dataset.terminal_trim.band_mv,
+        )
+        for step, (low, high) in sorted(trims.items()):
+            if max(low, high) > 0:
+                end = "top" if high > low else "bottom"
+                logger.info(
+                    f"[{dataset.name}] : {step.lower()} cut-off trimmed {1000 * max(low, high):.0f} mV off the {end}"
+                )
+
+    if params["dqdv_method"] == "derivative":
+        oriented = {
+            key: sig.n_oriented for key, sig in signals.items() if sig.n_oriented
+        }
+        if oriented:
+            worst = max(oriented, key=lambda key: oriented[key])
+            logger.info(
+                f"[{dataset.name}] : plateau sign corrected {sum(oriented.values())} record(s) across "
+                f"{len(oriented)} half-cycle(s); most in cycle {worst[0]} {worst[1]} ({oriented[worst]})"
+            )
+    return PreprocessResult(
+        profile=profile,
+        params=params,
+        overrides_ignored=ignored,
+        window=window,
+        signals=signals,
+        reconstruction=reconstruction,
+        trims=trims,
+    )

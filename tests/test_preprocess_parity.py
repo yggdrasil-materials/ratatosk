@@ -14,7 +14,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from ratatosk import classes, io, signal
+from ratatosk import classes, io, preprocess, signal
 
 BASE_DIR = Path.cwd()
 NOTEBOOK_RESULTS = BASE_DIR / "tests" / "resources" / "notebook" / "preprocess"
@@ -173,3 +173,36 @@ def test_half_cycle_reversals(
         ]
         mine = [dataclasses.asdict(r) for r in sig.reversals]
         assert json.dumps(mine) == json.dumps(expected), f"{cycle} {step}"
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_preprocess_stage(
+    method: str,
+    notebook_results: dict[str, Any],
+    notebook_arrays: dict[str, dict[str, np.ndarray]],
+) -> None:
+    """The preprocessing stage, run on a freshly loaded Dataset, reproduces the notebook's Cell 4."""
+    dataset = io.load_data(MNC111, classes.Parameters())
+    assert dataset is not None
+    dataset.dqdv.computation = method
+    result = preprocess.run(dataset)
+    assert result.profile == notebook_results["profile"]
+    assert list(result.window) == notebook_results["window"]
+    assert [f"{c}|{s}" for c, s in result.signals] == list(
+        notebook_results["paths"][method]["signals"]
+    )
+    for (cycle, step), sig in result.signals.items():
+        for field in ARRAY_FIELDS:
+            expected = notebook_arrays[method][f"{cycle}|{step}|{field}"]
+            np.testing.assert_array_equal(
+                np.asarray(getattr(sig, field), float), expected
+            )
+    expected_reconstruction = notebook_results["paths"][method]["reconstruction"]
+    assert len(result.reconstruction) == len(expected_reconstruction)
+    for mine, theirs in zip(
+        result.reconstruction, expected_reconstruction, strict=True
+    ):
+        assert mine.keys() == theirs.keys() - {"key"}
+        matches = all(_same(float(value), theirs[name]) for name, value in mine.items())
+        assert matches, theirs["key"]
+    assert not result.trims
