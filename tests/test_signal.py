@@ -1414,3 +1414,173 @@ def test_voltage_window_no_clean_frame(
     dataset.clean_df = None
     with pytest.raises(ValueError, match="no cleaned data"):
         signal.voltage_window(dataset)
+
+
+def _raw_step(n: int = 400, step: str = "Charge") -> pd.DataFrame:
+    """
+    Build a raw half-cycle with a Gaussian dQ/dV peak at 3.5 V and constant current.
+
+    Parameters
+    ----------
+    n : int
+        Number of records.
+    step : str
+        ``Charge`` (rising voltage) or ``Discharge`` (falling).
+
+    Returns
+    -------
+    pd.DataFrame
+        Records with ``Voltage``, ``dQ/dV``, ``Current(A)`` and the step's capacity column.
+    """
+    voltage = np.linspace(3.0, 4.0, n)
+    peak = 100.0 * np.exp(-0.5 * ((voltage - 3.5) / 0.05) ** 2) + 10.0
+    capacity = np.concatenate(
+        [[0.0], np.cumsum(0.5 * (peak[1:] + peak[:-1]) * np.diff(voltage))]
+    )
+    if step == "Discharge":
+        voltage = voltage[::-1]
+    q_col = "Charge_Capacity" if step == "Charge" else "Discharge_Capacity"
+    return pd.DataFrame(
+        {"Voltage": voltage, "dQ/dV": peak, "Current(A)": 0.001, q_col: capacity}
+    )
+
+
+HIST_PARAMS: signal.PreprocessParams = {
+    "dqdv_method": "histogram",
+    "histogram_bin_mV": 5.0,
+    "histogram_smooth_bins": 1,
+}
+DERIV_PARAMS: signal.PreprocessParams = {
+    "dqdv_method": "derivative",
+    "smoothing_window": 5,
+    "polyorder": 3,
+    "spike_removal": True,
+    "spike_window_size": 5,
+    "spike_threshold_multiplier": 3.0,
+}
+
+
+@pytest.mark.parametrize(("step", "sign"), [("Charge", 1.0), ("Discharge", -1.0)])
+def test_preprocess_half_cycle_histogram(step: str, sign: float) -> None:
+    direction = 1.0 if step == "Charge" else -1.0
+    curve, info = signal.preprocess_half_cycle(
+        _raw_step(step=step),
+        HIST_PARAMS,
+        direction=direction,
+        window=(3.05, 3.95),
+        step=step,
+    )
+    assert curve is not None
+    assert curve["voltage"].size == curve["dqdv"].size == curve["dqdv_raw"].size
+    assert curve["voltage"].min() > 3.05
+    assert curve["voltage"].max() < 3.95
+    assert np.sign(curve["dqdv"][np.argmax(np.abs(curve["dqdv"]))]) == sign
+    assert curve["voltage"][np.argmax(np.abs(curve["dqdv"]))] == pytest.approx(
+        3.5, abs=0.01
+    )
+    assert info["dqdv_method"] == "histogram"
+    assert info["bin_width_mV"] == 5.0
+    assert info["raw_n"] == 400
+    assert info["n_spikes"] == info["n_oriented"] == 0
+    assert info["charge_outside_window"] > 0
+    assert info["note"] == ""
+
+
+def test_preprocess_half_cycle_rebin_at_phase() -> None:
+    """The closure rebuilds the same curve at phase zero, and a shifted grid otherwise."""
+    curve, _info = signal.preprocess_half_cycle(
+        _raw_step(), HIST_PARAMS, direction=1.0, window=(3.05, 3.95), step="Charge"
+    )
+    assert curve is not None
+    voltage, dqdv = curve["rebin_at_phase"](0.0)
+    np.testing.assert_array_equal(voltage, curve["voltage"])
+    np.testing.assert_array_equal(dqdv, curve["dqdv"])
+    shifted, _ = curve["rebin_at_phase"](0.5)
+    assert shifted[0] == pytest.approx(curve["voltage"][0] - 0.0025)
+
+
+def test_preprocess_half_cycle_histogram_capacity_from_step() -> None:
+    """Without capacity_col the column is chosen from the step label."""
+    curve, _info = signal.preprocess_half_cycle(
+        _raw_step(step="Discharge"),
+        HIST_PARAMS,
+        direction=-1.0,
+        window=(3.05, 3.95),
+        step="Discharge",
+    )
+    assert curve is not None
+
+
+def test_preprocess_half_cycle_histogram_no_capacity() -> None:
+    df = _raw_step().drop(columns="Charge_Capacity")
+    curve, info = signal.preprocess_half_cycle(
+        df, HIST_PARAMS, direction=1.0, window=(3.0, 4.0), step="Charge"
+    )
+    assert curve is None
+    assert info["note"] == "no Charge_Capacity column for the histogram path"
+
+
+def test_preprocess_half_cycle_histogram_too_few_bins() -> None:
+    curve, info = signal.preprocess_half_cycle(
+        _raw_step(), HIST_PARAMS, direction=1.0, window=(3.5, 3.51), step=None
+    )
+    assert curve is None
+    assert info["note"] == "too few filled bins for a curve"
+
+
+def test_preprocess_half_cycle_derivative() -> None:
+    df = _raw_step()
+    df.loc[100, "dQ/dV"] = 1e6  # a spike
+    curve, info = signal.preprocess_half_cycle(
+        df,
+        DERIV_PARAMS,
+        direction=1.0,
+        window=(3.05, 3.95),
+        capacity_col="Charge_Capacity",
+    )
+    assert curve is not None
+    assert "occupancy" not in curve
+    assert info["dqdv_method"] == "derivative"
+    assert info["n_spikes"] >= 1
+    assert info["smoothed"]
+    assert curve["dqdv"].max() < 1e5
+    assert curve["voltage"].min() >= 3.05
+    assert np.all(np.diff(curve["voltage"]) >= 0)
+
+
+def test_preprocess_half_cycle_derivative_rebin_and_second_smooth() -> None:
+    params: signal.PreprocessParams = {
+        **DERIV_PARAMS,
+        "spike_removal": False,
+        "rebin_width_mV": 20.0,
+        "second_smooth_window": 5,
+    }
+    curve, info = signal.preprocess_half_cycle(
+        _raw_step(), params, direction=1.0, window=(3.05, 3.95)
+    )
+    assert curve is not None
+    assert curve["voltage"].size == 45
+    assert info["n_spikes"] == 0
+
+
+def test_preprocess_half_cycle_derivative_too_few_points() -> None:
+    curve, info = signal.preprocess_half_cycle(
+        _raw_step(), DERIV_PARAMS, direction=1.0, window=(3.5, 3.505)
+    )
+    assert curve is None
+    assert info["note"] == "fewer than 5 points after trimming"
+
+
+def test_preprocess_half_cycle_default_method(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(signal, "DQDV_METHOD", "derivative")
+    _, info = signal.preprocess_half_cycle(
+        _raw_step(), {}, direction=1.0, window=(3.05, 3.95)
+    )
+    assert info["dqdv_method"] == "derivative"
+
+
+def test_preprocess_half_cycle_bad_method() -> None:
+    with pytest.raises(ValueError, match="dqdv_method must be one of"):
+        signal.preprocess_half_cycle(
+            _raw_step(), {"dqdv_method": "fourier"}, direction=1.0, window=(3.0, 4.0)
+        )

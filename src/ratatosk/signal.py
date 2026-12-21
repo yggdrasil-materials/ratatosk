@@ -66,10 +66,12 @@ __all__ = [
     "TERMINAL_TRIM_FACTOR",
     "TERMINAL_TRIM_FIXED_MV",
     "TERMINAL_TRIM_MAX_FRACTION",
+    "Curve",
     "DqDvProfile",
     "HalfCycleSignal",
     "HistogramInfo",
     "PlateauStructure",
+    "PreprocessInfo",
     "PreprocessParams",
     "RebinSensitivity",
     "Reversal",
@@ -2343,31 +2345,103 @@ DQDV_METHOD = "histogram"
 DQDV_METHODS = ("derivative", "histogram")
 
 
-def preprocess_half_cycle(
-    df_step, params, *, direction, window, capacity_col=None, step=None
-):
+class Curve(TypedDict, total=False):
     """
-    One half-cycle, from raw records to a curve ready for detection.
+    A processed half-cycle curve, as returned by `preprocess_half_cycle`.
 
-    Two paths, selected by `params["dqdv_method"]` or `DQDV_METHOD`.
+    ``occupancy`` and ``rebin_at_phase`` are present only on the histogram path.
+    """
 
-    DERIVATIVE. The order of operations is 1.8.7's exactly — strip the
-    constant-voltage hold in acquisition order, THEN sort by voltage, trim,
-    rebin, despike, smooth — because changing it would change every fitted
-    value.
+    voltage: npt.NDArray[np.float64]
+    dqdv_raw: npt.NDArray[np.float64]
+    dqdv: npt.NDArray[np.float64]
+    occupancy: npt.NDArray[np.float64] | None
+    rebin_at_phase: Callable[
+        [float], tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]
+    ]
 
-    HISTOGRAM. Strip the constant-voltage hold, then bin the charge by
-    voltage. No sort (a histogram is order-free), no rebin (the bin IS the
-    rebin), no despike and no smoothing beyond a fixed three-point kernel,
-    and no `orient_dqdv` — a record's charge lands in the bin for the voltage
-    it was measured at whichever way the voltage happened to be moving.
+
+class PreprocessInfo(TypedDict, total=False):
+    """
+    What `preprocess_half_cycle` did to a half-cycle, and why it returned no curve if it did not.
+
+    The histogram keys (``bin_width_mV``, ``n_empty_bins``, ``charge_outside_window``) are present only on that path, and
+    ``n_spikes`` and ``smoothed`` only when a curve was produced.
+    """
+
+    n_cv: int
+    cv_method: str
+    raw_n: int
+    n_spikes: int
+    n_oriented: int
+    smoothed: bool
+    dqdv_method: str
+    note: str
+    bin_width_mV: float
+    n_empty_bins: int
+    charge_outside_window: float
+
+
+def preprocess_half_cycle(  # pylint: disable=too-many-locals
+    df_step: pd.DataFrame,
+    params: PreprocessParams,
+    *,
+    direction: float,
+    window: tuple[float, float],
+    capacity_col: str | None = None,
+    step: str | None = None,
+) -> tuple[Curve | None, PreprocessInfo]:
+    """
+    Process one half-cycle from raw records to a curve ready for detection.
+
+    Two paths, selected by ``params["dqdv_method"]`` or ``DQDV_METHOD``.
+
+    DERIVATIVE. The order of operations is 1.8.7's exactly — strip the constant-voltage hold in acquisition order, THEN
+    sort by voltage, trim, rebin, despike, smooth — because changing it would change every fitted value. Plateau records
+    whose voltage stepped backwards are re-signed first (`orient_dqdv`), and the sort is stable so that tied voltages
+    keep acquisition order.
+
+    HISTOGRAM. Strip the constant-voltage hold, then bin the charge by voltage. No sort (a histogram is order-free), no
+    rebin (the bin IS the rebin), no despike and no smoothing beyond the binomial kernel, and no `orient_dqdv` — a
+    record's charge lands in the bin for the voltage it was measured at whichever way the voltage happened to be moving.
+
+    Parameters
+    ----------
+    df_step : pd.DataFrame
+        One half-cycle's records in acquisition order, with ``Voltage``, ``dQ/dV`` (derivative path) and the capacity
+        column (histogram path).
+    params : PreprocessParams
+        Preprocessing parameters, as from `auto_preprocess_params` plus ``dqdv_method``.
+    direction : float
+        Measured direction of the half-cycle, +1 rising or -1 falling.
+    window : tuple[float, float]
+        Dataset-wide voltage window from `voltage_window`.
+    capacity_col : str | None
+        Capacity column; chosen from ``step`` when None.
+    step : str | None
+        Step label, which sets the sign of the histogram curve; +1 when None.
+
+    Returns
+    -------
+    curve : Curve | None
+        The processed curve, or None if there was not enough data for one.
+    info : PreprocessInfo
+        What was done: records removed as a constant-voltage hold and how, the raw record count, spikes replaced,
+        records re-signed, whether smoothing was applied, the path, histogram diagnostics, and a note saying why no
+        curve was produced.
+
+    Raises
+    ------
+    ValueError
+        If ``dqdv_method`` is not one of ``DQDV_METHODS``.
     """
     raw_n = len(df_step)
     stripped, n_cv, how = strip_cv_hold(df_step)
 
     method = str(params.get("dqdv_method") or DQDV_METHOD).lower()
     if method not in DQDV_METHODS:
-        raise ValueError(f"dqdv_method must be one of {DQDV_METHODS}, not {method!r}")
+        msg = f"dqdv_method must be one of {DQDV_METHODS}, not {method!r}"
+        raise ValueError(msg)
 
     if method == "histogram":
         qcol = capacity_col or (
@@ -2376,14 +2450,14 @@ def preprocess_half_cycle(
             else "Charge_Capacity"
         )
         if qcol not in stripped.columns:
-            return None, dict(
-                n_cv=n_cv,
-                cv_method=how,
-                raw_n=raw_n,
-                n_oriented=0,
-                dqdv_method=method,
-                note=f"no {qcol} column for the histogram path",
-            )
+            return None, {
+                "n_cv": n_cv,
+                "cv_method": how,
+                "raw_n": raw_n,
+                "n_oriented": 0,
+                "dqdv_method": method,
+                "note": f"no {qcol} column for the histogram path",
+            }
         bw = (
             params.get("histogram_bin_mV")
             or params.get("rebin_width_mV")
@@ -2400,14 +2474,14 @@ def preprocess_half_cycle(
             sign=dqdv_sign(step) if step is not None else 1.0,
         )
         if centres.size < 5:
-            return None, dict(
-                n_cv=n_cv,
-                cv_method=how,
-                raw_n=raw_n,
-                n_oriented=0,
-                dqdv_method=method,
-                note="too few filled bins for a curve",
-            )
+            return None, {
+                "n_cv": n_cv,
+                "cv_method": how,
+                "raw_n": raw_n,
+                "n_oriented": 0,
+                "dqdv_method": method,
+                "note": "too few filled bins for a curve",
+            }
         # A closure that rebuilds this curve with the bin EDGES shifted by a
         # fraction of a bin. Everything else is held: the same records, the
         # same width actually used, the same kernel, the same sign. Detection
@@ -2420,13 +2494,43 @@ def preprocess_half_cycle(
         _kern = params.get("histogram_smooth_bins")
         _sign = dqdv_sign(step) if step is not None else 1.0
 
-        def _rebin_at_phase(
-            frac, _v=v_all, _q=q_all, _w=_w_used, _win=window, _k=_kern, _s=_sign
-        ):
-            # `phase=` rather than a shifted window: see the note beside the
-            # grid anchor in `histogram_dqdv`. Shifting the window was undone
-            # by the visited-span clip on exactly the half-cycles this test
-            # matters for.
+        def _rebin_at_phase(  # pylint: disable=too-many-arguments
+            frac: float,
+            _v: npt.NDArray[np.float64] = v_all,
+            _q: npt.NDArray[np.float64] = q_all,
+            _w: float = _w_used,
+            _win: tuple[float, float] = window,
+            _k: int | None = _kern,
+            _s: float = _sign,
+        ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+            """
+            Rebuild this half-cycle's curve with the bin grid offset by a fraction of a bin.
+
+            ``phase=`` rather than a shifted window: see the note beside the grid anchor in `histogram_dqdv`. Shifting
+            the window was undone by the visited-span clip on exactly the half-cycles this test matters for.
+
+            Parameters
+            ----------
+            frac : float
+                Offset as a fraction of the bin width used.
+            _v : npt.NDArray[np.float64]
+                Voltages, bound at definition.
+            _q : npt.NDArray[np.float64]
+                Capacities, bound at definition.
+            _w : float
+                Bin width used, bound at definition.
+            _win : tuple[float, float]
+                Voltage window, bound at definition.
+            _k : int | None
+                Smoothing kernel, bound at definition.
+            _s : float
+                Sign, bound at definition.
+
+            Returns
+            -------
+            tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]
+                Bin centres and dQ/dV.
+            """
             c2, y2, _i2 = histogram_dqdv(
                 _v,
                 _q,
@@ -2439,30 +2543,30 @@ def preprocess_half_cycle(
             return c2, y2
 
         return (
-            dict(
-                voltage=centres,
-                dqdv_raw=y,
-                dqdv=y,
-                occupancy=hinfo.get("occupancy"),
-                rebin_at_phase=_rebin_at_phase,
-            ),
-            dict(
-                n_cv=n_cv,
-                cv_method=how,
-                raw_n=raw_n,
-                n_spikes=0,
-                n_oriented=0,
-                smoothed=bool(HISTOGRAM_SMOOTH_KERNEL),
-                dqdv_method=method,
-                note="",
-                bin_width_mV=hinfo["bin_width_mV"],
-                n_empty_bins=hinfo["n_empty"],
-                charge_outside_window=float(
-                    hinfo["charge_total"] - hinfo["charge_in_window"]
-                )
-                if np.isfinite(hinfo["charge_total"])
-                else np.nan,
-            ),
+            {
+                "voltage": centres,
+                "dqdv_raw": y,
+                "dqdv": y,
+                "occupancy": hinfo.get("occupancy"),
+                "rebin_at_phase": _rebin_at_phase,
+            },
+            {
+                "n_cv": n_cv,
+                "cv_method": how,
+                "raw_n": raw_n,
+                "n_spikes": 0,
+                "n_oriented": 0,
+                "smoothed": bool(HISTOGRAM_SMOOTH_KERNEL),
+                "dqdv_method": method,
+                "note": "",
+                "bin_width_mV": hinfo["bin_width_mV"],
+                "n_empty_bins": hinfo["n_empty"],
+                "charge_outside_window": (
+                    float(hinfo["charge_total"] - hinfo["charge_in_window"])
+                    if np.isfinite(hinfo["charge_total"])
+                    else np.nan
+                ),
+            },
         )
 
     # --- the derivative path -------------------------------------------
@@ -2490,17 +2594,21 @@ def preprocess_half_cycle(
     lo, hi = window
     d = d[(d["Voltage"] >= lo) & (d["Voltage"] <= hi)]
     if len(d) < 5:
-        return None, dict(
-            n_cv=n_cv,
-            cv_method=how,
-            raw_n=raw_n,
-            n_oriented=n_oriented,
-            dqdv_method=method,
-            note="fewer than 5 points after trimming",
-        )
+        return None, {
+            "n_cv": n_cv,
+            "cv_method": how,
+            "raw_n": raw_n,
+            "n_oriented": n_oriented,
+            "dqdv_method": method,
+            "note": "fewer than 5 points after trimming",
+        }
 
-    voltage = pd.to_numeric(d["Voltage"], errors="coerce").values.copy()
-    dqdv_raw = pd.to_numeric(d["dQ/dV"], errors="coerce").values.copy()
+    voltage = pd.to_numeric(d["Voltage"], errors="coerce").to_numpy(
+        dtype=float, copy=True
+    )
+    dqdv_raw = pd.to_numeric(d["dQ/dV"], errors="coerce").to_numpy(
+        dtype=float, copy=True
+    )
 
     rebin = params.get("rebin_width_mV")
     if rebin:
@@ -2516,24 +2624,26 @@ def preprocess_half_cycle(
         )
 
     smoothed, was = smooth_dqdv(
-        work.values, params.get("smoothing_window"), params.get("polyorder", 3)
+        np.asarray(work.to_numpy(), dtype=np.float64),
+        params.get("smoothing_window"),
+        params.get("polyorder", 3),
     )
     second = params.get("second_smooth_window")
     if second:
         smoothed, _ = smooth_dqdv(smoothed, second, params.get("polyorder", 3))
 
     return (
-        dict(voltage=voltage, dqdv_raw=dqdv_raw, dqdv=smoothed),
-        dict(
-            n_cv=n_cv,
-            cv_method=how,
-            raw_n=raw_n,
-            n_spikes=n_spikes,
-            n_oriented=n_oriented,
-            smoothed=bool(was),
-            dqdv_method=method,
-            note="",
-        ),
+        {"voltage": voltage, "dqdv_raw": dqdv_raw, "dqdv": smoothed},
+        {
+            "n_cv": n_cv,
+            "cv_method": how,
+            "raw_n": raw_n,
+            "n_spikes": n_spikes,
+            "n_oriented": n_oriented,
+            "smoothed": bool(was),
+            "dqdv_method": method,
+            "note": "",
+        },
     )
 
 
