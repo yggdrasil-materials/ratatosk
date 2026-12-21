@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import numpy as np
 import psutil
+from joblib import Parallel, delayed
 from joblib.externals.loky import ProcessPoolExecutor, reusable_executor
 from lmfit import Model as _LMModel
 from lmfit.models import PolynomialModel, PseudoVoigtModel
@@ -4072,14 +4073,37 @@ PROGRESS_EVERY_SECONDS = 15.0
 PROGRESS_MIN_JOBS = 40
 
 
-def fit_many(jobs, *, n_jobs=None, verbose=True, label=""):
+def fit_many(
+    jobs: Sequence[FitJob],
+    *,
+    n_jobs: int | None = None,
+    verbose: bool = True,
+    label: str = "",
+) -> list[FitResult]:
     """
-    Fit a list of (voltage, dqdv, spec, key) tuples.
+    Fit a list of half-cycles, serially or on a worker pool as `plan_workers` decides.
 
-    Order of the returned list matches `jobs`. `label` names the pass in the
-    progress line, because a run makes three different ones — calibration,
-    the production fit, and the closure interval — and "fitting 600" with no
-    label does not say which.
+    A long pass reports progress at most every ``PROGRESS_EVERY_SECONDS`` once it has ``PROGRESS_MIN_JOBS`` jobs, so a
+    fast run stays quiet and a slow one keeps saying it is alive. On a pool, results are counted as they land and the
+    caller's order is then restored from the keys it asked for; a result the pool lost is reported as a failure, not
+    dropped.
+
+    Parameters
+    ----------
+    jobs : Sequence[FitJob]
+        ``(voltage, dqdv, spec, key)`` for each half-cycle.
+    n_jobs : int | None
+        The most processes to use; every core but one when None.
+    verbose : bool
+        Whether to log the plan and progress.
+    label : str
+        Names the pass in the progress line, because a run makes several — calibration, the production fit, the
+        closure interval — and "fitting 600" with no label does not say which.
+
+    Returns
+    -------
+    list[FitResult]
+        One result per job, in the order of ``jobs``.
     """
     if not jobs:
         return []
@@ -4089,78 +4113,83 @@ def fit_many(jobs, *, n_jobs=None, verbose=True, label=""):
     show = verbose and total >= PROGRESS_MIN_JOBS
     tag = f"{label} " if label else ""
     t0 = time.perf_counter()
-    state = {"n": len(done), "t": t0}
+    state = {"t": t0}
 
-    def _tick(n):
-        """Print at most every PROGRESS_EVERY_SECONDS, with an ETA."""
+    def _tick(n: int) -> None:
+        """
+        Report progress at most every ``PROGRESS_EVERY_SECONDS``, with an estimate of the time left.
+
+        Parameters
+        ----------
+        n : int
+            Jobs fitted so far.
+        """
         now = time.perf_counter()
         if n < total and now - state["t"] < PROGRESS_EVERY_SECONDS:
             return
         state["t"] = now
         el = now - t0
         eta = (el / n * (total - n)) if n else float("nan")
-        print(
+        logger.info(
             f"      {tag}{n}/{total} fitted   {el:.0f} s elapsed"
-            + (f", ~{eta:.0f} s left" if np.isfinite(eta) and n < total else ""),
-            flush=True,
+            + (f", ~{eta:.0f} s left" if np.isfinite(eta) and n < total else "")
         )
 
+    remaining = jobs[len(done) :]
     if workers == 1:
         rest = []
-        for v, y, sp, k in jobs[len(done) :]:
+        for v, y, sp, k in remaining:
             rest.append(fit_half_cycle(v, y, sp, key=k))
             if show:
                 _tick(len(done) + len(rest))
         return done + rest
 
-    from joblib import Parallel, delayed
-
-    # `return_as="generator_unordered"` lets results be counted as they land
-    # rather than all at once at the end, which is the whole point of a
-    # progress line. Older joblib does not have it; there the pass runs as it
-    # always did and simply reports when it finishes.
-    try:
-        gen = Parallel(n_jobs=workers, return_as="generator_unordered")(
-            delayed(fit_half_cycle)(v, y, sp, key=k)
-            for v, y, sp, k in jobs[len(done) :]
+    gen = Parallel(n_jobs=workers, return_as="generator_unordered")(
+        delayed(fit_half_cycle)(v, y, sp, key=k) for v, y, sp, k in remaining
+    )
+    got = []
+    for r in gen:
+        got.append(r)
+        if show:
+            _tick(len(done) + len(got))
+    # generator_unordered gives no ordering guarantee, so the caller's order is restored from the keys it asked for.
+    # `fit_many` promises order and several callers zip its output against `jobs`.
+    by_key: dict[object, list[FitResult]] = {}
+    for r in got:
+        by_key.setdefault(_hashable(r.get("key")), []).append(r)
+    ordered: list[FitResult] = []
+    for job in remaining:
+        k = job[3]
+        bucket = by_key.get(_hashable(k))
+        ordered.append(
+            bucket.pop(0)
+            if bucket
+            else {
+                "key": k,
+                "success": False,
+                "reason": "result lost in the worker pool",
+                "components": [],
+            }
         )
-        got = []
-        for r in gen:
-            got.append(r)
-            if show:
-                _tick(len(done) + len(got))
-        # generator_unordered gives no ordering guarantee, so the caller's
-        # order is restored from the keys it asked for. `fit_many` promises
-        # order and several callers zip its output against `jobs`.
-        by_key = {}
-        for r in got:
-            by_key.setdefault(_hashable(r.get("key")), []).append(r)
-        rest = []
-        for v, y, sp, k in jobs[len(done) :]:
-            bucket = by_key.get(_hashable(k))
-            rest.append(
-                bucket.pop(0)
-                if bucket
-                else {
-                    "key": k,
-                    "success": False,
-                    "reason": "result lost in the worker pool",
-                    "components": [],
-                }
-            )
-        return done + rest
-    except TypeError:
-        rest = Parallel(n_jobs=workers)(
-            delayed(fit_half_cycle)(v, y, sp, key=k)
-            for v, y, sp, k in jobs[len(done) :]
-        )
-        return done + list(rest)
+    return done + ordered
 
 
-def _hashable(k):
-    """A dict key for a job key that may itself be a list or an ndarray."""
+def _hashable(k: object) -> object:
+    """
+    Turn a job key into a dict key, even where it is a list or an ndarray.
+
+    Parameters
+    ----------
+    k : object
+        The job key.
+
+    Returns
+    -------
+    object
+        ``k`` itself if it is hashable, else its ``repr``.
+    """
     try:
         hash(k)
-        return k
     except TypeError:
         return repr(k)
+    return k

@@ -14,7 +14,7 @@ from lmfit.lineshapes import pvoigt
 from ratatosk import fitting
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 VOLTAGE = np.linspace(3.0, 4.0, 501)
 GRID = np.linspace(3.0, 4.2, 241)
@@ -1409,3 +1409,88 @@ def test_plan_workers_parallel(
     assert planned == workers
     assert len(done) == 3
     assert said in caplog.text
+
+
+def test_fit_many_serial(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(fitting, "PROGRESS_MIN_JOBS", 1)
+    monkeypatch.setattr(fitting, "PROGRESS_EVERY_SECONDS", 0.0)
+    jobs = _shoulder_jobs(5)
+    results = fitting.fit_many(jobs, n_jobs=4, label="calibration")
+    assert [r["key"] for r in results] == [job[3] for job in jobs]
+    assert all(r["success"] for r in results)
+    assert "calibration 5/5 fitted" in caplog.text
+    assert not fitting.fit_many([])
+
+
+def test_fit_many_parallel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On a pool the results come back in the order asked for."""
+    monkeypatch.setattr(fitting, "PARALLEL_MIN_SECONDS", 0.0)
+    monkeypatch.setattr(
+        fitting, "memory_budget_workers", lambda: (None, "memory unread")
+    )
+    jobs = _shoulder_jobs(8)
+    results = fitting.fit_many(jobs, n_jobs=2, verbose=False)
+    fitting.release_workers()
+    assert [r["key"] for r in results] == [job[3] for job in jobs]
+    serial = fitting.fit_many(jobs, n_jobs=1, verbose=False)
+    assert [r["r_squared"] for r in results] == [r["r_squared"] for r in serial]
+
+
+def test_fit_many_lost_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A result the pool did not return is a failure in its place, not a gap."""
+
+    class _Lossy:
+        """A pool that loses the last job."""
+
+        def __init__(self, n_jobs: int, return_as: str) -> None:
+            """
+            Accept the pool's arguments.
+
+            Parameters
+            ----------
+            n_jobs : int
+                Ignored.
+            return_as : str
+                Ignored.
+            """
+            self.n_jobs, self.return_as = n_jobs, return_as
+
+        def __call__(
+            self, calls: Iterator[tuple[Callable[..., fitting.FitResult], tuple, dict]]
+        ) -> list:
+            """
+            Run every call but the last, in reverse.
+
+            Parameters
+            ----------
+            calls : Iterator[tuple[Callable[..., fitting.FitResult], tuple, dict]]
+                The delayed calls.
+
+            Returns
+            -------
+            list
+                The results.
+            """
+            done = [fn(*args, **kwargs) for fn, args, kwargs in calls]
+            return done[:-1][::-1]
+
+    monkeypatch.setattr(fitting, "PARALLEL_MIN_SECONDS", 0.0)
+    monkeypatch.setattr(
+        fitting, "memory_budget_workers", lambda: (None, "memory unread")
+    )
+    monkeypatch.setattr(fitting, "Parallel", _Lossy)
+    jobs = _shoulder_jobs(6)
+    results = fitting.fit_many(jobs, n_jobs=2, verbose=False)
+    assert [r["key"] for r in results] == [job[3] for job in jobs]
+    assert results[-1]["reason"] == "result lost in the worker pool"
+    assert all(r["success"] for r in results[:-1])
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [((1, "Charge"), (1, "Charge")), ([1, "Charge"], "[1, 'Charge']"), (None, None)],
+)
+def test_hashable(key: object, expected: object) -> None:
+    assert fitting._hashable(key) == expected
