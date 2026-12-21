@@ -927,7 +927,7 @@ def _bands(unsound: set[int]) -> Callable[[int, str], str]:
     Callable[[int, str], str]
         The band of a half-cycle.
     """
-    return lambda cycle, _step: "anomalous" if cycle in unsound else "clean"
+    return lambda cycle, _step: "ANOMALOUS" if cycle in unsound else "clean"
 
 
 def test_choose_reference_cycle_no_cycles() -> None:
@@ -1431,3 +1431,197 @@ def test_normalise_flags() -> None:
     assert table["is_recurrent"].tolist() == [True, False]
     assert table["is_truncated"].tolist() == [False, False]
     assert table["is_shoulder"].dtype == bool
+
+
+def _run(n: int = 6) -> Signals:
+    """
+    Build a charge run with peaks at 3.3 and 3.6 V, the second missing in cycle 4, and a too-short cycle 7.
+
+    Parameters
+    ----------
+    n : int
+        Number of full cycles.
+
+    Returns
+    -------
+    Signals
+        The half-cycles.
+    """
+    curves = {
+        (c, "Charge"): _gaussians(
+            FLANK_VOLTAGE, (3.3, 10.0, 0.02), (3.6, 0.0 if c == 4 else 6.0, 0.02)
+        )
+        for c in range(1, n + 1)
+    }
+    signals = _signals(curves)
+    signals[(n + 1, "Charge")] = HalfCycleSignal(
+        cycle=n + 1, step="Charge", direction=1.0, note="ended early"
+    )
+    return signals
+
+
+def test_detect_all(caplog: pytest.LogCaptureFixture) -> None:
+    detection = detect.detect_all(_run(), name="cell")
+    assert detection.name == "cell"
+    assert detection.reference_cycle == 2
+    assert detection.reference_severity == detect.REF_WARN
+    assert detection.skipped == {(7, "Charge"): "ended early"}
+    assert detection.counts("Charge").tolist() == [2, 2, 2, 2, 2, 2, 0]
+    gap = detection.peaks[(4, "Charge")]
+    assert gap["is_inferred"].tolist() == [False, True]
+    assert gap.loc[1, "inferred_from_cycle"] == 3
+    assert detection.reference_voltages("Charge").tolist() == pytest.approx([3.3, 3.6])
+    assert "1 seed(s) inferred from neighbouring cycles" in caplog.text
+    assert "[cell] : peak detection" in caplog.text
+
+
+def test_detect_all_quiet(caplog: pytest.LogCaptureFixture) -> None:
+    detect.detect_all(_run(), verbose=False)
+    assert "peak detection" not in caplog.text
+
+
+def test_detect_all_chooses_with_integrity() -> None:
+    detection = detect.detect_all(_run(), integrity=_bands({2}), verbose=False)
+    assert detection.reference_cycle == 3
+    assert detection.reference_severity == detect.REF_OK
+
+
+def test_detect_all_explicit_reference(caplog: pytest.LogCaptureFixture) -> None:
+    detection = detect.detect_all(
+        _run(), name="cell", reference_cycle=5, integrity=_bands({5})
+    )
+    assert (detection.reference_cycle, detection.reference_severity) == (
+        5,
+        detect.REF_BAD,
+    )
+    assert "reference cycle 5 is flagged ANOMALOUS" in caplog.text
+    empty = detect.detect_all({}, reference_cycle=3, verbose=False)
+    assert (
+        empty.reference_cycle,
+        empty.reference_reason,
+        empty.reference_severity,
+    ) == (
+        3,
+        "no cycles available",
+        detect.REF_BAD,
+    )
+
+
+def test_detect_all_spec() -> None:
+    """Held 400 mV apart, and with no shoulder pass to find it on the flank, the 3.6 V feature is not a peak."""
+    spec = detect.DetectSpec(min_distance_mV=400, shoulder_detection=False)
+    wide = detect.detect_all(_run(), spec=spec, verbose=False)
+    assert wide.counts("Charge").tolist() == [1, 1, 1, 1, 1, 1, 0]
+    assert wide.spec is not None
+    assert wide.spec.min_distance_mV == 400.0
+
+
+def _has_charge(_cycle: int, step: str) -> bool:
+    """
+    Say only charge half-cycles exist.
+
+    Parameters
+    ----------
+    _cycle : int
+        Ignored.
+    step : str
+        The step.
+
+    Returns
+    -------
+    bool
+        Whether it is a charge.
+    """
+    return step == "Charge"
+
+
+@pytest.mark.parametrize(
+    ("ref", "unsound", "expected"),
+    [
+        pytest.param(3, None, (3, "set explicitly", detect.REF_WARN), id="unchecked"),
+        pytest.param(
+            9,
+            None,
+            (6, "requested cycle not present; adjusted to 6", detect.REF_WARN),
+            id="nearest",
+        ),
+        pytest.param(
+            3,
+            set(),
+            (3, "set explicitly; it passes the integrity check", detect.REF_OK),
+            id="sound",
+        ),
+        pytest.param(
+            3,
+            {3},
+            (
+                3,
+                "set explicitly; FLAGGED ANOMALOUS by the integrity check",
+                detect.REF_BAD,
+            ),
+            id="anomalous",
+        ),
+    ],
+)
+def test_explicit_reference(
+    ref: int, unsound: set[int] | None, expected: tuple[int, str, str]
+) -> None:
+    integrity = None if unsound is None else _bands(unsound)
+    assert (
+        detect._explicit_reference(ref, [1, 2, 3, 6], _has_charge, integrity)
+        == expected
+    )
+
+
+def test_explicit_reference_unassessed() -> None:
+    """A band outside SOUND_BANDS is said, not accepted; with no half-cycles both are asked."""
+    asked: list[tuple[int, str]] = []
+
+    def integrity(cycle: int, step: str) -> str:
+        """
+        Record the question and answer "unknown".
+
+        Parameters
+        ----------
+        cycle : int
+            The cycle.
+        step : str
+            The step.
+
+        Returns
+        -------
+        str
+            Always ``"unknown"``.
+        """
+        asked.append((cycle, step))
+        return "unknown"
+
+    result = detect._explicit_reference(2, [2], lambda _c, _s: False, integrity)
+    assert result == (
+        2,
+        "set explicitly; the integrity check could not assess it (unknown, unknown)",
+        detect.REF_WARN,
+    )
+    assert asked == [(2, "Charge"), (2, "Discharge")]
+
+
+def test_half_cycle_windows() -> None:
+    signals = _run()
+    windows = detect._half_cycle_windows(signals)
+    assert windows[(1, "Charge")] == (3.0, 4.0)
+    assert (7, "Charge") not in windows
+
+
+def test_log_recurrence(caplog: pytest.LogCaptureFixture) -> None:
+    declined: detect.Recurrence = {
+        "features": [],
+        "density": 40.0,
+        "declined": "too dense",
+        "n_half_cycles": 3,
+    }
+    detect._log_recurrence("cell", RECURRENT | {"Discharge": declined}, 2)
+    assert (
+        "recurrence (charge): 3.600 V (100% of cycles, 40% of the curve)" in caplog.text
+    )
+    assert "recurrence (discharge): not measured — too dense" in caplog.text
+    assert "2 recurrent seed(s) added" in caplog.text

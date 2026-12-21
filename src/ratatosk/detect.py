@@ -60,6 +60,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
+from loguru import logger
 from scipy.signal import find_peaks, peak_prominences, peak_widths, savgol_filter
 
 from .compat import trapezoid
@@ -3183,39 +3184,176 @@ def infer_missing_seeds(
     return InferredSeeds(added, refused)
 
 
-def detect_all(
-    signals,
-    *,
-    name="",
-    spec=None,
-    reference_cycle=None,
-    integrity=None,
-    verbose=True,
-    efficiency=None,
-):
+def _explicit_reference(
+    ref: int,
+    cycles: Sequence[int],
+    has_step: Callable[[int, str], bool],
+    integrity: Callable[[int, str], str] | None,
+) -> tuple[int, str, str]:
     """
-    Detect across a dataset and choose its reference cycle.
+    Honour, check and grade a reference cycle the operator chose.
+
+    An explicit choice is never overridden. A cycle that is not present is moved to the NEAREST one available, not
+    the second in the record. Only the half-cycles the cycle has are judged, exactly as the automatic path does
+    (asking for both meant a one-sided cycle could never pass), and anything outside ``SOUND_BANDS`` is "we could not
+    tell", which is said rather than accepted with a bare "set explicitly".
 
     Parameters
     ----------
-    signals : {(cycle, step): signal.HalfCycleSignal}
-    reference_cycle : int, optional
-        An EXPLICIT choice. Supplying it means the user chose it, so it is
-        honoured, checked and warned about — never overridden. There is no
-        sentinel value and no defaults dict to disambiguate: 1.8.7 inferred
-        intent from `'reference_cycle' in params`, which Cell 3 makes true for
-        every dataset, and the selector was therefore inert on every real run.
-    integrity : callable(cycle, step) -> str, optional
-    efficiency : {cycle: CE percent}, optional
-        Passed through to `choose_reference_cycle`, which uses it to find the
-        end of formation. See `formation_end`.
+    ref : int
+        The requested cycle.
+    cycles : Sequence[int]
+        The cycles available, in ascending order; at least one.
+    has_step : Callable[[int, str], bool]
+        Whether a half-cycle exists.
+    integrity : Callable[[int, str], str] | None
+        The integrity band of a half-cycle; unchecked when None.
+
+    Returns
+    -------
+    cycle : int
+        The reference cycle.
+    reason : str
+        What was done with the choice, and what the integrity check said.
+    severity : str
+        ``REF_OK`` if every half-cycle it has is sound, ``REF_BAD`` if any is ANOMALOUS, else ``REF_WARN``: an
+        operator-chosen cycle has not been checked unless the check is present and passes.
+    """
+    reason = "set explicitly"
+    severity = REF_WARN
+    if ref not in cycles:
+        ref = min(cycles, key=lambda c: (abs(c - ref), c))
+        reason = f"requested cycle not present; adjusted to {ref}"
+    if integrity is None:
+        return ref, reason, severity
+    bands = [integrity(ref, s) for s in ("Charge", "Discharge") if has_step(ref, s)]
+    if not bands:
+        bands = [integrity(ref, s) for s in ("Charge", "Discharge")]
+    if all(b in SOUND_BANDS for b in bands):
+        return ref, reason + "; it passes the integrity check", REF_OK
+    if "ANOMALOUS" in bands:
+        return ref, reason + "; FLAGGED ANOMALOUS by the integrity check", REF_BAD
+    return (
+        ref,
+        reason
+        + "; the integrity check could not assess it ("
+        + ", ".join(str(b) for b in bands)
+        + ")",
+        severity,
+    )
+
+
+def _half_cycle_windows(
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+) -> dict[tuple[int, str], tuple[float, float]]:
+    """
+    Give each half-cycle's own voltage range.
+
+    An inferred seed is checked against the data it is about to be fitted to rather than against the neighbour it was
+    copied from.
+
+    Parameters
+    ----------
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        The half-cycles.
+
+    Returns
+    -------
+    dict[tuple[int, str], tuple[float, float]]
+        Lowest and highest voltage by ``(cycle, step)``, for half-cycles with a curve.
+    """
+    windows = {}
+    for key, sig in signals.items():
+        v = np.asarray(sig.voltage, float)
+        if v.size:
+            windows[key] = (float(np.nanmin(v)), float(np.nanmax(v)))
+    return windows
+
+
+def _log_recurrence(
+    name: str, recurrent: Mapping[str, Recurrence], n_seeded: int
+) -> None:
+    """
+    Log what the recurrence pass found and how many seeds it added.
+
+    Parameters
+    ----------
+    name : str
+        The dataset, to label the messages.
+    recurrent : Mapping[str, Recurrence]
+        ``recurrent_maxima``'s result.
+    n_seeded : int
+        ``add_recurrent_seeds``'s count.
+    """
+    for step in ("Charge", "Discharge"):
+        result = recurrent.get(step)
+        if not result:
+            continue
+        if result.get("declined"):
+            logger.info(
+                f"[{name}] : recurrence ({step.lower()}): not measured — {result['declined']}"
+            )
+        elif result["features"]:
+            features = ", ".join(
+                f"{d['voltage']:.3f} V ({d['occupancy']:.0%} of cycles, {d['share']:.0%} of the curve)"
+                for d in result["features"]
+            )
+            logger.info(f"[{name}] : recurrence ({step.lower()}): {features}")
+    if n_seeded:
+        logger.info(
+            f"[{name}] : {n_seeded} recurrent seed(s) added to half-cycles that did not detect them on their own"
+        )
+
+
+def detect_all(
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+    *,
+    name: str = "",
+    spec: DetectSpec | None = None,
+    reference_cycle: int | None = None,
+    integrity: Callable[[int, str], str] | None = None,
+    verbose: bool = True,
+    efficiency: Mapping[int, float] | None = None,
+) -> Detection:
+    """
+    Detect across a dataset and choose its reference cycle.
+
+    Each half-cycle is detected on its own (``detect_half_cycle``); features that recur across the dataset are seeded
+    where a half-cycle missed them (``recurrent_maxima``, ``add_recurrent_seeds``); the reference cycle is chosen
+    (``choose_reference_cycle``) or the operator's is checked; and single-cycle gaps at the reference's peaks are
+    bridged from the nearest cycle (``infer_missing_seeds``).
+
+    Parameters
+    ----------
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        The half-cycles, keyed by ``(cycle, step)``; those under 10 samples are recorded in ``Detection.skipped``.
+    name : str
+        The dataset, to label the result and the messages.
+    spec : DetectSpec | None
+        The parameters to detect with; the defaults when None.
+    reference_cycle : int | None
+        An EXPLICIT choice. Supplying it means the operator chose it, so it is honoured, checked and warned about —
+        never overridden. There is no sentinel value and no defaults dict to disambiguate: 1.8.7 inferred intent from
+        ``'reference_cycle' in params``, which Cell 3 makes true for every dataset, and the selector was therefore
+        inert on every real run.
+    integrity : Callable[[int, str], str] | None
+        The integrity band of a half-cycle, to judge the reference cycle with.
+    verbose : bool
+        Whether to log what was dropped, seeded, capped and chosen, and the summary block.
+    efficiency : Mapping[int, float] | None
+        Coulombic efficiency in percent by cycle, passed to ``choose_reference_cycle`` to find the end of formation.
+
+    Returns
+    -------
+    Detection
+        The peaks, the reference cycle and why.
     """
     spec = spec or DetectSpec()
-    peaks, skipped = {}, {}
+    peaks: dict[tuple[int, str], pd.DataFrame] = {}
+    skipped: dict[tuple[int, str], str] = {}
     # Totalled HERE, as each half-cycle is detected: the seeding passes below rebuild seeded frames with a concat,
     # which drops `attrs`.
-    _nph = 0
-
+    n_phase = 0
     for key in sorted(signals):
         sig = signals[key]
         if sig.voltage.size < 10:
@@ -3223,48 +3361,22 @@ def detect_all(
             peaks[key] = pd.DataFrame()
             continue
         peaks[key] = detect_half_cycle(sig, spec)
-        _nph += int(peaks[key].attrs.get("phase_unstable_dropped", 0))
-
-    # --- RECURRENCE: what comes back at the same potential -------------
-    # Runs across the whole dataset, after every half-cycle has been detected
-    # on its own, because that is the only level at which the question can be
-    # asked. See `recurrent_maxima` for the measurement behind the two
-    # thresholds and for why it declines on a quantisation-dominated curve.
-    # SAID OUT LOUD. See `detect_half_cycle`: the phase-invariance test drops
-    # candidates that move with the bin grid rather than with the material,
-    # and how many it dropped is a statement about the binning that belonged
-    # in the run all along.
-    if verbose and _nph:
-        print(
-            f"  phase invariance: {_nph} candidate(s) dropped — they moved "
-            f"with the bin grid when it was shifted, so they are the "
-            f"binning and not the curve"
+        n_phase += int(peaks[key].attrs.get("phase_unstable_dropped", 0))
+    # SAID OUT LOUD: how many candidates moved with the bin grid is a statement about the binning.
+    if verbose and n_phase:
+        logger.info(
+            f"[{name}] : phase invariance: {n_phase} candidate(s) dropped — they moved with the bin grid when it was "
+            "shifted, so they are the binning and not the curve"
         )
 
+    # RECURRENCE runs across the whole dataset, after every half-cycle has been detected on its own, because that is
+    # the only level at which the question can be asked.
     recurrent = recurrent_maxima(signals)
     n_seeded = add_recurrent_seeds(
         peaks, signals, recurrent, min_distance_mV=spec.min_distance_mV
     )
-    if verbose and recurrent:
-        for _st in ("Charge", "Discharge"):
-            _e = recurrent.get(_st)
-            if not _e:
-                continue
-            if _e.get("declined"):
-                print(f"  recurrence ({_st.lower()}): not measured — {_e['declined']}")
-            elif _e["features"]:
-                _fv = ", ".join(
-                    f"{d['voltage']:.3f} V "
-                    f"({d['occupancy']:.0%} of cycles, "
-                    f"{d['share']:.0%} of the curve)"
-                    for d in _e["features"]
-                )
-                print(f"  recurrence ({_st.lower()}): {_fv}")
-    if verbose and n_seeded:
-        print(
-            f"  {n_seeded} recurrent seed(s) added to half-cycles that did "
-            f"not detect them on their own"
-        )
+    if verbose:
+        _log_recurrence(name, recurrent, n_seeded)
 
     n_capped = sum(
         1
@@ -3272,140 +3384,98 @@ def detect_all(
         if not d.empty and bool(d.get("peaks_capped", pd.Series([False])).any())
     )
     if n_capped and verbose:
-        print(
-            f"\n  *** {n_capped} half-cycle(s) detected more than "
-            f"{MAX_PEAKS_PER_HALF_CYCLE} peaks and were capped to the "
-            f"strongest. ***"
-        )
-        print(
-            "      That many features on one dQ/dV curve is a detection "
-            "failure, not a rich material — check the smoothing window "
-            "and the prominence fraction in Cell 4."
+        logger.warning(
+            f"[{name}] : {n_capped} half-cycle(s) detected more than {MAX_PEAKS_PER_HALF_CYCLE} peaks and were capped "
+            "to the strongest. That many features on one dQ/dV curve is a detection failure, not a rich material — "
+            "check the smoothing window and the prominence fraction."
         )
 
     cycles = sorted({int(c) for c, _ in signals})
 
-    def _exists(c):
-        # "Has something to DETECT ON", not "appears in the dict". Every
-        # candidate is drawn from the keys of `signals`, so the membership
-        # test was tautologically true and this callable — the one the
-        # module docstring introduces to make the selector testable — did
-        # nothing. A half-cycle whose curve failed preprocessing has an
-        # empty peak table, and a reference cycle with no peaks fixes an
-        # empty peak list for the whole dataset.
+    def _exists(c: int) -> bool:
+        """
+        Say whether a cycle has something to DETECT ON.
+
+        Not "appears in the dict": every candidate is drawn from the keys of ``signals``, so that test was
+        tautologically true. A reference cycle with no peaks fixes an empty peak list for the whole dataset.
+
+        Parameters
+        ----------
+        c : int
+            The cycle.
+
+        Returns
+        -------
+        bool
+            Whether either half-cycle found a peak.
+        """
         return any(
             not peaks.get((c, s), pd.DataFrame()).empty for s in ("Charge", "Discharge")
         )
 
+    def _has_step(c: int, step: str) -> bool:
+        """
+        Say whether a half-cycle exists.
+
+        Parameters
+        ----------
+        c : int
+            The cycle.
+        step : str
+            The step.
+
+        Returns
+        -------
+        bool
+            Whether ``signals`` has it.
+        """
+        return (c, step) in signals
+
     if reference_cycle is not None:
-        ref = int(reference_cycle)
-        reason = "set explicitly"
-        # An operator-chosen cycle has not been checked unless the integrity
-        # callable is present AND returns a sound band. "Set explicitly" on
-        # its own is not a pass.
-        severity = REF_WARN
         if not cycles:
-            # The reference_cycle=None branch handles this cleanly; this one
-            # raised IndexError on cycles[0].
             return Detection(
                 name=name,
                 peaks=peaks,
                 skipped=skipped,
                 spec=spec,
-                reference_cycle=ref,
+                reference_cycle=int(reference_cycle),
                 reference_reason="no cycles available",
                 reference_severity=REF_BAD,
                 reference_peaks={},
             )
-        if ref not in cycles:
-            # The NEAREST available cycle, not the second one in the record.
-            ref = min(cycles, key=lambda c: (abs(c - ref), c))
-            reason = f"requested cycle not present; adjusted to {ref}"
-        if integrity is not None:
-            # ONLY THE HALF-CYCLES THIS CYCLE HAS, exactly as the auto path
-            # does. Asking for both unconditionally meant a charge-only or
-            # discharge-only dataset — or a cycle whose second half is missing
-            # — always got "unknown" back for the absent one, "unknown" is not
-            # in SOUND_BANDS, and so an explicitly chosen reference cycle
-            # could NEVER be marked REF_OK: the run page carried a permanent
-            # "the integrity check could not assess it" caution that no choice
-            # of cycle could clear. `choose_reference_cycle` was given
-            # `exists_step` for this reason and this branch was not.
-            bands = [
-                integrity(ref, s)
-                for s in ("Charge", "Discharge")
-                if (ref, s) in signals
-            ]
-            if not bands:
-                bands = [integrity(ref, s) for s in ("Charge", "Discharge")]
-            # Anything outside SOUND_BANDS is "we could not tell", which the
-            # auto path already treats as disqualifying; only ANOMALOUS used
-            # to be mentioned, so a cycle whose bands were 'too few records'
-            # was accepted with a bare "set explicitly" and no caveat.
-            if all(b in SOUND_BANDS for b in bands):
-                severity = REF_OK
-                reason += "; it passes the integrity check"
-            elif "ANOMALOUS" not in bands:
-                reason += (
-                    "; the integrity check could not assess it ("
-                    + ", ".join(str(b) for b in bands)
-                    + ")"
-                )
-            if "ANOMALOUS" in bands:
-                severity = REF_BAD
-                reason += "; FLAGGED ANOMALOUS by the integrity check"
-                if verbose:
-                    print(
-                        f"\n  *** WARNING: reference cycle {ref} is flagged "
-                        f"ANOMALOUS. ***"
-                    )
-                    print(
-                        "      Its peak list will be fitted and tracked in "
-                        "every cycle of this dataset."
-                    )
-                    print("      Pass reference_cycle=None to let Ratatosk choose.")
+        ref, reason, severity = _explicit_reference(
+            int(reference_cycle), cycles, _has_step, integrity
+        )
+        if severity == REF_BAD and verbose:
+            logger.warning(
+                f"[{name}] : reference cycle {ref} is flagged ANOMALOUS. Its peak list will be fitted and tracked in "
+                "every cycle of this dataset; pass reference_cycle=None to let Ratatosk choose."
+            )
     else:
         ref, reason, severity = choose_reference_cycle(
             cycles,
             _exists,
             integrity=integrity,
             efficiency=efficiency,
-            exists_step=lambda c, st: (c, st) in signals,
+            exists_step=_has_step,
         )
 
     ref_peaks = {
         s: peaks.get((ref, s), pd.DataFrame()) for s in ("Charge", "Discharge")
     }
-    # Each half-cycle's own voltage range, so an inferred seed can be checked
-    # against the data it is about to be fitted to rather than against the
-    # neighbour it was copied from.
-    _windows = {}
-    for _k, _sig in (signals or {}).items():
-        try:
-            _v = np.asarray(_sig.voltage, float)
-            if _v.size:
-                _windows[_k] = (float(np.nanmin(_v)), float(np.nanmax(_v)))
-        except Exception:
-            continue
-    n_inferred, _refused = infer_missing_seeds(peaks, ref_peaks, windows=_windows)
-    if verbose and _refused:
-        print(
-            f"\n  {_refused} inferred seed(s) REFUSED: the neighbouring "
-            f"cycle's position lies outside that half-cycle's own voltage "
-            f"range."
-        )
-        print(
-            "    A seed outside the data is not a gap to bridge; the "
-            "component it would have produced is not a measurement."
+    n_inferred, n_refused = infer_missing_seeds(
+        peaks, ref_peaks, windows=_half_cycle_windows(signals)
+    )
+    if verbose and n_refused:
+        logger.warning(
+            f"[{name}] : {n_refused} inferred seed(s) REFUSED: the neighbouring cycle's position lies outside that "
+            "half-cycle's own voltage range. A seed outside the data is not a gap to bridge; the component it would "
+            "have produced is not a measurement."
         )
     if verbose and n_inferred:
-        print(
-            f"\n  {n_inferred} seed(s) inferred from neighbouring cycles "
-            f"where detection found nothing at a reference peak."
-        )
-        print(
-            "    They are fitted and tracked, marked is_inferred, and "
-            "excluded from headline trends."
+        logger.info(
+            f"[{name}] : {n_inferred} seed(s) inferred from neighbouring cycles where detection found nothing at a "
+            "reference peak. They are fitted and tracked, marked is_inferred, and excluded from headline trends."
         )
 
     det = Detection(
@@ -3418,7 +3488,6 @@ def detect_all(
         skipped=skipped,
         reference_peaks=ref_peaks,
     )
-
     if verbose:
-        print("\n" + det.summary())
+        logger.info(f"[{name}] : peak detection\n{det.summary()}")
     return det
