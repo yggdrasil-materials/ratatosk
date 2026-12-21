@@ -87,6 +87,8 @@ from .quality import PARTITION_DETERMINED_BELOW, UNATTRIBUTED_QUALIFIED_ABOVE
 from .style import CAPACITY_COLUMN_ALIASES, bullet, entry, section, verdict
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from .signal import HalfCycleSignal
 
 
@@ -3680,22 +3682,38 @@ def cell_integrity_verdict(  # pylint: disable=too-many-locals,too-many-statemen
 
 
 def last_useful_cycle(
-    capacities, *, fraction=DEAD_CELL_CAPACITY_FRACTION, run=DEAD_CELL_RUN
-):
+    capacities: Mapping[tuple[int, str], float],
+    *,
+    fraction: float = DEAD_CELL_CAPACITY_FRACTION,
+    run: int = DEAD_CELL_RUN,
+) -> tuple[int | None, str]:
     """
-    The last cycle before the cell stopped delivering, and why.
+    Find the last cycle before the cell stopped delivering, and why.
 
-    `capacities` is `{(cycle, step): mAh/g}` — `Dataset.capacity` for every
-    half-cycle, or the `capacity` column of an integrity report.
+    This exists to stop the FIT, not the plots. Fitting pseudo-Voigt components to a flat line consumes most of a run's
+    time and every one of those fits is discarded downstream as unreliable — but the heatmaps and the waterfall should
+    still show the whole record, because the cell going flat at cycle 130 is exactly what the reader needs to see.
 
-    Returns `(cycle, reason)`. `cycle` is None when the cell never dies, which
-    is the common case and must not be confused with dying at cycle 0.
+    The cell is dead once its discharge capacity stays below ``fraction`` of its 90th-percentile discharge capacity —
+    what it delivered WHEN IT WAS WORKING, unmoved by how much dead record follows — for ``run`` consecutive cycles.
 
-    This exists to stop the FIT, not the plots. Fitting pseudo-Voigt components
-    to a flat line consumes most of a run's time and every one of those fits is
-    discarded downstream as unreliable — but the heatmaps and the waterfall
-    should still show the whole record, because the cell going flat at cycle
-    130 is exactly what the reader needs to see.
+    Parameters
+    ----------
+    capacities : Mapping[tuple[int, str], float]
+        Capacity in mAh/g keyed by ``(cycle, step)`` — ``HalfCycleSignal.capacity`` for every half-cycle, or the
+        ``capacity`` column of an integrity report. Only discharge steps are read.
+    fraction : float
+        Share of the working capacity below which a cycle is dead.
+    run : int
+        Consecutive dead cycles that mean the cell has died.
+
+    Returns
+    -------
+    cycle : int | None
+        The last cycle before the cell died; the first cycle itself if it was dead from the start. None when the cell
+        never dies, which is the common case and must not be confused with dying at cycle 0.
+    reason : str
+        Why.
     """
     disc = {
         int(c): v
@@ -3705,12 +3723,6 @@ def last_useful_cycle(
     if len(disc) < run + 1:
         return None, "too few cycles to judge"
     cycles = sorted(disc)
-    # The 90th percentile, NOT the median. On P3 cell B the cell dies at cycle
-    # 67 and the record runs to 220, so 153 of its 220 cycles are dead and the
-    # median discharge capacity is 0.04 mAh/g — a floor of 2% of that is zero
-    # and the test never fires. The 90th percentile asks what this cell
-    # delivered WHEN IT WAS WORKING, which is 78.6 mAh/g, and is unmoved by how
-    # much dead record follows.
     ref = float(np.percentile([disc[c] for c in cycles], 90))
     if not np.isfinite(ref) or ref <= 0:
         return None, "no usable reference capacity"
@@ -3723,11 +3735,8 @@ def last_useful_cycle(
                 first = cycles[i - dead + 1]
                 # A cell that is dead from its FIRST cycle has no earlier
                 # cycle to fit, but returning None there means "never dies"
-                # to every caller — including the notebook, which tests the
-                # value for truthiness — so the 220 flat cycles this
-                # function exists to skip were fitted after all. Return the
-                # first cycle itself: one cycle is fitted, not all of them,
-                # and the reason says what happened.
+                # to every caller. Return the first cycle itself: one cycle is
+                # fitted, not all of them, and the reason says what happened.
                 prev = (
                     cycles[cycles.index(first) - 1] if first != cycles[0] else cycles[0]
                 )

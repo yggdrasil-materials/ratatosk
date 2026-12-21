@@ -475,3 +475,72 @@ def test_cell_integrity_verdict_reference_and_cycles() -> None:
     )
     table = _table({10: 0.9, 40: 0.9, 70: 0.9})
     assert analyse.cell_integrity_verdict(table, n_cycles=200)["verdict"] == "clustered"
+
+
+def _capacities(discharge: list[float]) -> dict[tuple[int, str], float]:
+    """
+    Build per half-cycle capacities from a list of discharge capacities, one per cycle from cycle 1.
+
+    Parameters
+    ----------
+    discharge : list[float]
+        Discharge capacity of each cycle in mAh/g.
+
+    Returns
+    -------
+    dict[tuple[int, str], float]
+        Capacities keyed by ``(cycle, step)``, with a charge of 999 mAh/g each cycle that must be ignored.
+    """
+    out: dict[tuple[int, str], float] = {}
+    for cycle, capacity in enumerate(discharge, 1):
+        out[(cycle, "Charge")] = 999.0
+        out[(cycle, "Discharge")] = capacity
+    return out
+
+
+def test_last_useful_cycle_dies() -> None:
+    last, reason = analyse.last_useful_cycle(_capacities([100.0] * 10 + [1.0] * 5))
+    assert last == 10
+    assert reason == (
+        "discharge capacity fell below 2.00 mAh/g (2% of this cell's working capacity, 100.0) for 3 consecutive "
+        "cycles from cycle 11"
+    )
+
+
+def test_last_useful_cycle_never_dies() -> None:
+    last, reason = analyse.last_useful_cycle(
+        _capacities([100.0, 90.0, 80.0, 1.0, 1.0, 70.0])
+    )
+    assert last is None
+    assert reason == "never fell below 1.90 mAh/g for 3 cycles running"
+
+
+def test_last_useful_cycle_dead_from_the_start() -> None:
+    """A cell dead from its first cycle returns that cycle, never None, so one cycle is fitted rather than all."""
+    last, _reason = analyse.last_useful_cycle(
+        _capacities([0.0, 0.0, 0.0, 0.0, 100.0] + [0.0] * 5)
+    )
+    assert last == 1
+
+
+def test_last_useful_cycle_ignores_non_finite() -> None:
+    capacities = _capacities([100.0] * 10 + [1.0] * 5)
+    capacities[(5, "Discharge")] = np.nan
+    assert analyse.last_useful_cycle(capacities)[0] == 10
+
+
+@pytest.mark.parametrize(
+    ("discharge", "reason"),
+    [
+        pytest.param([100.0, 100.0, 100.0], "too few cycles to judge", id="too few"),
+        pytest.param([0.0] * 6, "no usable reference capacity", id="never delivered"),
+    ],
+)
+def test_last_useful_cycle_undecided(discharge: list[float], reason: str) -> None:
+    assert analyse.last_useful_cycle(_capacities(discharge)) == (None, reason)
+
+
+def test_last_useful_cycle_options() -> None:
+    capacities = _capacities([100.0] * 10 + [30.0, 30.0] + [100.0] * 5)
+    assert analyse.last_useful_cycle(capacities)[0] is None
+    assert analyse.last_useful_cycle(capacities, fraction=0.5, run=2)[0] == 10
