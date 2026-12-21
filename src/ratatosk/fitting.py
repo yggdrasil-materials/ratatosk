@@ -63,7 +63,7 @@ from .compat import trapezoid
 from .style import bullet, entry, section, verdict
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     import numpy.typing as npt
 
@@ -660,11 +660,24 @@ def band_regions(
     return out
 
 
-def _describe_band_set(bs):
-    """The dataset's band regions, laid out to be read."""
+def _describe_band_set(bs: BandSet | None) -> list[str]:
+    """
+    Lay out the dataset's band regions to be read.
+
+    Parameters
+    ----------
+    bs : BandSet | None
+        The regions of each step.
+
+    Returns
+    -------
+    list[str]
+        One line per region, or per step without any, in step order.
+    """
     out = []
-    for step in sorted(bs or {}):
-        rs = bs[step]
+    regions = bs or {}
+    for step in sorted(regions):
+        rs = regions[step]
         if not rs:
             out.append(
                 entry(f"{step} bands", "none", "the peaks account for this curve")
@@ -684,35 +697,52 @@ def _describe_band_set(bs):
     return out
 
 
-def reconcile_band_sets(band_sets, compositions, *, tolerance_mV=None, verbose=True):
+def reconcile_band_sets(
+    band_sets: dict[str, BandSet],
+    compositions: Mapping[str, str] | None,
+    *,
+    tolerance_mV: float | None = None,  # pylint: disable=invalid-name
+    verbose: bool = True,
+) -> dict[str, BandSet]:
     """
-    One band set per MATERIAL, across its replicates. See
-    `quality.reconcile_mechanisms`, which makes the same argument about the
-    mechanism: a material either delivers charge across a composition window
-    or it does not, and a replicate that did not resolve one has missed it
-    rather than disproved it.
+    Hold one band set per MATERIAL, across its replicates.
 
-    It matters because the regions are found from a SAMPLE, and a sample can
-    miss a region a longer look would find. Measured on the NMC111 pair: over
-    every charge half-cycle both cells return 3.72-3.73 V (37%, 47%) and
-    4.27-4.28 V (95%, 100%) — the same two regions — while the sampled
-    pipeline pass found both on cell A and neither on cell B.
+    See ``quality.reconcile_mechanisms``, which makes the same argument about the mechanism: a material either delivers
+    charge across a composition window or it does not, and a replicate that did not resolve one has missed it rather
+    than disproved it. It matters because the regions are found from a SAMPLE, and a sample can miss a region a longer
+    look would find. Measured on the NMC111 pair: over every charge half-cycle both cells return 3.72-3.73 V (37%, 47%)
+    and 4.27-4.28 V (95%, 100%) — the same two regions — while the sampled pipeline pass found both on cell A and
+    neither on cell B.
 
-    `band_sets` maps name -> {step: [region, ...]} from `band_regions`;
-    `compositions` maps the same names to a material label. Regions are
-    unioned within a material and clustered by centre. Mutates and returns
-    `band_sets`.
+    Only a region at or above ``BAND_REGION_SHARED_OCCUPANCY`` may be imposed on a replicate that did not find it, and
+    that constant currently disables it: see the measurement beside it. A cell keeps everything it found itself.
+
+    Parameters
+    ----------
+    band_sets : dict[str, BandSet]
+        Each dataset's regions from `band_regions`, by name; mutated.
+    compositions : Mapping[str, str] | None
+        A material label for each name; a dataset without one is its own material.
+    tolerance_mV : float | None
+        Regions whose centres are this close are the same; ``BAND_REGION_TOLERANCE_MV`` when None.
+    verbose : bool
+        Whether to log the band sets that changed.
+
+    Returns
+    -------
+    dict[str, BandSet]
+        ``band_sets``, with each replicate given the well-established regions it missed.
     """
     tol = (
         float(BAND_REGION_TOLERANCE_MV if tolerance_mV is None else tolerance_mV)
         / 1000.0
     )
-    groups = {}
+    groups: dict[str, list[str]] = {}
     for name in band_sets or {}:
         groups.setdefault(str((compositions or {}).get(name) or name), []).append(name)
 
     changed = []
-    for comp, names in groups.items():
+    for names in groups.values():
         if len(names) < 2:
             continue
         steps = set()
@@ -738,22 +768,22 @@ def reconcile_band_sets(band_sets, compositions, *, tolerance_mV=None, verbose=T
                     grp.append(cur)
                     cur = [r]
             grp.append(cur)
-            merged = [
-                dict(
-                    centre=float(np.median([r["centre"] for r in g])),
-                    lo=float(np.median([r["lo"] for r in g])),
-                    hi=float(np.median([r["hi"] for r in g])),
-                    span_mV=float(np.median([r["span_mV"] for r in g])),
-                    occupancy=float(max(r["occupancy"] for r in g)),
-                    n_cells=len(
-                        set(
+            merged: list[BandRegion] = [
+                {
+                    "centre": float(np.median([r["centre"] for r in g])),
+                    "lo": float(np.median([r["lo"] for r in g])),
+                    "hi": float(np.median([r["hi"] for r in g])),
+                    "span_mV": float(np.median([r["span_mV"] for r in g])),
+                    "occupancy": float(max(r["occupancy"] for r in g)),
+                    "n_cells": len(
+                        {
                             n
                             for n in names
                             for r2 in (band_sets[n] or {}).get(step, [])
                             if any(abs(r2["centre"] - r["centre"]) <= tol for r in g)
-                        )
+                        }
                     ),
-                )
+                }
                 for g in grp
             ]
             # A cell keeps everything it found itself, and gains only the
@@ -763,16 +793,16 @@ def reconcile_band_sets(band_sets, compositions, *, tolerance_mV=None, verbose=T
                 before = len(own)
                 for m in merged:
                     if not any(abs(r["centre"] - m["centre"]) <= tol for r in own):
-                        own.append(dict(m, from_replicate=True))
+                        own.append(m | {"from_replicate": True})
                 own.sort(key=lambda d: d["centre"])
                 band_sets.setdefault(n, {})[step] = own
                 if before != len(own):
                     changed.append((n, step, before, len(own)))
 
     if verbose and changed:
-        print(section("  One material, one band set"))
+        logger.info(section("  One material, one band set"))
         for n, step, a, b in changed:
-            print(
+            logger.info(
                 entry(
                     f"{str(n)[:24]} {step}",
                     f"{a} -> {b}",

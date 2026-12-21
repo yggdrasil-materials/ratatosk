@@ -133,3 +133,74 @@ def test_band_regions_nothing_to_look_for() -> None:
     """No jobs, or a mechanism that permits no band, has no regions."""
     assert not fitting.band_regions([], verbose=False)
     assert not fitting.band_regions(_shelf_jobs(band_fraction=0.0), verbose=False)
+
+
+def _region(centre: float, occupancy: float = 1.0) -> fitting.BandRegion:
+    """
+    Build a band region 200 mV wide.
+
+    Parameters
+    ----------
+    centre : float
+        Its centre, in volts.
+    occupancy : float
+        The share of sampled half-cycles it was seen in.
+
+    Returns
+    -------
+    fitting.BandRegion
+        The region.
+    """
+    return {
+        "centre": centre,
+        "lo": centre - 0.1,
+        "hi": centre + 0.1,
+        "span_mV": 200.0,
+        "occupancy": occupancy,
+    }
+
+
+def test_describe_band_set() -> None:
+    lines = fitting._describe_band_set(
+        {"Discharge": [], "Charge": [_region(3.95, 0.5), _region(4.2) | {"n_cells": 2}]}
+    )
+    assert len(lines) == 3
+    assert lines[0].split()[:4] == ["Charge", "band", "3.950", "V"]
+    assert lines[0].endswith("200 mV wide, seen in 50% of sampled half-cycles")
+    assert " ".join(lines[1].split()).endswith(
+        "seen in 100% of sampled half-cycles across 2 cell(s)"
+    )
+    assert lines[2].endswith("the peaks account for this curve")
+    assert not fitting._describe_band_set(None)
+
+
+def test_reconcile_band_sets_unchanged() -> None:
+    """With propagation disabled (the default), or a material on its own, nothing changes."""
+    sets = {"a": {"Charge": [_region(3.95)]}, "b": {"Charge": []}, "c": {"Charge": []}}
+    before = {
+        name: {step: list(rs) for step, rs in bs.items()} for name, bs in sets.items()
+    }
+    assert fitting.reconcile_band_sets(sets, {"a": "NMC", "b": "NMC"}) is sets
+    assert sets == before
+
+
+def test_reconcile_band_sets_pools_replicates(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(fitting, "BAND_REGION_SHARED_OCCUPANCY", 0.5)
+    sets = {
+        "a": {"Charge": [_region(3.95), _region(4.25, 0.4)]},
+        "b": {"Charge": [_region(3.97)]},
+        "c": {"Charge": []},
+        "d": {"Charge": []},
+    }
+    fitting.reconcile_band_sets(sets, {"a": "NMC", "b": "NMC", "c": "NMC", "d": "LTO"})
+    assert sets["a"]["Charge"] == [_region(3.95), _region(4.25, 0.4)]
+    assert sets["b"]["Charge"] == [_region(3.97)]
+    assert len(sets["c"]["Charge"]) == 1
+    gained = sets["c"]["Charge"][0]
+    assert gained["centre"] == pytest.approx(3.96)
+    assert gained["n_cells"] == 2
+    assert gained["from_replicate"]
+    assert not sets["d"]["Charge"]
+    assert "regions, pooled across replicates" in caplog.text
