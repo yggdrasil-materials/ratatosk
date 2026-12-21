@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ratatosk import classes, signal
+from ratatosk import classes, integrity, signal
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -80,3 +80,10 @@ def _cell(
         for key in dataset._half_cycle_keys_fn()
     }
     return dataset, signals, window
+
+
+def test_theoretical_capacity(make_dataset: Callable[..., classes.Dataset]) -> None:
+    dataset, _signals, _window = _cell(make_dataset, [90.0] * 5)
+    assert integrity.theoretical_capacity(dataset) is None
+    dataset.theoretical_capacity.mah_g = 120.0
+    assert integrity.theoretical_capacity(dataset) == 120.0

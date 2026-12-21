@@ -33,9 +33,11 @@ import pandas as pd
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from ratatosk.classes import Dataset
 
 __all__ = [
     "IntegrityResult",
+    "theoretical_capacity",
 ]
 
 
@@ -78,3 +80,21 @@ class IntegrityResult:  # pylint: disable=too-many-instance-attributes
     in_progress_reason: str = ""
     early_terminations: pd.DataFrame = field(default_factory=pd.DataFrame)
     not_measurements: set[tuple[int, str]] = field(default_factory=set)
+
+
+def theoretical_capacity(dataset: Dataset) -> float | None:
+    """
+    Read the theoretical capacity of a dataset's material.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset.
+
+    Returns
+    -------
+    float | None
+        ``theoretical_capacity.mah_g`` in mAh/g, or None if it was not given. Anything that is not a positive number
+        disables the over-theoretical test in `analyse.half_cycle_integrity`.
+    """
+    return dataset.theoretical_capacity.mah_g
