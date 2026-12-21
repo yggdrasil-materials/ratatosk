@@ -512,3 +512,38 @@ def test_cycle_column() -> None:
     assert analyse.cycle_column(single, ("Missing",)) is None
     assert analyse.cycle_column(None, ("CE_%",)) is None
     assert analyse.cycle_column(pd.DataFrame(), ("CE_%",)) is None
+
+
+def test_capacity_retention_pct() -> None:
+    """Median of three at each end, from complete cycles with positive capacity, from the reference on."""
+    table = pd.DataFrame(
+        {
+            "Cycle": [1, 2, 3, 4, 5, 6, 7, 8, np.nan],
+            "Discharge_mAh_g": [200.0, 100.0, 102.0, 98.0, 90.0, 80.0, 0.0, 10.0, 50.0],
+            "Incomplete": [
+                False,
+                False,
+                False,
+                False,
+                np.nan,
+                False,
+                False,
+                True,
+                False,
+            ],
+        }
+    )
+    # complete from cycle 2: 100, 102, 98, 90, 80 (7 has no capacity, 8 is incomplete)
+    assert analyse.capacity_retention_pct(table, 2) == pytest.approx(90.0)
+    assert analyse.capacity_retention_pct(table) == pytest.approx(90.0 / 102.0 * 100.0)
+    assert analyse.capacity_retention_pct(
+        table.drop(columns="Incomplete"), 2
+    ) == pytest.approx(80.0)
+    for unusable in (
+        None,
+        pd.DataFrame(),
+        table.drop(columns="Cycle"),
+        table.drop(columns="Discharge_mAh_g"),
+        table.iloc[:1],
+    ):
+        assert np.isnan(analyse.capacity_retention_pct(unusable))

@@ -2092,17 +2092,30 @@ def cycle_column(t: pd.DataFrame | None, wanted: Iterable[str]) -> str | None:
     return None
 
 
-def capacity_retention_pct(cycle_table, reference_cycle=None):
+def capacity_retention_pct(
+    cycle_table: pd.DataFrame | None, reference_cycle: int | None = None
+) -> float:
     """
-    Delivered discharge capacity at the end as a percentage of the reference.
+    Express the delivered discharge capacity at the end as a percentage of the reference.
 
-    Both ends are a median of up to three cycles, matching how `track_peaks`
-    measures a peak's area retention — the two numbers are only comparable if
-    they are computed the same way. Incomplete cycles are excluded. Returns
-    NaN when the table cannot answer, which is not the same as 100%.
+    Both ends are a median of up to three cycles, matching how ``track_peaks`` measures a peak's area retention — the
+    two numbers are only comparable if they are computed the same way.
+
+    Parameters
+    ----------
+    cycle_table : pd.DataFrame | None
+        A cycling table with ``Cycle``, a discharge capacity column and optionally ``Incomplete``.
+    reference_cycle : int | None
+        Cycles before it are left out; none are when None.
+
+    Returns
+    -------
+    float
+        The retention, from complete cycles with positive capacity. NaN when the table cannot answer (no table, no
+        capacity column, fewer than two usable cycles), which is not the same as 100%.
     """
     t = cycle_table
-    if t is None or getattr(t, "empty", True) or "Cycle" not in t.columns:
+    if t is None or t.empty or "Cycle" not in t.columns:
         return np.nan
     # FROM THE ION TABLE, not typed out. Three separate tuples listed Li and
     # Na only, so a third working ion would have stopped matching in silence.
@@ -2110,7 +2123,7 @@ def capacity_retention_pct(cycle_table, reference_cycle=None):
     if dcol is None:
         return np.nan
     icol = cycle_column(t, ("Incomplete",))
-    good = t[t[icol] != True] if icol else t
+    good = t[t[icol].ne(True)] if icol else t
     good = good[good["Cycle"].notna()].sort_values("Cycle")
     if reference_cycle is not None:
         good = good[good["Cycle"] >= float(reference_cycle)]
