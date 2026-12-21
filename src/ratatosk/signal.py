@@ -1660,43 +1660,79 @@ def orient_dqdv(
     return out, n
 
 
-def strip_cv_hold(df_step):
-    """Drop the trailing constant-voltage hold. Returns (df, n_removed, how).
+def _trailing_run(mask: npt.ArrayLike) -> int:
+    """
+    Count how many entries at the end of ``mask`` are true, stopping at the first false.
 
-    Operates in ACQUISITION order (the frame's own index), because the hold is
-    defined by what happened last in time, not by where it sits in voltage.
+    Parameters
+    ----------
+    mask : npt.ArrayLike
+        Boolean values in order.
+
+    Returns
+    -------
+    int
+        Length of the trailing run of true values.
+    """
+    values = np.asarray(mask, dtype=bool)
+    k, n = len(values) - 1, 0
+    while k >= 0 and bool(values[k]):
+        n += 1
+        k -= 1
+    return n
+
+
+def strip_cv_hold(df_step: pd.DataFrame) -> tuple[pd.DataFrame, int, str]:
+    """
+    Drop the trailing constant-voltage hold.
+
+    Operates in ACQUISITION order (the frame's own index), because the hold is defined by what happened last in time,
+    not by where it sits in voltage. Where a current column exists the hold is the trailing run of records whose
+    current has decayed below ``CV_CURRENT_FRACTION`` of the step median; otherwise it is the trailing run whose
+    voltage step is below ``CV_DV_FRACTION`` of the median non-zero step. Runs shorter than ``CV_MIN_POINTS`` are left
+    alone, and the whole step is disabled by ``EXCLUDE_CV_HOLD``.
+
+    Parameters
+    ----------
+    df_step : pd.DataFrame
+        One half-cycle's records with a ``Voltage`` column and optionally a current column (``Current(A)``,
+        ``Current`` or ``current(A)``).
+
+    Returns
+    -------
+    df : pd.DataFrame
+        The records without the hold, sorted by index; ``df_step`` itself when nothing is removed.
+    n_removed : int
+        Number of records removed.
+    how : str
+        The criterion used: ``"current decay"``, ``"voltage stall"``, ``"no criterion"`` or ``"off"``.
     """
     if not EXCLUDE_CV_HOLD or len(df_step) < 2 * CV_MIN_POINTS:
         return df_step, 0, "off"
     d = df_step.sort_index()
 
-    def _trailing(mask):
-        k, n = len(mask) - 1, 0
-        while k >= 0 and bool(mask[k]):
-            n += 1
-            k -= 1
-        return n
-
     cur_col = next(
         (c for c in ("Current(A)", "Current", "current(A)") if c in d.columns), None
     )
     if cur_col is not None:
-        i = pd.to_numeric(d[cur_col], errors="coerce").abs().values
+        i = pd.to_numeric(d[cur_col], errors="coerce").abs().to_numpy()
         if np.isfinite(i).sum() >= CV_MIN_POINTS:
             med = np.nanmedian(i)
             if np.isfinite(med) and med > 0:
-                n = _trailing(np.nan_to_num(i, nan=np.inf) < med * CV_CURRENT_FRACTION)
+                n = _trailing_run(
+                    np.nan_to_num(i, nan=np.inf) < med * CV_CURRENT_FRACTION
+                )
                 if n >= CV_MIN_POINTS:
                     return d.iloc[: len(d) - n], n, "current decay"
                 return df_step, 0, "current decay"
 
-    v = pd.to_numeric(d["Voltage"], errors="coerce").values
+    v = pd.to_numeric(d["Voltage"], errors="coerce").to_numpy()
     dv = np.abs(np.diff(v))
     pos = dv[dv > 0]
     if pos.size == 0:
         return df_step, 0, "no criterion"
     med = np.median(pos)
-    n = _trailing(np.r_[False, dv < med * CV_DV_FRACTION])
+    n = _trailing_run(np.r_[False, dv < med * CV_DV_FRACTION])
     if n >= CV_MIN_POINTS:
         return d.iloc[: len(d) - n], n, "voltage stall"
     return df_step, 0, "voltage stall"

@@ -1,6 +1,6 @@
 """Tests of the dQ/dV signal-processing functions in ``ratatosk.signal``."""
 
-# pylint: disable=protected-access
+# pylint: disable=protected-access,too-many-lines
 
 from __future__ import annotations
 
@@ -902,4 +902,110 @@ def test_orient_dqdv_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     df = _plateau_charge(WOBBLE)
     out, n = signal.orient_dqdv(df, 1.0)
     assert n == 0
+    assert out is df
+
+
+@pytest.mark.parametrize(
+    ("mask", "expected"),
+    [
+        pytest.param([False, True, True], 2, id="trailing two"),
+        pytest.param([True, True, False], 0, id="ends false"),
+        pytest.param([True, True, True], 3, id="all true"),
+        pytest.param([], 0, id="empty"),
+    ],
+)
+def test_trailing_run(mask: list[bool], expected: int) -> None:
+    assert signal._trailing_run(mask) == expected
+
+
+def _cv_step(
+    current: list[float] | None, voltage: list[float] | None = None
+) -> pd.DataFrame:
+    """
+    Build a half-cycle frame with an optional current column.
+
+    Parameters
+    ----------
+    current : list[float] | None
+        Current of each record, or None for no current column.
+    voltage : list[float] | None
+        Voltage of each record; a steady rise if None.
+
+    Returns
+    -------
+    pd.DataFrame
+        The half-cycle.
+    """
+    n = len(current) if current is not None else len(voltage or [])
+    data: dict[str, list[float]] = {
+        "Voltage": voltage or list(np.linspace(3.0, 4.2, n))
+    }
+    if current is not None:
+        data["Current(A)"] = current
+    return pd.DataFrame(data)
+
+
+def test_strip_cv_hold_current_decay() -> None:
+    df = _cv_step([0.1] * 7 + [0.08, 0.05, 0.02])
+    out, n, how = signal.strip_cv_hold(df)
+    assert (n, how) == (3, "current decay")
+    assert len(out) == 7
+
+
+def test_strip_cv_hold_no_hold() -> None:
+    df = _cv_step([0.1] * 10)
+    out, n, how = signal.strip_cv_hold(df)
+    assert (n, how) == (0, "current decay")
+    assert out is df
+
+
+def test_strip_cv_hold_short_tail_kept() -> None:
+    """A decay shorter than CV_MIN_POINTS is not a hold."""
+    df = _cv_step([0.1] * 8 + [0.05, 0.02])
+    _out, n, _how = signal.strip_cv_hold(df)
+    assert n == 0
+
+
+def test_strip_cv_hold_acquisition_order() -> None:
+    """The hold is the LAST records in time, whatever order the frame arrives in."""
+    df = _cv_step([0.1] * 7 + [0.08, 0.05, 0.02]).iloc[::-1]
+    out, n, _how = signal.strip_cv_hold(df)
+    assert n == 3
+    assert list(out.index) == list(range(7))
+
+
+def test_strip_cv_hold_voltage_stall() -> None:
+    voltage = [3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.6001, 3.6002, 3.6003]
+    out, n, how = signal.strip_cv_hold(_cv_step(None, voltage))
+    assert (n, how) == (3, "voltage stall")
+    assert len(out) == 7
+
+
+def test_strip_cv_hold_voltage_no_stall() -> None:
+    _out, n, how = signal.strip_cv_hold(_cv_step(None, list(np.linspace(3.0, 4.0, 10))))
+    assert (n, how) == (0, "voltage stall")
+
+
+def test_strip_cv_hold_no_criterion() -> None:
+    df = _cv_step(None, [3.0] * 10)
+    out, n, how = signal.strip_cv_hold(df)
+    assert (n, how) == (0, "no criterion")
+    assert out is df
+
+
+def test_strip_cv_hold_falls_back_without_finite_current() -> None:
+    """A current column with too few finite values is ignored in favour of the voltage."""
+    voltage = [3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.6001, 3.6002, 3.6003]
+    df = _cv_step(None, voltage).assign(**{"Current(A)": [np.nan] * 10})
+    _out, n, how = signal.strip_cv_hold(df)
+    assert (n, how) == (3, "voltage stall")
+
+
+@pytest.mark.parametrize("exclude", [True, False])
+def test_strip_cv_hold_off(exclude: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Off when disabled, or when there are fewer than 2 x CV_MIN_POINTS records."""
+    monkeypatch.setattr(signal, "EXCLUDE_CV_HOLD", exclude)
+    df = _cv_step([0.1] * 5) if exclude else _cv_step([0.1] * 7 + [0.08, 0.05, 0.02])
+    out, n, how = signal.strip_cv_hold(df)
+    assert (n, how) == (0, "off")
     assert out is df
