@@ -1,0 +1,80 @@
+"""
+The cycle-integrity stage: where the charge went, where the cell stopped, and which half-cycles are not measurements.
+
+This is the notebook's Cell 5 acting on a `Dataset` and the signals the preprocessing stage built from it. `run` bands
+every half-cycle by the charge it could not account for, finds the last cycle before the cell stopped delivering (which
+limits the FIT, not the plots), and asks how each half-cycle ENDED: one caught by the export mid-flight, or one that
+stopped short on something other than voltage, is not a measurement and is omitted from the fit.
+
+Notes
+-----
+Three independent checks, and the stage keeps them apart:
+
+the curve
+    Every contiguous run in which the potential moved against the applied current is classified by WHERE on the curve
+    it sat — a plateau (real, intended charge), a constant-voltage hold (protocol), or neither (parasitic, a fault) —
+    and measured against the half-cycle's own capacity.
+the total
+    A half-cycle above ``analyse.OVER_THEORETICAL_FRACTION`` x the theoretical capacity is condemned whatever the shape
+    of its curve, because a curve cannot vouch for charge the material could not have held.
+the ending
+    A galvanostatic half-cycle terminates on voltage, so one that stopped short was either caught by the export
+    (``in_progress``) or stopped on something else (``early_terminations``). Both are excluded from the fit and kept in
+    every figure.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+import pandas as pd
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+__all__ = [
+    "IntegrityResult",
+]
+
+
+@dataclass
+class IntegrityResult:  # pylint: disable=too-many-instance-attributes
+    """
+    Everything the cycle-integrity stage found for one dataset.
+
+    Attributes
+    ----------
+    report : pd.DataFrame
+        One row per half-cycle from `analyse.integrity_report`: its charges, band and the reason for it.
+    band : Callable[[int, str], str]
+        ``band(cycle, step)``, the lookup detection uses to choose a reference cycle.
+    last_useful_cycle : int | None
+        The last cycle before the cell stopped delivering; None if it never did.
+    last_useful_reason : str
+        Why.
+    fit_limit : int | None
+        The last cycle to fit: ``last_useful_cycle`` when fitting stops at death, otherwise None.
+    termination : pd.DataFrame
+        `analyse.termination_check`: how every half-cycle ended.
+    in_progress : set[tuple[int, str]]
+        The half-cycle the export caught mid-flight, if any.
+    in_progress_reason : str
+        Why.
+    early_terminations : pd.DataFrame
+        Half-cycles that stopped short of their cut-off without being caught by the export.
+    not_measurements : set[tuple[int, str]]
+        Everything the fit skips: ``in_progress`` and the early terminations.
+    """
+
+    report: pd.DataFrame
+    band: Callable[[int, str], str]
+    last_useful_cycle: int | None = None
+    last_useful_reason: str = ""
+    fit_limit: int | None = None
+    termination: pd.DataFrame = field(default_factory=pd.DataFrame)
+    in_progress: set[tuple[int, str]] = field(default_factory=set)
+    in_progress_reason: str = ""
+    early_terminations: pd.DataFrame = field(default_factory=pd.DataFrame)
+    not_measurements: set[tuple[int, str]] = field(default_factory=set)

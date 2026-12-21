@@ -1,0 +1,82 @@
+"""Tests of the cycle-integrity stage, ``ratatosk.integrity``."""
+
+# pylint: disable=protected-access
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from ratatosk import classes, signal
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+def _cell(
+    make_dataset: Callable[..., classes.Dataset],
+    discharge: list[float],
+    *,
+    last_end: float = 3.0,
+    **kwargs: object,
+) -> tuple[
+    classes.Dataset, dict[tuple[int, str], signal.HalfCycleSignal], tuple[float, float]
+]:
+    """
+    Build a cell, one cycle per discharge capacity, and preprocess it as the stage expects.
+
+    Each half-cycle sweeps 3.0-4.2 V in 40 records a second apart; the charge passes 100 mAh/g and the discharge the
+    capacity given. The final discharge stops at ``last_end`` after half the time.
+
+    Parameters
+    ----------
+    make_dataset : Callable[..., classes.Dataset]
+        The ``make_dataset`` fixture.
+    discharge : list[float]
+        Discharge capacity of each cycle in mAh/g.
+    last_end : float
+        Voltage at which the final discharge stops.
+    **kwargs : object
+        Passed on to ``Dataset``.
+
+    Returns
+    -------
+    tuple[classes.Dataset, dict[tuple[int, str], signal.HalfCycleSignal], tuple[float, float]]
+        The dataset, its signals and the voltage window.
+    """
+    rows: list[dict[str, object]] = []
+    for cycle, q_out in enumerate(discharge, 1):
+        last = cycle == len(discharge)
+        for step, start, stop, q in (
+            ("Charge", 3.0, 4.2, 100.0),
+            ("Discharge", 4.2, last_end if last else 3.0, q_out),
+        ):
+            n = 20 if last and step == "Discharge" and last_end != 3.0 else 40
+            sign = 1.0 if step == "Charge" else -1.0
+            rows += [
+                {
+                    "Cycle": cycle,
+                    "Step": step,
+                    "Voltage": float(v),
+                    "Charge_Capacity": float(c) if step == "Charge" else 0.0,
+                    "Discharge_Capacity": float(c) if step == "Discharge" else 0.0,
+                    "dQ/dV": 50.0 * sign,
+                    "Current(A)": 0.001 * sign,
+                    "Time": float(t),
+                }
+                for t, (v, c) in enumerate(
+                    zip(
+                        np.linspace(start, stop, n), np.linspace(0.0, q, n), strict=True
+                    )
+                )
+            ]
+    dataset = make_dataset(rows, **kwargs)
+    window = signal.voltage_window(dataset)
+    params = signal.auto_preprocess_params({"class": "broad"})
+    params["dqdv_method"] = "histogram"
+    signals = {
+        key: signal.half_cycle_report(dataset, key[0], key[1], params, window=window)
+        for key in dataset._half_cycle_keys_fn()
+    }
+    return dataset, signals, window
