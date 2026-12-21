@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from ratatosk import detect
+from ratatosk.signal import HalfCycleSignal
 
 
 def _settling(
@@ -742,3 +743,165 @@ def test_detection_defaults() -> None:
     assert not detection.peaks
     assert detection.spec is None
     assert detection.summary().count("\n") == 1
+
+
+def _half_cycle(
+    dqdv: np.ndarray,
+    rebuilt: dict[float, np.ndarray] | None = None,
+    *,
+    bin_width_mv: float = 2.0,
+) -> HalfCycleSignal:
+    """
+    Build a histogram-path half-cycle whose rebuilds at each phase are given.
+
+    Parameters
+    ----------
+    dqdv : np.ndarray
+        The curve on ``FLANK_VOLTAGE``.
+    rebuilt : dict[float, np.ndarray] | None
+        The curve rebuilt at each phase; the half-cycle cannot be rebuilt when None.
+    bin_width_mv : float
+        The bin width used.
+
+    Returns
+    -------
+    HalfCycleSignal
+        The half-cycle.
+    """
+
+    def _rebin(frac: float) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Return the rebuilt curve at ``frac``.
+
+        Parameters
+        ----------
+        frac : float
+            The phase.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            Voltage and dQ/dV.
+        """
+        assert rebuilt is not None
+        return FLANK_VOLTAGE, rebuilt[frac]
+
+    return HalfCycleSignal(
+        cycle=1,
+        step="Charge",
+        direction=1.0,
+        voltage=FLANK_VOLTAGE,
+        dqdv=dqdv,
+        bin_width_mV=bin_width_mv,
+        rebin_at_phase=None if rebuilt is None else _rebin,
+    )
+
+
+STABLE = _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.03), (3.7, 5.0, 0.03))
+
+
+def test_phase_stable_keeps_what_stays() -> None:
+    sig = _half_cycle(STABLE, dict.fromkeys(detect.PHASE_FRACTIONS, STABLE))
+    peaks = detect.detect_peaks_single(FLANK_VOLTAGE, STABLE)
+    assert detect.phase_stable(sig, peaks, detect.DetectSpec()).tolist() == [True, True]
+
+
+def test_phase_stable_drops_what_moves() -> None:
+    """A candidate that moves 100 mV when the edges move is the binning; the tallest is exempt."""
+    moved = _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.03), (3.8, 5.0, 0.03))
+    rebuilt = dict.fromkeys(detect.PHASE_FRACTIONS, STABLE) | {
+        detect.PHASE_FRACTIONS[-1]: moved
+    }
+    sig = _half_cycle(STABLE, rebuilt)
+    peaks = detect.detect_peaks_single(FLANK_VOLTAGE, STABLE)
+    assert detect.phase_stable(sig, peaks, detect.DetectSpec()).tolist() == [
+        True,
+        False,
+    ]
+    # A wide enough candidate may move further.
+    wide = peaks.assign(width_V=0.25)
+    assert detect.phase_stable(sig, wide, detect.DetectSpec()).tolist() == [True, True]
+    # Only the phases asked for are tried.
+    assert detect.phase_stable(
+        sig, peaks, detect.DetectSpec(), fractions=[0.2]
+    ).tolist() == [True, True]
+
+
+def test_phase_stable_vanishing_candidate() -> None:
+    lone = _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.03))
+    sig = _half_cycle(STABLE, dict.fromkeys(detect.PHASE_FRACTIONS, lone))
+    peaks = detect.detect_peaks_single(FLANK_VOLTAGE, STABLE)
+    assert detect.phase_stable(sig, peaks, detect.DetectSpec()).tolist() == [
+        True,
+        False,
+    ]
+
+
+def test_phase_stable_cannot_judge() -> None:
+    """Off the histogram path, without a bin width or with a failed rebuild, everything stays."""
+    peaks = detect.detect_peaks_single(FLANK_VOLTAGE, STABLE)
+    spec = detect.DetectSpec()
+    assert detect.phase_stable(_half_cycle(STABLE), peaks, spec).all()
+    nan_width = _half_cycle(STABLE, {}, bin_width_mv=float("nan"))
+    assert detect.phase_stable(nan_width, peaks, spec).all()
+    short = HalfCycleSignal(
+        cycle=1,
+        step="Charge",
+        direction=1.0,
+        bin_width_mV=2.0,
+        rebin_at_phase=lambda _frac: (np.linspace(3.0, 4.0, 5), np.ones(5)),
+    )
+    assert detect.phase_stable(short, peaks, spec).all()
+    assert detect.phase_stable(_half_cycle(STABLE, {}), pd.DataFrame(), spec).size == 0
+
+
+def test_phase_stable_rebuild_fails() -> None:
+    def _fail(_frac: float) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Fail to rebuild, as an empty half-cycle does.
+
+        Parameters
+        ----------
+        _frac : float
+            Ignored.
+
+        Returns
+        -------
+        tuple[np.ndarray, np.ndarray]
+            Never returns.
+
+        Raises
+        ------
+        ValueError
+            Always.
+        """
+        message = "zero-size array to reduction operation"
+        raise ValueError(message)
+
+    sig = HalfCycleSignal(
+        cycle=1, step="Charge", direction=1.0, bin_width_mV=2.0, rebin_at_phase=_fail
+    )
+    peaks = detect.detect_peaks_single(FLANK_VOLTAGE, STABLE)
+    assert detect.phase_stable(sig, peaks, detect.DetectSpec()).all()
+
+
+def test_detect_half_cycle() -> None:
+    moved = _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.03), (3.8, 5.0, 0.03))
+    sig = _half_cycle(STABLE, dict.fromkeys(detect.PHASE_FRACTIONS, moved))
+    peaks = detect.detect_half_cycle(sig)
+    assert peaks["voltage"].tolist() == pytest.approx([3.3])
+    assert peaks["peak_id"].tolist() == [1]
+    assert peaks.attrs["phase_unstable_dropped"] == 1
+    stable = detect.detect_half_cycle(_half_cycle(STABLE))
+    assert len(stable) == 2
+    assert stable.attrs["phase_unstable_dropped"] == 0
+
+
+def test_detect_half_cycle_no_curve() -> None:
+    assert detect.detect_half_cycle(
+        HalfCycleSignal(cycle=1, step="Charge", direction=1.0)
+    ).empty
+    flat = HalfCycleSignal(
+        cycle=1, step="Charge", direction=1.0, voltage=FLANK_VOLTAGE, dqdv=np.ones(501)
+    )
+    assert detect.detect_half_cycle(flat).empty

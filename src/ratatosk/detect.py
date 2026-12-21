@@ -67,6 +67,8 @@ from .style import bullet, entry, verdict
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
+    from .signal import HalfCycleSignal
+
 # NOT `from scipy.signal import PeakPropertyWarning` — SciPy raises it but
 # does not re-export it from the package namespace (checked on 1.17), so that
 # import silently falls through to a stand-in class that catches nothing and
@@ -2136,24 +2138,50 @@ PHASE_TOLERANCE_BINS = 3.0
 PHASE_TOLERANCE_WIDTH_FRACTION = 0.5
 
 
-def phase_stable(sig, peaks_df, spec, *, fractions=None):
+def phase_stable(
+    sig: HalfCycleSignal,
+    peaks_df: pd.DataFrame,
+    spec: DetectSpec,
+    *,
+    fractions: Sequence[float] | None = None,
+) -> npt.NDArray[np.bool_]:
     """
-    Which candidates survive moving the bin edges? See PHASE_INVARIANCE.
+    Find which candidates survive moving the bin edges.
 
-    Returns a boolean array aligned with `peaks_df`. All True where the test
-    cannot be run -- off the histogram path, or on a curve too short to
-    rebuild -- because "not measured" is not "not there".
+    The half-cycle's curve is rebuilt with the histogram's bin edges shifted by each fraction of a bin, and detection
+    is run again on each. A candidate that does not reappear within tolerance in every rebuild moves with the grid, not
+    the material, and fails. The tolerance is the largest of ``PHASE_TOLERANCE_MV``, ``PHASE_TOLERANCE_BINS`` bins and
+    ``PHASE_TOLERANCE_WIDTH_FRACTION`` of the candidate's own width. The tallest candidate always passes. See
+    ``PHASE_INVARIANCE``.
+
+    Parameters
+    ----------
+    sig : HalfCycleSignal
+        The half-cycle; only the histogram path can be rebuilt.
+    peaks_df : pd.DataFrame
+        Its candidates, with ``voltage`` and ``height`` and optionally ``width_V``.
+    spec : DetectSpec
+        The parameters to detect with.
+    fractions : Sequence[float] | None
+        Phase shifts as fractions of a bin; ``PHASE_FRACTIONS`` when None or empty.
+
+    Returns
+    -------
+    npt.NDArray[np.bool_]
+        Whether each candidate is stable, aligned with ``peaks_df``. All True where the test cannot be run — off the
+        histogram path, without a bin width, or where a rebuild fails or is too short — because "not measured" is not
+        "not there".
     """
     n = len(peaks_df)
     keep = np.ones(n, dtype=bool)
-    rebin = getattr(sig, "rebin_at_phase", None)
+    rebin = sig.rebin_at_phase
     if not PHASE_INVARIANCE or n == 0 or rebin is None:
         return keep
     fractions = tuple(fractions or PHASE_FRACTIONS)
     if not fractions:
         return keep
 
-    binw = float(getattr(sig, "bin_width_mV", np.nan))
+    binw = float(sig.bin_width_mV)
     if not np.isfinite(binw) or binw <= 0:
         return keep
 
@@ -2161,36 +2189,17 @@ def phase_stable(sig, peaks_df, spec, *, fractions=None):
     for frac in fractions:
         try:
             v2, y2 = rebin(frac)
-        except Exception:
+        except ValueError:
             return keep  # cannot test: do not judge
         if v2 is None or len(v2) < 10:
             return keep
-        alt = type(
-            "PhaseSignal",
-            (),
-            dict(voltage=np.asarray(v2, float), dqdv=np.abs(np.asarray(y2, float))),
-        )()
         try:
             pk2 = detect_peaks_single(
-                alt.voltage,
-                alt.dqdv,
-                prominence_fraction=spec.prominence_fraction,
-                min_distance_mV=spec.min_distance_mV,
-                min_width_mV=spec.min_width_mV,
-                shoulder_detection=spec.shoulder_detection,
-                shoulder_min_separation_mV=spec.shoulder_min_separation_mV,
-                shoulder_height_fraction=spec.shoulder_height_fraction,
-                shoulder_d2_prominence_fraction=(spec.shoulder_d2_prominence_fraction),
-                edge_exclusion_mV=spec.edge_exclusion_mV,
-                truncation_visible_fraction=spec.truncation_visible_fraction,
+                np.asarray(v2, float), np.abs(np.asarray(y2, float)), **spec.as_dict()
             )
-        except Exception:
+        except ValueError:
             return keep
-        seen.append(
-            np.asarray(pk2["voltage"], float)
-            if pk2 is not None and len(pk2)
-            else np.empty(0)
-        )
+        seen.append(np.asarray(pk2["voltage"], float) if len(pk2) > 0 else np.empty(0))
 
     h = np.abs(peaks_df["height"].to_numpy(float))
     tallest = int(np.argmax(h)) if h.size else -1
@@ -2203,12 +2212,12 @@ def phase_stable(sig, peaks_df, spec, *, fractions=None):
     for j in range(n):
         if j == tallest:
             continue  # a curve's own maximum is a feature
-        tol_mV = max(
+        tol_mv = max(
             PHASE_TOLERANCE_MV,
             PHASE_TOLERANCE_BINS * binw,
             PHASE_TOLERANCE_WIDTH_FRACTION * float(w_pk[j]),
         )
-        tol = tol_mV / 1000.0
+        tol = tol_mv / 1000.0
         for other in seen:
             if other.size == 0 or np.min(np.abs(other - v_pk[j])) > tol:
                 keep[j] = False
@@ -2216,51 +2225,42 @@ def phase_stable(sig, peaks_df, spec, *, fractions=None):
     return keep
 
 
-def detect_half_cycle(sig, spec=None):
+def detect_half_cycle(
+    sig: HalfCycleSignal, spec: DetectSpec | None = None
+) -> pd.DataFrame:
     """
-    Peaks in one `signal.HalfCycleSignal`.
+    Detect the peaks in one half-cycle, keeping only those stable under a shift of the bin edges.
 
-    Returns an empty DataFrame if the half-cycle carries no usable curve —
-    a half-cycle that failed preprocessing is not an absence of peaks, and the
-    caller records that separately in `Detection.skipped`.
+    The number of candidates ``phase_stable`` dropped is recorded in the result's ``attrs["phase_unstable_dropped"]``,
+    for the caller to total before anything rebuilds the frame (``pd.concat`` does not carry ``attrs``).
+
+    Parameters
+    ----------
+    sig : HalfCycleSignal
+        The half-cycle.
+    spec : DetectSpec | None
+        The parameters to detect with; the defaults when None.
+
+    Returns
+    -------
+    pd.DataFrame
+        The peaks, as ``detect_peaks_single`` returns them. Empty if the half-cycle carries no usable curve — a
+        half-cycle that failed preprocessing is not an absence of peaks, and the caller records that separately in
+        ``Detection.skipped``.
     """
     spec = spec or DetectSpec()
     if sig.voltage.size < 10:
         return pd.DataFrame()
-    peaks = detect_peaks_single(
-        sig.voltage,
-        sig.dqdv,
-        prominence_fraction=spec.prominence_fraction,
-        min_distance_mV=spec.min_distance_mV,
-        min_width_mV=spec.min_width_mV,
-        shoulder_detection=spec.shoulder_detection,
-        shoulder_min_separation_mV=spec.shoulder_min_separation_mV,
-        shoulder_height_fraction=spec.shoulder_height_fraction,
-        shoulder_d2_prominence_fraction=spec.shoulder_d2_prominence_fraction,
-        edge_exclusion_mV=spec.edge_exclusion_mV,
-        truncation_visible_fraction=spec.truncation_visible_fraction,
-    )
-
-    if peaks is None or not len(peaks):
+    peaks = detect_peaks_single(sig.voltage, sig.dqdv, **spec.as_dict())
+    if len(peaks) == 0:
         return peaks
     keep = phase_stable(sig, peaks, spec)
     n_dropped = int((~keep).sum())
     if n_dropped:
         peaks = peaks[keep].reset_index(drop=True)
         peaks["peak_id"] = range(1, len(peaks) + 1)
-    # ON THE FUNCTION, NOT ON `.attrs`. `DataFrame.attrs` is not propagated
-    # by `pd.concat`, and both seeding passes rebuild every seeded half-cycle's
-    # frame with a concat — so this count was destroyed before anything could
-    # read it, and nothing read it anyway. It matters more now than it did:
-    # until the grid anchor was fixed, `phase_stable` could not reject anything
-    # on a half-cycle that opened above the window's foot, so a run has no
-    # history to compare against and the number needs to be visible.
-    detect_half_cycle.phase_unstable_dropped += n_dropped
     peaks.attrs["phase_unstable_dropped"] = n_dropped
     return peaks
-
-
-detect_half_cycle.phase_unstable_dropped = 0
 
 
 # --- how bad is the reference-cycle choice? --------------------------------
@@ -3029,7 +3029,9 @@ def detect_all(
     """
     spec = spec or DetectSpec()
     peaks, skipped = {}, {}
-    detect_half_cycle.phase_unstable_dropped = 0
+    # Totalled HERE, as each half-cycle is detected: the seeding passes below rebuild seeded frames with a concat,
+    # which drops `attrs`.
+    _nph = 0
 
     for key in sorted(signals):
         sig = signals[key]
@@ -3038,6 +3040,7 @@ def detect_all(
             peaks[key] = pd.DataFrame()
             continue
         peaks[key] = detect_half_cycle(sig, spec)
+        _nph += int(peaks[key].attrs.get("phase_unstable_dropped", 0))
 
     # --- RECURRENCE: what comes back at the same potential -------------
     # Runs across the whole dataset, after every half-cycle has been detected
@@ -3048,7 +3051,6 @@ def detect_all(
     # candidates that move with the bin grid rather than with the material,
     # and how many it dropped is a statement about the binning that belonged
     # in the run all along.
-    _nph = int(getattr(detect_half_cycle, "phase_unstable_dropped", 0))
     if verbose and _nph:
         print(
             f"  phase invariance: {_nph} candidate(s) dropped — they moved "
