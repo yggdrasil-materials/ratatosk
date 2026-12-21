@@ -1,0 +1,124 @@
+"""
+The multi-peak fitting stage: every half-cycle decomposed into peaks and bands, as the mechanism allows.
+
+This is the notebook's Cell 9 acting on a `Dataset` and the results of the stages before it. `run` first asks of the
+reference cycle alone whether there is anything here to decompose, and what mechanism produced the curve; then finds,
+once for the dataset, the regions where the peaks fall short; measures the peak shape once; and fits every half-cycle
+with that shape held.
+
+Notes
+-----
+STAGE 0 IS ASKED OF THE REFERENCE CYCLE ONLY. Six fits, against about six hundred: a curve with no resolved peaks does
+not become decomposable because the optimiser tries harder. A dataset the reference says is not resolvable is still
+fitted while ``fit_unresolved`` is set (the default), and its verdict travels with the result.
+
+THE MECHANISM CHOOSES THE MODEL, not the shape class. A two-phase transition and a series of transitions both want
+pseudo-Voigts; a solid solution wants bands; NMC-like data wants both, because a transition sits on the envelope.
+
+ONE MATERIAL, ONE MODEL. The notebook reconciles the mechanism and the band regions across the replicates of a
+material; this stage runs on one dataset, so the reconciliation is taken over that dataset alone, labelled by its
+composition, and changes nothing.
+
+Not fitted: half-cycles past the last cycle worth fitting, half-cycles the integrity stage set aside, and half-cycles
+with no curve or no detected peaks.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from ratatosk import fitting
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from ratatosk.detect import Detection
+    from ratatosk.signal import HalfCycleSignal
+
+__all__ = [
+    "FittingResult",
+    "reference_jobs",
+]
+
+
+@dataclass
+class FittingResult:
+    """
+    Everything the multi-peak fitting stage produced for one dataset.
+
+    Attributes
+    ----------
+    resolvability : dict[str, Any]
+        The verdict on the reference cycle from ``quality.assess_resolvability``: whether the peaks are resolvable,
+        the mechanism, and the ``model`` it implies.
+    band_set : fitting.BandSet
+        The dataset's band regions, by step.
+    shape : fitting.ShapeCalibration
+        The peak shape, measured once.
+    jobs : list[fitting.FitJob]
+        Every half-cycle fitted, with the specification it was fitted with.
+    results : list[fitting.FitResult]
+        One fit per job, in the same order.
+    fitted : bool
+        False where the dataset was not decomposed: the reference says it is not resolvable and ``fit_unresolved`` is
+        off.
+    """
+
+    resolvability: dict[str, Any]
+    band_set: fitting.BandSet = field(default_factory=dict)
+    shape: fitting.ShapeCalibration = field(default_factory=fitting.ShapeCalibration)
+    jobs: list[fitting.FitJob] = field(default_factory=list)
+    results: list[fitting.FitResult] = field(default_factory=list)
+    fitted: bool = True
+
+
+def reference_jobs(
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+    detection: Detection,
+    profile: Mapping[str, object],
+) -> tuple[list[fitting.FitJob], float | None, int | None, int | None]:
+    """
+    Build the fits of the reference cycle, with the counts the resolvability verdict reads.
+
+    Parameters
+    ----------
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        Every half-cycle's signal.
+    detection : Detection
+        The detected peaks and the reference cycle.
+    profile : Mapping[str, object]
+        The measured profile classification.
+
+    Returns
+    -------
+    jobs : list[fitting.FitJob]
+        One job per half-cycle of the reference cycle with a curve and peaks.
+    shoulder_fraction : float | None
+        Shoulders as a fraction of the reference's peaks; None without peaks.
+    n_primaries : int | None
+        Peaks that are not shoulders; None without peaks.
+    n_components : int | None
+        Peaks per half-cycle, rounded down; None without peaks.
+    """
+    jobs: list[fitting.FitJob] = []
+    n_shoulders = n_peaks = 0
+    for step in ("Charge", "Discharge"):
+        key = (detection.reference_cycle, step)
+        sig, peaks = signals.get(key), detection.peaks.get(key)
+        if sig is None or sig.voltage.size == 0 or peaks is None or peaks.empty:
+            continue
+        n_peaks += len(peaks)
+        if "is_shoulder" in peaks:
+            n_shoulders += int(peaks["is_shoulder"].fillna(False).sum())
+        jobs.append(
+            (sig.voltage, sig.dqdv, fitting.spec_for_profile(peaks, profile), key)
+        )
+    if not n_peaks:
+        return jobs, None, None, None
+    return (
+        jobs,
+        n_shoulders / n_peaks,
+        n_peaks - n_shoulders,
+        n_peaks // max(len(jobs), 1),
+    )
