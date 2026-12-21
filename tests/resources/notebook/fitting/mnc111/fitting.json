@@ -1,0 +1,1861 @@
+{
+ "band_sets": {
+  "Charge": [
+   {
+    "centre": 4.270003525361704,
+    "from_bound": true,
+    "hi": 4.470003511105004,
+    "lo": 4.070003525361704,
+    "n_sampled": 12,
+    "n_seen": 12,
+    "occupancy": 1.0,
+    "span_mV": 400.0
+   }
+  ],
+  "Discharge": [
+   {
+    "centre": 3.2287235,
+    "from_bound": true,
+    "hi": 3.4036485,
+    "lo": 3.0537884615384616,
+    "n_sampled": 12,
+    "n_seen": 7,
+    "occupancy": 0.5833333333333334,
+    "span_mV": 380.3769230769225
+   },
+   {
+    "centre": 3.71745615193238,
+    "from_bound": true,
+    "hi": 3.91745615193238,
+    "lo": 3.5174561519323797,
+    "n_sampled": 12,
+    "n_seen": 10,
+    "occupancy": 0.8333333333333334,
+    "span_mV": 400.0
+   },
+   {
+    "centre": 4.041816153846154,
+    "from_bound": true,
+    "hi": 4.2418161538461545,
+    "lo": 3.841816153846154,
+    "n_sampled": 12,
+    "n_seen": 12,
+    "occupancy": 1.0,
+    "span_mV": 400.0
+   },
+   {
+    "centre": 4.291992615384615,
+    "from_bound": true,
+    "hi": 4.44553180952381,
+    "lo": 4.14939543956044,
+    "n_sampled": 12,
+    "n_seen": 12,
+    "occupancy": 1.0,
+    "span_mV": 294.6904105090318
+   }
+  ]
+ },
+ "fit_limit": null,
+ "not_measurements": [
+  [
+   17,
+   "Discharge"
+  ]
+ ],
+ "resolvability": {
+  "at_bound_fraction": 0.5714285714285714,
+  "closure": 0.9707807997778871,
+  "mechanism": "mixed",
+  "mechanism_escalated_from": null,
+  "mechanism_reason": "43% of the components are bends on a flank and the split moves by 0.00 with the baseline \u2014 a solid-solution envelope \u2014 but 4 resolved maxima remain, so a transition sits on top of it. Bands AND peaks",
+  "model": {
+   "band_ceiling_span_fraction": 0.6,
+   "primaries_only": false
+  },
+  "reason": "with no free background to trade against, the model names 97% of the charge in the reference half-cycle (+3% unattributed)",
+  "shoulder_fraction": 0.42857142857142855,
+  "swept": false,
+  "unattributed": 0.029219200222112895,
+  "verdict": "resolved",
+  "width": 0.0
+ },
+ "shape": {
+  "fraction": null,
+  "fraction_median": 0.5209353432437,
+  "fraction_spread": 0.8280589738836664,
+  "n": 8,
+  "sigma_ratio": null,
+  "sigma_ratio_median": 0.38995761836080006,
+  "sigma_ratio_spread": 0.5060008846294127
+ },
+ "specs": {
+  "10|Charge": {
+   "amp0": [
+    24.41329654585933,
+    NaN,
+    7.595957044613396,
+    7.75559264930353
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.698687500000012,
+    3.786037500000001,
+    3.9425875000000192,
+    4.2068125000000265
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "sigma0": [
+    0.0575875000000017,
+    0.04044942008167597,
+    0.023311340163350236,
+    0.04044942008167597
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "10|Discharge": {
+   "amp0": [
+    111.26204861158948,
+    13.928923318558535,
+    NaN
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.7212423076923073,
+    3.879134615384615,
+    4.041816153846154
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    0,
+    0
+   ],
+   "sigma0": [
+    0.38801948961496757,
+    0.05023846153846154,
+    0.21912897557671457
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "11|Charge": {
+   "amp0": [
+    27.434267384514925,
+    NaN,
+    8.18492766870534,
+    8.448456210399328
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.701475000000001,
+    3.786037500000001,
+    3.941225000000002,
+    4.215225000000003
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "sigma0": [
+    0.06507500000000022,
+    0.04552530970667401,
+    0.025975619413347806,
+    0.04552530970667401
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "11|Discharge": {
+   "amp0": [
+    2.505985666863503,
+    105.83073231183832,
+    13.537941217082809,
+    4.401715183319539
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.2560776923076924,
+    3.7203776923076926,
+    3.8775253846153848,
+    4.041816153846154
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    1,
+    null,
+    1,
+    1
+   ],
+   "sigma0": [
+    0.032143846153846155,
+    0.38103849298506476,
+    0.05000153846153846,
+    0.02142923076923077
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "12|Charge": {
+   "amp0": [
+    75.27803465025517,
+    NaN,
+    15.211644662743351,
+    20.330855775269125
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.7004599999999996,
+    3.786037500000001,
+    3.9637329411764703,
+    4.200003529411765
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    1,
+    null
+   ],
+   "sigma0": [
+    0.1764107142620972,
+    0.11352006301340155,
+    0.050629411764705895,
+    0.11352006301340155
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "12|Discharge": {
+   "amp0": [
+    13.02198556559833,
+    23.440947913758713,
+    103.35552147365648,
+    14.296470260885107,
+    NaN,
+    13.743848418835197
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.4933072164948458,
+    3.6879298969072165,
+    3.731179381443299,
+    3.8753443298969072,
+    4.041816153846154,
+    4.351088659793815
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    2,
+    2,
+    null,
+    2,
+    2,
+    2
+   ],
+   "sigma0": [
+    0.10091546391752584,
+    0.09010309278350521,
+    0.3876261755989514,
+    0.05406185567010313,
+    0.10091546391752584,
+    0.11172783505154647
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "13|Charge": {
+   "amp0": [
+    74.42940581602946,
+    NaN,
+    16.022698566952123,
+    NaN
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.7098227272727273,
+    3.786037500000001,
+    3.966243939393939,
+    4.200003529411765
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    1,
+    null
+   ],
+   "sigma0": [
+    0.17747098094970437,
+    0.1164567025960643,
+    0.05544242424242423,
+    0.1164567025960643
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "13|Discharge": {
+   "amp0": [
+    17.62373496687633,
+    18.913417837399674,
+    96.94255815873505,
+    NaN,
+    13.67219281515339
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.5349654450261783,
+    3.6803685863874347,
+    3.8621225130890053,
+    4.041816153846154,
+    4.334682722513088
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    2,
+    2,
+    null,
+    2,
+    2
+   ],
+   "sigma0": [
+    0.1163225130890053,
+    0.07633664921465973,
+    0.3740460515346937,
+    0.1163225130890053,
+    0.1163225130890053
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "14|Charge": {
+   "amp0": [
+    74.97583797256951,
+    NaN,
+    15.031957147948601,
+    NaN
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.7078619883040935,
+    3.7229,
+    3.973920467836257,
+    4.200003529411765
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    3,
+    null
+   ],
+   "sigma0": [
+    0.17711779394657623,
+    0.11516474492650448,
+    0.05321169590643274,
+    0.11516474492650448
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "14|Discharge": {
+   "amp0": [
+    21.134055135165443,
+    90.59744933627782,
+    NaN,
+    11.746295889992403
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.6854802631578947,
+    3.8597834210526316,
+    4.041816153846154,
+    4.3173292105263155
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    1,
+    null,
+    1,
+    1
+   ],
+   "sigma0": [
+    0.08715157894736847,
+    0.35615629948357985,
+    0.10893947368421059,
+    0.10893947368421059
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "15|Charge": {
+   "amp0": [
+    74.36219893219138,
+    NaN,
+    16.512056940081443,
+    NaN
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.7127061797752807,
+    3.7229,
+    3.9807039325842695,
+    4.200003529411765
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    3,
+    null
+   ],
+   "sigma0": [
+    0.17300839663632228,
+    0.1168134679810825,
+    0.060618539325842706,
+    0.1168134679810825
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "15|Discharge": {
+   "amp0": [
+    23.437156390462693,
+    84.9616559428667,
+    NaN,
+    11.009088823786293
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.697843085106383,
+    3.8504058510638295,
+    4.041816153846154,
+    4.293564361702128
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    1,
+    null,
+    1,
+    1
+   ],
+   "sigma0": [
+    0.09807606382978723,
+    0.34169074698748747,
+    0.1053409574468085,
+    0.1053409574468085
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "16|Charge": {
+   "amp0": [
+    73.14161152224821,
+    NaN,
+    16.878826177363738,
+    NaN
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.7168353107344636,
+    3.7229,
+    3.9856590395480227,
+    4.200003529411765
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    3,
+    null
+   ],
+   "sigma0": [
+    0.17222830913652065,
+    0.11811697942701738,
+    0.0640056497175141,
+    0.11811697942701738
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "16|Discharge": {
+   "amp0": [
+    37.31595578466035,
+    81.21662708614413,
+    NaN,
+    9.921852855011231
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.697682258064516,
+    3.851298387096774,
+    4.041816153846154,
+    4.275571505376345
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    1,
+    null,
+    1,
+    1
+   ],
+   "sigma0": [
+    0.16093118279569882,
+    0.33288504928948437,
+    0.16093118279569882,
+    0.10241075268817199
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "17|Charge": {
+   "amp0": [
+    NaN,
+    44.27013171865463,
+    18.26811791390145,
+    NaN
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.7168353107344636,
+    3.7229,
+    3.98114,
+    4.200003529411765
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    1,
+    null,
+    3,
+    null
+   ],
+   "sigma0": [
+    0.08799232508558633,
+    0.10496865017117263,
+    0.07101600000000002,
+    0.08799232508558633
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "1|Charge": {
+   "amp0": [
+    4.009079799134269,
+    NaN,
+    46.84017879334404,
+    9.012703485579342,
+    80.9276601879363,
+    NaN
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.3645,
+    3.6433874999999802,
+    3.7895,
+    3.9194999999999998,
+    4.0395,
+    4.186412499999951
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    2,
+    null,
+    4,
+    null,
+    null
+   ],
+   "sigma0": [
+    0.046488130887566426,
+    0.0433253561973026,
+    0.040162581507038775,
+    0.01280420109950331,
+    0.05662110580381263,
+    0.0433253561973026
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "1|Discharge": {
+   "amp0": [
+    86.90123538470417,
+    6.525208942890047,
+    NaN,
+    5.067068619152153
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.7247737991266376,
+    3.8835441048034935,
+    4.036024666666667,
+    4.249937117903931
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    1,
+    1
+   ],
+   "sigma0": [
+    0.1761609118229437,
+    0.017079406509802553,
+    0.02442620087336246,
+    0.02442620087336246
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "2|Charge": {
+   "amp0": [
+    9.69644469889702,
+    81.81440463954766,
+    6.008308132983748,
+    9.37476403825706
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.6433874999999802,
+    3.775337499999973,
+    3.917437499999965,
+    4.186412499999951
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    1,
+    null,
+    null,
+    null
+   ],
+   "sigma0": [
+    0.032987499999998185,
+    0.13423411247631245,
+    0.01327662236503957,
+    0.032987499999998185
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "2|Discharge": {
+   "amp0": [
+    87.36830646582017,
+    6.613396811539069,
+    7.635432495198896
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.719076666666667,
+    3.8868726666666666,
+    4.036024666666667
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    1
+   ],
+   "sigma0": [
+    0.19821688031528417,
+    0.018227437943404645,
+    0.03107333333333333
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "3|Charge": {
+   "amp0": [
+    32.875266239571836,
+    81.99696126202625,
+    6.038600527709896,
+    28.415488967120496
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.640474999999982,
+    3.7712749999999757,
+    3.9184249999999685,
+    4.190924999999956
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    1,
+    null,
+    null,
+    null
+   ],
+   "sigma0": [
+    0.10899999999999468,
+    0.1510772289041773,
+    0.01417838952825412,
+    0.10899999999999468
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "3|Discharge": {
+   "amp0": [
+    86.04717000617893,
+    6.6285112582465775,
+    6.796948272009646
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.7164509216589865,
+    3.8833661290322583,
+    4.05028133640553
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    1
+   ],
+   "sigma0": [
+    0.209602941113898,
+    0.018949959266750804,
+    0.02888917050691244
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "4|Charge": {
+   "amp0": [
+    35.61596443510426,
+    80.55246590170375,
+    5.98875081043745,
+    25.880451319550946
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.6487375000000286,
+    3.768962500000038,
+    3.923537500000049,
+    4.192612500000069
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    1,
+    null,
+    null,
+    null
+   ],
+   "sigma0": [
+    0.10591250000000782,
+    0.16057648958638682,
+    0.014721265264432182,
+    0.10591250000000782
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "4|Discharge": {
+   "amp0": [
+    88.7263006033463,
+    6.553683376075013,
+    6.093108050954014
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.710788604651163,
+    3.8800546511627907,
+    4.042810465116279
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    1
+   ],
+   "sigma0": [
+    0.23260307013898074,
+    0.0194914044782879,
+    0.026040930232558154
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "5|Charge": {
+   "amp0": [
+    36.02459451321129,
+    80.03145564151014,
+    6.0522989217866625,
+    24.174445729872442
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.651874999999965,
+    3.7649249999999546,
+    3.92557499999994,
+    4.199274999999915
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    1,
+    null,
+    null,
+    null
+   ],
+   "sigma0": [
+    0.10412499999999048,
+    0.17067007334535456,
+    0.015491439759181436,
+    0.10412499999999048
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "5|Discharge": {
+   "amp0": [
+    33.379102111292845,
+    6.561875484961528,
+    6.899515716821876
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.7058223809523807,
+    3.878932857142857,
+    4.038727142857143
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    1
+   ],
+   "sigma0": [
+    0.09321333333333338,
+    0.020262960463513835,
+    0.029961428571428587
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "6|Charge": {
+   "amp0": [
+    39.230200958206645,
+    75.61380487855048,
+    5.557001508972177,
+    22.1025540291214
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.6730999999999847,
+    3.772299999999981,
+    3.927299999999975,
+    4.206299999999964
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    1,
+    null,
+    1,
+    null
+   ],
+   "sigma0": [
+    0.09919999999999618,
+    0.1666264222590823,
+    0.014875423907391605,
+    0.09919999999999618
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "6|Discharge": {
+   "amp0": [
+    86.28168087365381,
+    6.412493843673825,
+    6.798908295830227
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.712479368932039,
+    3.875551213592233,
+    4.045417718446602
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    1
+   ],
+   "sigma0": [
+    0.2541869049645231,
+    0.020483028351203636,
+    0.030575970873786423
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "7|Charge": {
+   "amp0": [
+    36.496398369264284,
+    77.07378672913802,
+    6.899058804715126,
+    21.40422843626363
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.659550000000012,
+    3.735150000000014,
+    3.9367500000000204,
+    4.201350000000028
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    1,
+    null,
+    null,
+    null
+   ],
+   "sigma0": [
+    0.10080000000000312,
+    0.17819842026736654,
+    0.019002724731935094,
+    0.10080000000000312
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "7|Discharge": {
+   "amp0": [
+    88.63999544808826,
+    6.204512699300679,
+    6.027609112738119
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.7086384236453203,
+    3.8740847290640392,
+    4.039531034482758
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    1
+   ],
+   "sigma0": [
+    0.274338681560266,
+    0.020464713331871165,
+    0.027574384236453208
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "8|Charge": {
+   "amp0": [
+    35.77151864971958,
+    75.30557406612891,
+    NaN,
+    6.924662753526021,
+    19.147246683709522
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.6689375000000224,
+    3.7125125000000248,
+    3.735150000000014,
+    3.936612500000038,
+    4.204287500000055
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    1,
+    null,
+    null,
+    null,
+    null
+   ],
+   "sigma0": [
+    0.09337500000000558,
+    0.17685555979044065,
+    0.09337500000000558,
+    0.01975560339472371,
+    0.09337500000000558
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "8|Discharge": {
+   "amp0": [
+    104.45532778400482,
+    5.944749011298582,
+    NaN
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.7115165,
+    3.8724475,
+    4.039531034482758
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    null,
+    1
+   ],
+   "sigma0": [
+    0.33834327200289027,
+    0.020186947799573973,
+    0.17926510990123212
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "9|Charge": {
+   "amp0": [
+    20.63875459202769,
+    12.975215743222495,
+    7.3402507502373044,
+    6.471633925931374
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     4.270003525361704,
+     400.0
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.7018625000000007,
+    3.786037500000001,
+    3.934962500000001,
+    4.206912500000001
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    null,
+    0,
+    null,
+    null
+   ],
+   "sigma0": [
+    0.048562500000000064,
+    0.03237500000000004,
+    0.02164133041379479,
+    0.03237500000000004
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  },
+  "9|Discharge": {
+   "amp0": [
+    25.134574285389796,
+    104.68237415102882,
+    13.11217694658387,
+    NaN
+   ],
+   "asymmetry": false,
+   "asymmetry_edge_only": true,
+   "band_ceiling": 0.6,
+   "band_from_residual": true,
+   "band_residual_max": 2,
+   "band_residual_min_share": 0.02,
+   "band_residual_min_span_mV": 100.0,
+   "band_seeds": [
+    [
+     3.2287235,
+     380.3769230769225
+    ],
+    [
+     3.71745615193238,
+     400.0
+    ],
+    [
+     4.041816153846154,
+     400.0
+    ],
+    [
+     4.291992615384615,
+     294.6904105090318
+    ]
+   ],
+   "band_width_max": 0.0,
+   "baseline_degree": null,
+   "centre_tol": 0.07,
+   "centres": [
+    3.67347803030303,
+    3.7227926767676767,
+    3.8777815656565653,
+    4.039531034482758
+   ],
+   "fraction": null,
+   "max_nfev": 20000,
+   "shoulder_of": [
+    1,
+    null,
+    1,
+    1
+   ],
+   "sigma0": [
+    0.08806186868686872,
+    0.35280557342653385,
+    0.04579217171717173,
+    0.08806186868686872
+   ],
+   "sigma_max": 0.2,
+   "sigma_min": 0.005,
+   "sigma_ratio": null,
+   "tolerance": null
+  }
+ }
+}
