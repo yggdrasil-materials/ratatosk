@@ -743,7 +743,6 @@ class Dataset(BaseModel):
     # Add cleaning functions as private attributes
     _clean_fn: Callable = PrivateAttr()
     _half_cycles_fn: Callable = PrivateAttr()
-    _record_spacing_mv_fn: Callable = PrivateAttr()
     _half_cycle_cache: dict[tuple[int, str], pd.DataFrame] = PrivateAttr(
         default_factory=dict
     )
@@ -769,9 +768,6 @@ class Dataset(BaseModel):
         # Thin wrappers binding this dataset's data to the dataframe-based functions.
         self._clean_fn = lambda: self.clean_df
         self._half_cycles_fn = lambda: self._half_cycle_cache
-        self._record_spacing_mv_fn = lambda step=None: record_spacing_mv(
-            self._half_cycle_cache, step
-        )
         logger.info(f"[{self.name}] Dataset cleaned.")
         self.theoretical_capacity = self.parameters.theoretical_capacity
         self.theoretical_charge = self.parameters.theoretical_charge
@@ -838,6 +834,23 @@ class Dataset(BaseModel):
             Capacity in mAh/g, or NaN if the column is absent or has fewer than two finite values; from `capacity`.
         """
         return capacity(self.half_cycle(cycle, step), step)
+
+    def record_spacing_mv(self, step: str | None = None) -> dict[str, float]:
+        """
+        Summarise the voltage spacing between consecutive records.
+
+        Parameters
+        ----------
+        step : str | None
+            Include only half-cycles with this step label; all steps when None.
+
+        Returns
+        -------
+        dict[str, float]
+            ``median_mV``, ``min_mV`` and ``duplicate_fraction``, NaN where no half-cycle qualifies; from
+            `record_spacing_mv`.
+        """
+        return record_spacing_mv(self._half_cycle_cache, step)
 
     def half_cycle_keys(self) -> list[tuple[int, str]]:
         """

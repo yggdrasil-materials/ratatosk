@@ -595,7 +595,8 @@ def test_dataset_wrappers(make_dataset) -> None:
     assert ds.step_direction(1, "Charge") == 1.0
     assert ds.capacity(1, "Charge") == pytest.approx(1.0)
     assert np.isnan(ds.capacity(9, "Charge"))
-    assert np.isnan(ds._record_spacing_mv_fn()["median_mV"])
+    assert np.isnan(ds.record_spacing_mv()["median_mV"])
+    assert np.isnan(ds.record_spacing_mv("Charge")["min_mV"])
 
 
 @pytest.mark.parametrize(
