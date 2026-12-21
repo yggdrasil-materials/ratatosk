@@ -1917,14 +1917,25 @@ PROFILE_SPECS = {
 # is for the next measurement to be able to overturn it.
 
 
-def shoulder_parents(centres, is_shoulder):
+def shoulder_parents(
+    centres: npt.ArrayLike, is_shoulder: npt.ArrayLike
+) -> tuple[int | None, ...]:
     """
     Assign each shoulder to its NEAREST PRIMARY peak in voltage.
 
-    Returns a tuple the length of `centres`: the parent's index for a
-    shoulder, None for a primary. If nothing was flagged primary the whole
-    tuple is None — a half-cycle of shoulders has no parent to tie to, and
-    tying them to each other would be arbitrary.
+    Parameters
+    ----------
+    centres : npt.ArrayLike
+        Every component's centre, in volts.
+    is_shoulder : npt.ArrayLike
+        Whether each component is a shoulder.
+
+    Returns
+    -------
+    tuple[int | None, ...]
+        The parent's index for each shoulder, None for each primary. All None if nothing was flagged primary — a
+        half-cycle of shoulders has no parent to tie to, and tying them to each other would be arbitrary — or if the
+        two inputs differ in length.
     """
     c = np.asarray(centres, float)
     sh = np.asarray(is_shoulder, bool)
@@ -1933,7 +1944,7 @@ def shoulder_parents(centres, is_shoulder):
     primaries = np.flatnonzero(~sh)
     if primaries.size == 0:
         return (None,) * c.size
-    out = []
+    out: list[int | None] = []
     for i in range(c.size):
         if not sh[i]:
             out.append(None)

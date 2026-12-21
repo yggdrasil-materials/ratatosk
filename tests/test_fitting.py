@@ -406,3 +406,23 @@ def test_asym_rect_pseudo_voigt(width: float) -> None:
         curve[np.searchsorted(x, 0.05 + width / 2)]
         > 100 * curve[np.searchsorted(x, -0.05 - width / 2)]
     )
+
+
+@pytest.mark.parametrize(
+    ("centres", "is_shoulder", "expected"),
+    [
+        pytest.param(
+            [3.3, 3.35, 3.6, 3.58],
+            [False, True, False, True],
+            (None, 0, None, 2),
+            id="nearest primary",
+        ),
+        pytest.param([3.3, 3.4], [True, True], (None, None), id="no primary"),
+        pytest.param([3.3, 3.4], [False], (None, None), id="mismatched"),
+        pytest.param([], [], (), id="empty"),
+    ],
+)
+def test_shoulder_parents(
+    centres: list[float], is_shoulder: list[bool], expected: tuple[int | None, ...]
+) -> None:
+    assert fitting.shoulder_parents(centres, is_shoulder) == expected
