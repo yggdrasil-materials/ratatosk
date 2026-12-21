@@ -42,11 +42,16 @@ spinel systems it was measured on — see the project notes.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, SupportsFloat
+
 import numpy as np
 
 from .compat import trapezoid
 from .fitting import FitSpec, fit_half_cycle, fit_many
 from .style import bullet, entry, section, verdict
+
+if TYPE_CHECKING:
+    import numpy.typing as npt
 
 __all__ = [
     "CLOSURE_SAMPLE_DEFAULT",
@@ -230,32 +235,45 @@ RECONSTRUCTION_RMSE_WINDOW_FRACTION = 0.05
 # ---------------------------------------------------------------------------
 
 
-def integral_fidelity(voltage, dqdv, measured_capacity):
+def integral_fidelity(
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    measured_capacity: SupportsFloat | str | None,
+) -> float:
     """
-    integral(|dQ/dV|) dV over the half-cycle, divided by the capacity the
-    cycler counted.
+    Measure how much of the charge the cycler counted the dQ/dV curve accounts for.
 
-    A closed physical constraint, not a heuristic: fabricated area shows up as
-    an excess, lost features as a deficit. On healthy half-cycles this sits at
-    0.998-1.002. The 4.199 V constant-voltage artefact would have failed it on
+    A closed physical constraint, not a heuristic: fabricated area shows up as an excess, lost features as a deficit.
+    On healthy half-cycles this sits at 0.998-1.002. The 4.199 V constant-voltage artefact would have failed it on
     sight.
 
-    Returns nan rather than raising when the capacity is unknown, because a
-    missing counter column is a reason to say nothing, not to stop.
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The voltage grid, in volts.
+    dqdv : npt.ArrayLike
+        The dQ/dV on that grid; its magnitude is integrated.
+    measured_capacity : SupportsFloat | str | None
+        The capacity the cycler counted, in the same charge units; anything that is not a positive number is unknown.
+
+    Returns
+    -------
+    float
+        The integral of |dQ/dV| dV over the capacity; NaN rather than an exception when the capacity is unknown, because a
+        missing counter column is a reason to say nothing, not to stop, and NaN for fewer than two points.
     """
     v = np.asarray(voltage, float)
     y = np.abs(np.asarray(dqdv, float))
-    # The docstring promises nan rather than an exception when the capacity
-    # is unknown, and `None` is exactly how "unknown" arrives — np.isfinite
-    # raises on it, so it has to be coerced first.
+    # `None` is exactly how "unknown" arrives, and np.isfinite raises on it, so it is caught first.
+    if measured_capacity is None:
+        return float("nan")
     try:
         cap = float(measured_capacity)
     except TypeError, ValueError:
         return float("nan")
     if v.size < 2 or not np.isfinite(cap) or cap <= 0:
         return float("nan")
-    measured_capacity = cap
-    return float(trapezoid(y, v) / measured_capacity)
+    return float(trapezoid(y, v) / cap)
 
 
 # ---------------------------------------------------------------------------
