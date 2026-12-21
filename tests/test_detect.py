@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from ratatosk import detect
 
@@ -94,3 +95,33 @@ def test_formation_end_options() -> None:
     assert detect.formation_end(efficiency, run=1)[0] == 5
     flat = dict.fromkeys(range(1, 8), 99.5)
     assert detect.formation_end(flat, min_later=10)[0] is None
+
+
+def test_local_noise_white_noise() -> None:
+    """On white noise the estimate recovers the standard deviation."""
+    noise = np.random.default_rng(4).normal(0.0, 2.0, 20_000)
+    assert detect.local_noise(noise) == pytest.approx(2.0, rel=0.05)
+
+
+def test_local_noise_blind_to_smooth_curve() -> None:
+    """A smooth peak has curvature but no scatter."""
+    x = np.linspace(-1.0, 1.0, 400)
+    assert detect.local_noise(np.exp(-0.5 * (x / 0.3) ** 2)) < 1e-4
+
+
+def test_local_noise_is_local() -> None:
+    """Around a quiet region the estimate is that region's, not the whole curve's."""
+    rng = np.random.default_rng(5)
+    curve = np.concatenate([rng.normal(0.0, 0.1, 200), rng.normal(0.0, 5.0, 200)])
+    assert detect.local_noise(curve, index=100) < 0.2
+    assert detect.local_noise(curve, index=300) > 4.0
+    assert detect.local_noise(curve, index=100, half=200) > 1.0
+
+
+def test_local_noise_window_too_small_uses_whole_curve() -> None:
+    curve = np.random.default_rng(6).normal(0.0, 1.0, 50)
+    assert detect.local_noise(curve, index=0, half=2) == detect.local_noise(curve)
+
+
+def test_local_noise_too_short() -> None:
+    assert np.isnan(detect.local_noise(np.ones(6)))

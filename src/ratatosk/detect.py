@@ -56,6 +56,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 from scipy.signal import find_peaks, peak_prominences, peak_widths, savgol_filter
 
@@ -618,26 +619,35 @@ NOISE_SHARE_MIN = 0.10  # ...unless it is this much of the largest
 NOISE_WINDOW_BINS = 30  # half-width of the local noise estimate
 
 
-def local_noise(signal, index=None, half=NOISE_WINDOW_BINS):
+def local_noise(
+    signal: npt.ArrayLike, index: int | None = None, half: int = NOISE_WINDOW_BINS
+) -> float:
     """
-    High-frequency noise near `index`, from the curve itself.
+    Estimate the high-frequency noise near ``index``, from the curve itself.
 
-    `d = y[j] - (y[j-1] + y[j+1]) / 2` has variance 1.5 sigma^2 for
-    independent noise and is blind to a smooth peak, so it measures scatter
-    without being fooled by curvature.
+    ``d = y[j] - (y[j-1] + y[j+1]) / 2`` has variance 1.5 sigma^2 for independent noise and is blind to a smooth peak, so
+    it measures scatter without being fooled by curvature.
 
-    Two departures from the textbook estimator, both forced by the data:
+    Two departures from the textbook estimator, both forced by the data: the scale comes from ``mean(|d|)`` (times
+    sqrt(pi/2)) rather than the MAD, because a histogram dQ/dV is heavily quantised — long runs of identical values,
+    including exact zeros — so the MAD is frequently exactly 0 and the estimate collapses; and it is LOCAL, because
+    dQ/dV noise scales with the signal rather than being constant across the window, so a whole-curve estimate is set by
+    whichever region happens to be quietest.
 
-    - The scale comes from `mean(|d|)` (times sqrt(pi/2)) rather than the MAD.
-      A histogram dQ/dV is heavily quantised — long runs of identical values,
-      including exact zeros — so the MAD is frequently exactly 0 and the
-      estimate collapses.
-    - It is LOCAL. dQ/dV noise scales with the signal rather than being
-      constant across the window, so a whole-curve estimate is set by
-      whichever region happens to be quietest.
+    Parameters
+    ----------
+    signal : npt.ArrayLike
+        The curve.
+    index : int | None
+        Sample to estimate around; the whole curve when None, or when the window there holds fewer than seven samples.
+    half : int
+        Half-width of the window in samples.
 
-    Returns NaN where there is too little to measure, which the caller must
-    read as "no opinion" rather than as "no noise".
+    Returns
+    -------
+    float
+        The noise standard deviation; NaN where there is too little to measure, which the caller must read as "no
+        opinion" rather than as "no noise".
     """
     y = np.asarray(signal, float)
     if y.size < 7:
