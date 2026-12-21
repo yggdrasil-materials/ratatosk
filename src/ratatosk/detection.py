@@ -21,16 +21,19 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from ratatosk import detect
+import numpy as np
+
+from ratatosk import cycling, detect
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from ratatosk.classes import Dataset
 
 __all__ = [
     "DETECTION_DEFAULTS",
     "DetectionResult",
+    "coulombic_efficiencies",
     "detect_spec",
     "operator_overrides",
     "reference_cycle",
@@ -163,3 +166,33 @@ def reference_cycle(overrides: Mapping[str, object]) -> int | None:
     """
     chosen = overrides.get("reference_cycle")
     return None if chosen is None else int(str(chosen))
+
+
+def coulombic_efficiencies(
+    dataset: Dataset, not_measurements: Iterable[tuple[int, str]]
+) -> dict[int, float]:
+    """
+    Calculate the coulombic efficiency of each cycle the reference cycle is chosen from.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset.
+    not_measurements : Iterable[tuple[int, str]]
+        Half-cycles the integrity stage set aside; any cycle with one is left out.
+
+    Returns
+    -------
+    dict[int, float]
+        CE in percent by cycle, for every cycle with a finite CE and no half-cycle set aside.
+    """
+    table = cycling.delivered_capacity(dataset.df)
+    ce = cycling.coulombic_efficiency(
+        table["Discharge_mAh_g"], table["Charge_mAh_g"]
+    ).to_numpy(float)
+    skipped = {int(cycle) for cycle, _ in not_measurements}
+    return {
+        int(cycle): float(value)
+        for cycle, value in zip(table["Cycle"], ce, strict=True)
+        if int(cycle) not in skipped and np.isfinite(value)
+    }

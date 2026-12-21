@@ -2,14 +2,85 @@
 
 from __future__ import annotations
 
+from math import erf
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pytest
 
-from ratatosk import classes, detect, detection
+from ratatosk import classes, detect, detection, integrity, preprocess, signal
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+
+def _cell(
+    make_dataset: Callable[..., classes.Dataset],
+    n_cycles: int = 8,
+    **kwargs: object,
+) -> tuple[classes.Dataset, preprocess.PreprocessResult, integrity.IntegrityResult]:
+    """
+    Build a cell with one sharp step in capacity at 3.6 V on both half-cycles, and run the two stages before detection.
+
+    Each half-cycle sweeps 3.0-4.2 V in 300 records a second apart. The charge passes 100 mAh/g; the discharge returns
+    95 mAh/g in cycles 1 and 2 (formation) and 99.5 after, and the final discharge stops at 3.6 V mid-export.
+
+    Parameters
+    ----------
+    make_dataset : Callable[..., classes.Dataset]
+        The ``make_dataset`` fixture.
+    n_cycles : int
+        Number of cycles.
+    **kwargs : object
+        Passed on to ``Dataset``.
+
+    Returns
+    -------
+    tuple[classes.Dataset, preprocess.PreprocessResult, integrity.IntegrityResult]
+        The dataset and the results of the preprocessing and integrity stages.
+    """
+    rows: list[dict[str, object]] = []
+    voltage = np.linspace(3.0, 4.2, 300)
+    shape = np.array([0.5 * (1.0 + erf((v - 3.6) / 0.03)) for v in voltage])
+    shape = 0.9 * shape + 0.1 * (voltage - 3.0) / 1.2
+    for cycle in range(1, n_cycles + 1):
+        q_out = 95.0 if cycle <= 2 else 99.5
+        last = cycle == n_cycles
+        for step, q in (("Charge", 100.0), ("Discharge", q_out)):
+            sign = 1.0 if step == "Charge" else -1.0
+            v = voltage if step == "Charge" else voltage[::-1]
+            c = q * shape if step == "Charge" else q * (1.0 - shape[::-1])
+            n = 150 if last and step == "Discharge" else v.size
+            rows += [
+                {
+                    "Cycle": cycle,
+                    "Step": step,
+                    "Voltage": float(v[k]),
+                    "Charge_Capacity": float(c[k]) if step == "Charge" else 0.0,
+                    "Discharge_Capacity": float(c[k]) if step == "Discharge" else 0.0,
+                    "dQ/dV": 0.0,
+                    "Current(A)": 0.001 * sign,
+                    "Time": float(k),
+                }
+                for k in range(n)
+            ]
+    dataset = make_dataset(rows, **kwargs)
+    window = signal.voltage_window(dataset)
+    profile = signal.classify_dqdv_profile(dataset.df)
+    params = signal.auto_preprocess_params({"class": "broad"})
+    params["dqdv_method"] = "histogram"
+    signals = {
+        key: signal.half_cycle_report(dataset, key[0], key[1], params, window=window)
+        for key in dataset.half_cycle_keys()
+    }
+    preprocessed = preprocess.PreprocessResult(
+        profile=profile,
+        params=params,
+        overrides_ignored={},
+        window=window,
+        signals=signals,
+    )
+    return dataset, preprocessed, integrity.run(dataset, signals, window)
 
 
 def test_operator_overrides_defaults(
@@ -64,3 +135,13 @@ def test_detect_spec() -> None:
 )
 def test_reference_cycle(overrides: dict[str, object], expected: int | None) -> None:
     assert detection.reference_cycle(overrides) == expected
+
+
+def test_coulombic_efficiencies(make_dataset: Callable[..., classes.Dataset]) -> None:
+    dataset, _preprocessed, checked = _cell(make_dataset)
+    efficiency = detection.coulombic_efficiencies(dataset, checked.not_measurements)
+    assert checked.not_measurements == {(8, "Discharge")}
+    assert sorted(efficiency) == list(range(1, 8))
+    assert efficiency[1] == pytest.approx(95.0, rel=1e-3)
+    assert efficiency[7] == pytest.approx(99.5, rel=1e-3)
+    assert 8 in detection.coulombic_efficiencies(dataset, [])
