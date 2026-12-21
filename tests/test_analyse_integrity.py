@@ -585,3 +585,31 @@ def test_to_seconds_days() -> None:
     np.testing.assert_array_equal(
         analyse._to_seconds(["1-00:00:10", "1-00:01:00"]).to_numpy(), [86410.0, 86460.0]
     )
+
+
+@pytest.mark.parametrize(
+    ("frame", "expected"),
+    [
+        pytest.param(
+            pd.DataFrame({"Time": ["00:00:00", "00:00:30", "00:01:00"]}),
+            60.0,
+            id="resetting Time",
+        ),
+        pytest.param(
+            pd.DataFrame({"Total Time": [3600.0, 3630.0, 3660.0]}),
+            3660.0,
+            id="cumulative is the max",
+        ),
+        pytest.param(
+            pd.DataFrame({"Time": [np.nan, np.nan], "Test Time": [10.0, 40.0]}),
+            40.0,
+            id="falls through",
+        ),
+        pytest.param(pd.DataFrame({"Time": ["00:00:05"]}), np.nan, id="one reading"),
+        pytest.param(
+            pd.DataFrame({"Voltage": [3.0, 3.1]}), np.nan, id="no time column"
+        ),
+    ],
+)
+def test_half_cycle_seconds(frame: pd.DataFrame, expected: float) -> None:
+    np.testing.assert_equal(analyse._half_cycle_seconds(frame), expected)

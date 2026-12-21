@@ -3852,18 +3852,29 @@ def _to_seconds(series: pd.Series | Sequence[Any]) -> pd.Series:
     return s.map(_clock_to_seconds).astype(float)
 
 
-def _half_cycle_seconds(frame):
-    """Elapsed time of one half-cycle, in seconds. NaN if no time column."""
+def _half_cycle_seconds(frame: pd.DataFrame) -> float:
+    """
+    Calculate the elapsed time of one half-cycle.
+
+    ``Time`` restarts at each step, so its maximum IS the duration; a cumulative column needs the span. Both are covered
+    by taking the larger of the two. The first of ``_TIME_COLUMNS`` with at least two readable values is used.
+
+    Parameters
+    ----------
+    frame : pd.DataFrame
+        One half-cycle's records.
+
+    Returns
+    -------
+    float
+        Duration in seconds; NaN if there is no usable time column.
+    """
     for col in _TIME_COLUMNS:
         if col not in frame.columns:
             continue
         t = _to_seconds(frame[col]).dropna()
         if t.size < 2:
             continue
-        # `Time` restarts at each step, so its maximum IS the duration;
-        # a cumulative column needs the span. Both are covered by taking
-        # the larger of the two, which for a resetting column is the max
-        # and for a cumulative one is the span.
         return float(max(t.max(), t.max() - t.min()))
     return np.nan
 
