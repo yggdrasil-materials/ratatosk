@@ -3564,14 +3564,25 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
 FIT_QUALITY = True
 
 
-def _runs_z(resid):
-    """Runs test on the SIGN of the residual.
+def _runs_z(resid: npt.ArrayLike) -> float:
+    """
+    Score the runs in the SIGN of the residual.
 
-    Noise changes sign about half the time; a residual whose SHAPE is wrong
-    does not — it sits above the data for a stretch and then below. Large
-    negative z means long same-sign runs, which is systematic misfit rather
-    than scatter, and it is the one of these four that fires even where the
-    height is right (NNM: z = -14 at R2 0.98).
+    Noise changes sign about half the time; a residual whose SHAPE is wrong does not — it sits above the data for a
+    stretch and then below. Large negative z means long same-sign runs, which is systematic misfit rather than
+    scatter, and it is the one of the four `fit_quality` numbers that fires even where the height is right (NNM: z =
+    -14 at R2 0.98).
+
+    Parameters
+    ----------
+    resid : npt.ArrayLike
+        The residual; exact zeros are ignored.
+
+    Returns
+    -------
+    float
+        The Wald-Wolfowitz z-score of the number of runs; NaN for fewer than ten signed points or a residual of one
+        sign.
     """
     s = np.sign(np.asarray(resid, float))
     s = s[s != 0]

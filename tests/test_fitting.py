@@ -1,6 +1,6 @@
 """Tests of the model construction and fitting engine, ``ratatosk.fitting``."""
 
-# pylint: disable=protected-access
+# pylint: disable=protected-access,too-many-lines
 
 from __future__ import annotations
 
@@ -998,3 +998,24 @@ def test_stderr_and_value() -> None:
     assert np.isnan(fitting._stderr(params, "sigma"))
     assert fitting._value(params, "amplitude") == 2.0
     assert np.isnan(fitting._value(params, "eta"))
+
+
+def test_runs_z() -> None:
+    alternating = np.array([1.0, -1.0] * 10)
+    assert fitting._runs_z(alternating) > 3
+    blocks = np.array([1.0] * 10 + [-1.0] * 10)
+    assert fitting._runs_z(blocks) < -3
+    noise = np.random.default_rng(3).normal(size=2000)
+    assert abs(fitting._runs_z(noise)) < 3
+
+
+@pytest.mark.parametrize(
+    "resid",
+    [
+        pytest.param([1.0, -1.0] * 4, id="too short"),
+        pytest.param([1.0] * 20, id="one sign"),
+        pytest.param([0.0] * 20 + [1.0, -1.0], id="zeros ignored"),
+    ],
+)
+def test_runs_z_unmeasurable(resid: list[float]) -> None:
+    assert np.isnan(fitting._runs_z(resid))
