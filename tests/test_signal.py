@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.signal import savgol_filter
 
 from ratatosk import signal
 
@@ -277,3 +278,52 @@ def test_remove_spikes_threshold() -> None:
     series[10] = 0.8
     assert signal.remove_spikes(series, threshold_multiplier=3.0)[1] == 1
     assert signal.remove_spikes(series, threshold_multiplier=1000.0)[1] == 0
+
+
+SMOOTH_VALUES = np.sin(np.linspace(0.0, 2 * np.pi, 50)) + np.tile([0.1, -0.1], 25)
+
+
+@pytest.mark.parametrize("window_size", [None, 0, 1])
+def test_smooth_dqdv_no_window(window_size: int | None) -> None:
+    smoothed, was_smoothed = signal.smooth_dqdv(SMOOTH_VALUES, window_size)
+    assert not was_smoothed
+    np.testing.assert_array_equal(smoothed, SMOOTH_VALUES)
+    assert smoothed is not SMOOTH_VALUES
+
+
+def test_smooth_dqdv_applies_savgol() -> None:
+    smoothed, was_smoothed = signal.smooth_dqdv(SMOOTH_VALUES, 7, polyorder=2)
+    assert was_smoothed
+    np.testing.assert_array_equal(smoothed, savgol_filter(SMOOTH_VALUES, 7, 2))
+
+
+def test_smooth_dqdv_even_window_made_odd() -> None:
+    smoothed, was_smoothed = signal.smooth_dqdv(SMOOTH_VALUES, 6, polyorder=2)
+    assert was_smoothed
+    np.testing.assert_array_equal(smoothed, savgol_filter(SMOOTH_VALUES, 7, 2))
+
+
+def test_smooth_dqdv_polyorder_reduced() -> None:
+    smoothed, was_smoothed = signal.smooth_dqdv(SMOOTH_VALUES, 5, polyorder=9)
+    assert was_smoothed
+    np.testing.assert_array_equal(smoothed, savgol_filter(SMOOTH_VALUES, 5, 4))
+
+
+def test_smooth_dqdv_too_few_points() -> None:
+    values = np.arange(5.0)
+    smoothed, was_smoothed = signal.smooth_dqdv(values, 5)
+    assert not was_smoothed
+    np.testing.assert_array_equal(smoothed, values)
+
+
+def test_smooth_dqdv_filter_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failure inside the filter returns the data unsmoothed rather than raising."""
+
+    def _fail(*_args: object) -> np.ndarray:
+        msg = "boom"
+        raise ValueError(msg)
+
+    monkeypatch.setattr(signal, "savgol_filter", _fail)
+    smoothed, was_smoothed = signal.smooth_dqdv(SMOOTH_VALUES, 7)
+    assert not was_smoothed
+    np.testing.assert_array_equal(smoothed, SMOOTH_VALUES)

@@ -447,27 +447,27 @@ def remove_spikes(
 
 
 def smooth_dqdv(
-    values: npt.NDArray, window_size: int | None, polyorder: int = 3
-) -> tuple[npt.NDArray, bool]:
+    values: npt.NDArray[np.float64], window_size: int | None, polyorder: int = 3
+) -> tuple[npt.NDArray[np.float64], bool]:
     """
     Apply Savitzky-Golay smoothing to dQ/dV data.
 
-    Handles edge cases: None/small window sizes, even windows (auto-corrected
-    to odd), insufficient data points, and polyorder >= window_size.
+    Handles edge cases: None/small window sizes, even windows (auto-corrected to odd), insufficient data points, and
+    polyorder >= window_size. If the filter itself fails a warning is logged and the data are returned unsmoothed.
 
     Parameters
     ----------
-    values : npt.NDArray
+    values : npt.NDArray[np.float64]
         The dQ/dV values to smooth.
-    window_size : int or None
-        Savitzky-Golay window length. If None or <= 1, no smoothing applied.
+    window_size : int | None
+        Savitzky-Golay window length. If None or <= 1, no smoothing is applied; an even value is increased by one.
     polyorder : int
-        Polynomial order for the filter.
+        Polynomial order for the filter, reduced to ``window_size - 1`` if it is not smaller than the window.
 
     Returns
     -------
-    smoothed : npt.NDArray
-        Smoothed values (or original if smoothing not applicable).
+    smoothed : npt.NDArray[np.float64]
+        Smoothed values, or a copy of the original if smoothing was not applicable.
     was_smoothed : bool
         Whether smoothing was actually applied.
     """
@@ -481,15 +481,13 @@ def smooth_dqdv(
     if len(values) <= window_size:
         return values.copy(), False
 
-    if polyorder >= window_size:
-        polyorder = window_size - 1
+    polyorder = min(polyorder, window_size - 1)
 
     try:
         return savgol_filter(values, window_size, polyorder), True
-    except Exception as e:
-        print(
-            f"  Warning: Savitzky-Golay smoothing failed ({e}). "
-            f"Returning unsmoothed data."
+    except (ValueError, np.linalg.LinAlgError) as e:
+        logger.warning(
+            f"Savitzky-Golay smoothing failed ({e}). Returning unsmoothed data."
         )
         return values.copy(), False
 
