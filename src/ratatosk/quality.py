@@ -1,8 +1,10 @@
 """
-Does the answer mean anything?
+Measure whether a decomposition means anything: integral fidelity, closure, resolvability and mechanism.
 
-Two orthogonal measurements, kept separate on purpose
------------------------------------------------------
+Notes
+-----
+TWO ORTHOGONAL MEASUREMENTS, KEPT SEPARATE ON PURPOSE.
+
     integral fidelity  =  integral(dQ/dV) dV  /  capacity from the counter
                           "does the derivative account for the charge?"
 
@@ -13,8 +15,7 @@ Using the counter capacity as closure's denominator would hide a Module 1
 failure inside a Module 4 number. They validate different stages and must be
 read separately.
 
-Why closure is reported as an INTERVAL
---------------------------------------
+WHY CLOSURE IS REPORTED AS AN INTERVAL.
 A pseudo-Voigt of sigma ~ 100 mV and a cubic across a 1.4 V window are nearly
 the same function. Where that is true, the split between "peak" and
 "background" is not determined by the data, and any single closure value is an
@@ -39,6 +40,8 @@ two-phase feature looks like; a partition that collapses is a solid-solution
 envelope. That reading is consistent with operando XRD for the layered and
 spinel systems it was measured on — see the project notes.
 """
+
+# pylint: disable=too-many-lines
 
 from __future__ import annotations
 
