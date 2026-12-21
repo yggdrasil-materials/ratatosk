@@ -615,3 +615,91 @@ def test_flag_area_growth() -> None:
     assert not any(
         entry["area_exceeds_capacity"] for entry in tracking.summary.values()
     )
+
+
+def test_component_kinds() -> None:
+    tracked = pd.DataFrame({"component_kind": ["peak", "band", "peak", None, ""]})
+    assert analyse._component_kinds(tracked) == ["peak", "band", "peak"]
+    assert analyse._modal_kind(tracked) == "peak"
+    assert analyse._kind_is_mixed(tracked)
+    assert not analyse._kind_is_mixed(tracked.iloc[[0, 2]])
+    assert analyse._modal_kind(pd.DataFrame({"cycle": [1]})) is None
+    assert not analyse._component_kinds(None)
+
+
+def _tracking_inputs() -> tuple[pd.DataFrame, detect.Detection]:
+    """
+    Fit eight Charge cycles of a drifting, fading peak and a second peak that vanishes in the last; a ninth is unfitted.
+
+    Returns
+    -------
+    tuple[pd.DataFrame, detect.Detection]
+        The component table and the detection it came from, referenced to cycle 2.
+    """
+    seeds = pd.DataFrame(
+        {
+            "voltage": [3.70, 4.00],
+            "is_shoulder": [False, False],
+            "is_truncated": [False, False],
+        }
+    )
+    reference = seeds.assign(peak_id=[1, 2])
+    peaks = {(c, "Charge"): seeds for c in range(1, 10)}
+    detection = detect.Detection(
+        name="cell",
+        peaks=peaks,
+        reference_cycle=2,
+        reference_peaks={"Charge": reference},
+    )
+    fits = []
+    for cycle in range(1, 9):
+        pair = [
+            {"centre": 3.70 + 0.005 * (cycle - 2), "sigma": 0.02, "area": 20.0 - cycle}
+        ]
+        if cycle < 8:
+            pair.append({"centre": 4.00, "sigma": 0.02, "area": 5.0})
+        fits.append(_fit(cycle, pair))
+    return analyse.parameters_frame(fits, detection), detection
+
+
+def test_track_peaks() -> None:
+    """Each reference peak is followed through every cycle, with drift and retention from the reference cycle."""
+    components, detection = _tracking_inputs()
+    tracking = analyse.track_peaks(components, detection, verbose=False)
+    table = tracking.tracked_df
+    assert len(table) == 18
+    first = table[table["tracked_peak_id"] == 1].set_index("cycle")
+    assert first["status"].tolist() == ["tracked"] * 8 + ["no_fit"]
+    assert first.loc[3, "voltage_shift"] == pytest.approx(0.005)
+    second = table[table["tracked_peak_id"] == 2].set_index("cycle")
+    assert second.loc[8, "status"] == "disappeared"
+    summary = tracking.summary["Charge_peak1"]
+    assert summary["tracked"] == 8
+    assert summary["tracking_rate"] == pytest.approx(8 / 9)
+    # medians of cycles 2-4 and 6-8
+    assert summary["voltage_drift_mV"] == pytest.approx(20.0)
+    assert (
+        summary["voltage_drift_first_cycle"],
+        summary["voltage_drift_last_cycle"],
+    ) == (3, 7)
+    assert summary["area_retention_pct"] == pytest.approx(13.0 / 17.0 * 100.0)
+    assert summary["component_kind"] == "peak"
+    assert not summary["component_kind_mixed"]
+    assert tracking.summary["Charge_peak2"]["disappeared"] == 1
+    assert tracking.reference_cycle == 2
+    assert not tracking.ghost_peaks
+
+
+def test_track_peaks_logged(caplog: pytest.LogCaptureFixture) -> None:
+    components, detection = _tracking_inputs()
+    analyse.track_peaks(components, detection, tolerance_mV=1.0)
+    assert "[cell] : peak tracking" in caplog.text
+    assert "±1 mV" in caplog.text
+
+
+def test_track_peaks_nothing_to_track() -> None:
+    components, detection = _tracking_inputs()
+    detection.reference_peaks = {}
+    tracking = analyse.track_peaks(components, detection, verbose=False)
+    assert tracking.tracked_df.empty
+    assert not tracking.summary

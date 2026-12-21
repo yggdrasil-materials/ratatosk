@@ -2254,22 +2254,97 @@ def flag_area_growth(
     return flagged
 
 
-def track_peaks(
-    params_df, detection, *, tolerance_mV=TRACKING_TOLERANCE_MV, verbose=True
-):
+def _component_kinds(tracked: pd.DataFrame | None) -> list[str]:
+    """
+    List the shapes the fit chose for a peak's tracked components.
+
+    Parameters
+    ----------
+    tracked : pd.DataFrame | None
+        The peak's tracked rows.
+
+    Returns
+    -------
+    list[str]
+        Each non-empty ``component_kind``; none without the column.
+    """
+    if tracked is None or "component_kind" not in tracked.columns:
+        return []
+    return [str(k) for k in tracked["component_kind"].dropna().tolist() if k]
+
+
+def _modal_kind(tracked: pd.DataFrame | None) -> str | None:
+    """
+    Name the shape the fit chose most often for a peak.
+
+    Parameters
+    ----------
+    tracked : pd.DataFrame | None
+        The peak's tracked rows.
+
+    Returns
+    -------
+    str | None
+        The most common ``component_kind``; None without any.
+    """
+    kinds = _component_kinds(tracked)
+    if not kinds:
+        return None
+    return max(set(kinds), key=kinds.count)
+
+
+def _kind_is_mixed(tracked: pd.DataFrame | None) -> bool:
+    """
+    Say whether the fit chose more than one shape for a peak.
+
+    Parameters
+    ----------
+    tracked : pd.DataFrame | None
+        The peak's tracked rows.
+
+    Returns
+    -------
+    bool
+        True when its ``component_kind`` varies.
+    """
+    return len(set(_component_kinds(tracked))) > 1
+
+
+def track_peaks(  # pylint: disable=too-many-locals,too-many-statements
+    params_df: pd.DataFrame,
+    detection: Detection,
+    *,
+    tolerance_mV: float = TRACKING_TOLERANCE_MV,  # pylint: disable=invalid-name
+    verbose: bool = True,
+) -> Tracking:
     """
     Match fitted components to the reference peak list, cycle by cycle.
 
-    Drift and retention are measured against the REFERENCE CYCLE, not cycle 1:
-    a peak that behaves differently during formation would otherwise be given
-    an artefactual retention. Peaks whose reference-cycle area is already
-    ~zero — the fitter kept a collapsed component — are ghosts, and retention
-    is not reported for them at all rather than reported as a ratio of two
-    numbers that mean nothing.
+    Drift and retention are measured against the REFERENCE CYCLE, not cycle 1: a peak that behaves differently during
+    formation would otherwise be given an artefactual retention. Peaks whose reference-cycle area is already ~zero —
+    the fitter kept a collapsed component — are ghosts, and retention is not reported for them at all rather than
+    reported as a ratio of two numbers that mean nothing.
+
+    Parameters
+    ----------
+    params_df : pd.DataFrame
+        ``parameters_frame``'s component table.
+    detection : Detection
+        The detection, for its reference cycle, its reference peaks per step and the cycles each step was detected in.
+    tolerance_mV : float
+        The matching window; see ``_assign_components``.
+    verbose : bool
+        Log the summary text.
+
+    Returns
+    -------
+    Tracking
+        One row per reference peak and cycle with its ``status`` (``tracked``, ``disappeared``, ``no_fit`` or
+        ``not_fitted``), the matched component's columns and ``reliable``, and one summary entry per peak.
     """
-    tol_V = tolerance_mV / 1000.0
+    tol_v = tolerance_mV / 1000.0
     ref_cycle = detection.reference_cycle
-    P = params_df
+    params = params_df
     # Inferred components are NOT struck from the table here. They were, on
     # the reasoning that an inferred-and-unreliable component is worthless —
     # but `reliable` is now False for every inferred component by definition,
@@ -2278,9 +2353,8 @@ def track_peaks(
     # keeps them out of the drift and retention numbers, which is where the
     # exclusion belongs.
 
-    nan_params = {
-        c: np.nan
-        for c in (
+    nan_params = dict.fromkeys(
+        (
             "centre",
             "centre_stderr",
             "amplitude_area",
@@ -2385,8 +2459,9 @@ def track_peaks(
             # see its own flag here is a demotion that does nothing.
             "area_is_lower_bound",
             "centre_poorly_determined",
-        )
-    }
+        ),
+        np.nan,
+    )
     rows = []
     for step in ("Charge", "Discharge"):
         ref_peaks = detection.reference_peaks.get(step, pd.DataFrame())
@@ -2398,11 +2473,11 @@ def track_peaks(
             for _, r in ref_peaks.iterrows()
         ]
         assignment = _assign_components(
-            P,
+            params,
             ref_list,
             step_cycles,
             step,
-            tol_V,
+            tol_v,
             reference_cycle=detection.reference_cycle,
         )
 
@@ -2436,7 +2511,7 @@ def track_peaks(
                 "is_truncated": (ref_pk.get("is_truncated", False)),
             }
             for cycle in step_cycles:
-                cp = P[(P["cycle"] == cycle) & (P["step"] == step)]
+                cp = params[(params["cycle"] == cycle) & (params["step"] == step)]
                 base = {
                     "dataset": detection.name,
                     "cycle": cycle,
@@ -2470,35 +2545,48 @@ def track_peaks(
                     }
                 )
 
-    T = pd.DataFrame(rows)
+    tracked = pd.DataFrame(rows)
     tk = Tracking(
         name=detection.name,
-        tracked_df=T,
+        tracked_df=tracked,
         reference_peaks=detection.reference_peaks,
         reference_cycle=ref_cycle,
         tolerance_mV=tolerance_mV,
     )
-    if T.empty:
+    if tracked.empty:
         return tk
 
     # --- reliability of a tracked point ---------------------------------
     # From the fit, per row, with the module constant only as a fallback —
     # see `_flag_reliable_peaks` for why a fixed 200 mV disabled this test on
     # every sharp and moderate profile.
-    if "sigma_max_fitted" in T:
-        _bound = pd.to_numeric(T["sigma_max_fitted"], errors="coerce")
+    if "sigma_max_fitted" in tracked:
+        _bound = pd.to_numeric(tracked["sigma_max_fitted"], errors="coerce")
         sigma_max_by_row = _bound.fillna(FIT_SIGMA_MAX_MV / 1000.0)
     else:
-        sigma_max_by_row = pd.Series(FIT_SIGMA_MAX_MV / 1000.0, index=T.index)
+        sigma_max_by_row = pd.Series(FIT_SIGMA_MAX_MV / 1000.0, index=tracked.index)
     ref_areas, ghosts = {}, set()
-    at_ref = T[(T["cycle"] == ref_cycle) & (T["status"] == "tracked")]
+    at_ref = tracked[(tracked["cycle"] == ref_cycle) & (tracked["status"] == "tracked")]
     for _, r in at_ref.iterrows():
         k = (r["step"], int(r["tracked_peak_id"]))
         ref_areas[k] = r["amplitude_area"]
         if pd.notna(r["amplitude_area"]) and r["amplitude_area"] < GHOST_AREA_THRESHOLD:
             ghosts.add(k)
 
-    def _reliable(row):
+    def _reliable(row: pd.Series) -> bool:  # pylint: disable=too-many-return-statements
+        """
+        Recompute reliability on this table: tracked, detected, in a sound half-cycle, not a ghost, off its bounds.
+
+        Parameters
+        ----------
+        row : pd.Series
+            One tracked row.
+
+        Returns
+        -------
+        bool
+            Whether it counts towards drift and retention.
+        """
         if row["status"] != "tracked":
             return False
         # An inferred component is a seed carried in from a neighbouring
@@ -2577,37 +2665,20 @@ def track_peaks(
         if _sr is not None and pd.notna(_sr) and float(_sr) >= _pin:
             return False
         ra = ref_areas.get(k, np.nan)
-        # ns-rse Ruff SIM103 https://docs.astral.sh/ruff/rules/needless-bool/
-        if (
+        return not (
             pd.notna(ra)
             and ra > 0
             and pd.notna(row["amplitude_area"])
             and row["amplitude_area"] < _AREA_COLLAPSE_FRAC * ra
-        ):
-            return False
-        return True
+        )
 
-    T["reliable"] = T.apply(_reliable, axis=1)
+    tracked["reliable"] = tracked.apply(_reliable, axis=1)
     tk.ghost_peaks = ghosts
 
     # --- per-peak summary ------------------------------------------------
-    def _kinds(ts):
-        if ts is None or "component_kind" not in getattr(ts, "columns", []):
-            return []
-        return [str(k) for k in ts["component_kind"].dropna().tolist() if k]
-
-    def _modal_kind(ts):
-        ks = _kinds(ts)
-        if not ks:
-            return None
-        return max(set(ks), key=ks.count)
-
-    def _kind_is_mixed(ts):
-        return len(set(_kinds(ts))) > 1
-
-    summary = {}
+    summary: dict[str, dict[str, Any]] = {}
     for step in ("Charge", "Discharge"):
-        sdf = T[T["step"] == step]
+        sdf = tracked[tracked["step"] == step]
         if sdf.empty:
             continue
         for tid in sorted(sdf["tracked_peak_id"].unique()):
@@ -2658,8 +2729,12 @@ def track_peaks(
                     # cycles instead overstates the interval by two cycles,
                     # and anyone dividing by it to get mV per cycle inherits
                     # that error.
-                    _vend_cycle = int(np.median(rel.loc[_tail.index, "cycle"].values))
-                    _vstart_cycle = int(np.median(rel.loc[_head.index, "cycle"].values))
+                    _vend_cycle = int(
+                        np.median(rel.loc[_tail.index, "cycle"].to_numpy(dtype=float))
+                    )
+                    _vstart_cycle = int(
+                        np.median(rel.loc[_head.index, "cycle"].to_numpy(dtype=float))
+                    )
                 else:
                     _vend = ts["voltage_shift"].iloc[-1]
                     _vstart = ref_row["voltage_shift"].iloc[0]
@@ -2687,17 +2762,17 @@ def track_peaks(
             # now tracked rather than handed to a neighbour at 80. What still
             # breaks an identity is a single-cycle STEP wider than the
             # matching window, so that is what the flag now tests.
-            _shift_mV = (
+            shift_mv = (
                 pk["voltage_shift"].abs().max() * 1000
                 if "voltage_shift" in pk
                 else np.nan
             )
             n_ev, first_ev, max_step, established = _discontinuity_events(pk)
-            _gate_mV = max_step if TRACK_AGAINST_PREVIOUS_CYCLE else _shift_mV
+            gate_mv = max_step if TRACK_AGAINST_PREVIOUS_CYCLE else shift_mv
             _beyond = bool(
                 FLAG_DRIFT_BEYOND_TOLERANCE
-                and np.isfinite(_gate_mV)
-                and _gate_mV > tolerance_mV
+                and np.isfinite(gate_mv)
+                and gate_mv > tolerance_mV
             )
             summary[f"{step}_peak{tid}"] = {
                 "step": step,
@@ -2713,7 +2788,7 @@ def track_peaks(
                 "never_fitted": bool(n_never and n_never == n_tot),
                 "total_cycles": n_tot,
                 "tracking_rate": (n_trk / n_tot if n_tot else 0.0),
-                "max_shift_mV": _shift_mV,
+                "max_shift_mV": shift_mv,
                 "drift_exceeds_tolerance": _beyond,
                 "voltage_drift_mV": v_drift,
                 "voltage_drift_first_cycle": _vstart_cycle,
@@ -2737,7 +2812,7 @@ def track_peaks(
             }
     tk.summary = summary
     if verbose:
-        print("\n" + tk.summary_text())
+        logger.info(f"[{detection.name}] : peak tracking\n{tk.summary_text()}")
     return tk
 
 
