@@ -56,12 +56,15 @@ from typing import TYPE_CHECKING, TypedDict
 import numpy as np
 from lmfit import Model as _LMModel
 from lmfit.models import PolynomialModel, PseudoVoigtModel
+from loguru import logger
 from scipy.special import erf
 
 from .compat import trapezoid
 from .style import bullet, entry, section, verdict
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     import numpy.typing as npt
 
 __all__ = [
@@ -69,7 +72,10 @@ __all__ = [
     "PARALLEL_MAX_WORKERS",
     "PARALLEL_MIN_SECONDS",
     "WORKER_MEMORY_HEADROOM",
+    "BandRegion",
+    "BandSet",
     "ExcessRegion",
+    "FitJob",
     "FitSpec",
     "_describe_band_set",
     "band_regions",
@@ -403,29 +409,94 @@ def residual_excess_regions(
 BAND_REGION_FROM_AT_BOUND = True
 
 
-def band_regions(
-    jobs,
-    *,
-    n=None,
-    tolerance_mV=None,
-    min_occupancy=None,
-    min_share=None,
-    n_jobs=None,
-    verbose=True,
-):
+class BandRegion(TypedDict, total=False):
     """
-    The dataset's band regions, established once. See BAND_REGION_SAMPLE.
+    A voltage region where the peaks alone fall short in enough of a dataset's half-cycles to be fitted as a band.
 
-    `jobs` is the production list of (voltage, dqdv, spec, key) with
-    `key = (cycle, step)`. An evenly spaced sample is fitted PEAKS ONLY —
-    whatever the spec says about bands is set aside, because the question is
-    what the peaks alone cannot account for — and the contiguous excess spans
-    are clustered by voltage WITHIN EACH STEP, charge and discharge being
-    different curves with different regions.
+    Attributes
+    ----------
+    centre : float
+        Median centre of the excess spans, in volts.
+    lo : float
+        Median lower edge, in volts.
+    hi : float
+        Median upper edge, in volts.
+    span_mV : float
+        Median width.
+    occupancy : float
+        Fraction of the sampled half-cycles the region was found in.
+    n_seen : int
+        Sampled half-cycles it was found in.
+    n_sampled : int
+        Half-cycles sampled and fitted.
+    from_bound : bool
+        Whether any of its spans was a component at its width bound.
+    n_cells : int
+        Replicates of the material the region was found in, after `reconcile_band_sets`.
+    from_replicate : bool
+        True where the region was found in another replicate, not this one.
+    """
 
-    Returns `{step: [{centre, lo, hi, span_mV, occupancy, area_share}, ...]}`,
-    ordered by voltage. A step with no recurrent region returns an empty list,
-    which is the right answer for a two-phase cell and is what LTO gets.
+    centre: float
+    lo: float
+    hi: float
+    span_mV: float  # pylint: disable=invalid-name
+    occupancy: float
+    n_seen: int
+    n_sampled: int
+    from_bound: bool
+    n_cells: int
+    from_replicate: bool
+
+
+type BandSet = dict[str, list[BandRegion]]
+"""A dataset's band regions by step, ordered by voltage."""
+
+type FitJob = tuple[npt.ArrayLike, npt.ArrayLike, FitSpec, tuple[int, str]]
+"""One half-cycle to fit: voltage, dQ/dV, the specification and its ``(cycle, step)``."""
+
+
+def band_regions(
+    jobs: Sequence[FitJob],
+    *,
+    n: int | None = None,
+    tolerance_mV: float | None = None,  # pylint: disable=invalid-name
+    min_occupancy: float | None = None,
+    min_share: float | None = None,
+    n_jobs: int | None = None,
+    verbose: bool = True,
+) -> BandSet:
+    """
+    Establish the dataset's band regions, once. See ``BAND_REGION_SAMPLE``.
+
+    An evenly spaced sample of each step's half-cycles is fitted PEAKS ONLY — whatever the spec says about bands is set
+    aside, because the question is what the peaks alone cannot account for — and the contiguous excess spans, with any
+    component that ended at its width bound (``BAND_REGION_FROM_AT_BOUND``), are clustered by voltage WITHIN EACH STEP,
+    charge and discharge being different curves with different regions. A cluster seen in enough of the sampled
+    half-cycles is a region.
+
+    Parameters
+    ----------
+    jobs : Sequence[FitJob]
+        The production list of ``(voltage, dqdv, spec, key)`` with ``key = (cycle, step)``.
+    n : int | None
+        Half-cycles sampled per step; ``BAND_REGION_SAMPLE`` when None.
+    tolerance_mV : float | None
+        Spans whose centres are this close are the same region; ``BAND_REGION_TOLERANCE_MV`` when None.
+    min_occupancy : float | None
+        Least fraction of the sampled half-cycles a region must be seen in; ``BAND_REGION_MIN_OCCUPANCY`` when None.
+    min_share : float | None
+        Least share of a half-cycle's charge a span must carry; ``BAND_RESIDUAL_MIN_SHARE`` when None.
+    n_jobs : int | None
+        Workers for the sample fits; see `fit_many`.
+    verbose : bool
+        Whether to log the regions found.
+
+    Returns
+    -------
+    BandSet
+        The regions of each step, ordered by voltage. A step with no recurrent region has an empty list, which is the
+        right answer for a two-phase cell; empty altogether where no job's mechanism permits a band.
     """
     n = int(BAND_REGION_SAMPLE if n is None else n)
     tol = (
@@ -436,7 +507,7 @@ def band_regions(
         BAND_REGION_MIN_OCCUPANCY if min_occupancy is None else min_occupancy
     )
     min_share = float(BAND_RESIDUAL_MIN_SHARE if min_share is None else min_share)
-    out = {}
+    out: BandSet = {}
     if not jobs:
         return out
     # A mechanism that permits no band has no regions to look for, and the
@@ -448,7 +519,7 @@ def band_regions(
     ):
         return out
 
-    by_step = {}
+    by_step: dict[str, list[FitJob]] = {}
     for v, y, sp, k in jobs:
         step = str(k[1]) if isinstance(k, (tuple, list)) and len(k) > 1 else ""
         by_step.setdefault(step, []).append((v, y, sp, k))
@@ -477,9 +548,9 @@ def band_regions(
         ]
         res = fit_many(batch, n_jobs=n_jobs, verbose=False, label="band regions")
 
-        found = []
+        found: list[ExcessRegion] = []
         n_ok = 0
-        for (v, y, sp, k), r in zip(sample, res):
+        for (v, y, _sp, k), r in zip(sample, res, strict=True):
             if not r.get("success"):
                 continue
             n_ok += 1
@@ -513,15 +584,15 @@ def band_regions(
                     if not np.isfinite(_ctr):
                         continue
                     found.append(
-                        dict(
-                            lo=_ctr - _smax,
-                            hi=_ctr + _smax,
-                            centre=_ctr,
-                            span_mV=2000.0 * _smax,
-                            area=_a,
-                            from_bound=True,
-                            key=k,
-                        )
+                        {
+                            "lo": _ctr - _smax,
+                            "hi": _ctr + _smax,
+                            "centre": _ctr,
+                            "span_mV": 2000.0 * _smax,
+                            "area": _a,
+                            "from_bound": True,
+                            "key": k,
+                        }
                     )
         if not n_ok or not found:
             out[step] = []
@@ -540,7 +611,7 @@ def band_regions(
                 cur = [g]
         groups.append(cur)
 
-        regions = []
+        regions: list[BandRegion] = []
         for grp in groups:
             # HALF-CYCLES, NOT CANDIDATES. One half-cycle can now offer both a
             # residual span and an at-bound component in the same place, and
@@ -551,16 +622,16 @@ def band_regions(
             if occ < min_occ:
                 continue
             regions.append(
-                dict(
-                    centre=float(np.median([g["centre"] for g in grp])),
-                    lo=float(np.median([g["lo"] for g in grp])),
-                    hi=float(np.median([g["hi"] for g in grp])),
-                    span_mV=float(np.median([g["span_mV"] for g in grp])),
-                    occupancy=float(occ),
-                    n_seen=int(_seen),
-                    n_sampled=int(n_ok),
-                    from_bound=bool(any(g.get("from_bound") for g in grp)),
-                )
+                {
+                    "centre": float(np.median([g["centre"] for g in grp])),
+                    "lo": float(np.median([g["lo"] for g in grp])),
+                    "hi": float(np.median([g["hi"] for g in grp])),
+                    "span_mV": float(np.median([g["span_mV"] for g in grp])),
+                    "occupancy": float(occ),
+                    "n_seen": int(_seen),
+                    "n_sampled": int(n_ok),
+                    "from_bound": bool(any(g.get("from_bound") for g in grp)),
+                }
             )
         out[step] = sorted(regions, key=lambda d: d["centre"])
 
@@ -568,7 +639,7 @@ def band_regions(
         for step in sorted(out):
             rs = out[step]
             if not rs:
-                print(
+                logger.info(
                     entry(
                         f"{step} bands",
                         "none",
@@ -577,7 +648,7 @@ def band_regions(
                 )
                 continue
             for r in rs:
-                print(
+                logger.info(
                     entry(
                         f"{step} band",
                         f"{r['centre']:.3f} V",
