@@ -59,6 +59,7 @@ from loguru import logger
 # `params`, so there is no cycle.
 from .cycling import rate_protocol, snap_crate
 from .plots import _get_display_name
+from .preprocess import KEYS_BY_DQDV_METHOD, PREPROCESS_DEFAULTS
 from .style import _S, entry, half_cycle_labels
 
 __all__ = [
@@ -99,21 +100,9 @@ __all__ = [
 # 'auto' means "let the measured profile decide" and is dropped by the
 # override readers below. A number is an instruction and is kept.
 ANALYSIS_DEFAULTS = {
-    "smoothing_window": "auto",
-    "polyorder": 3,
-    "spike_removal": "auto",
-    "spike_window_size": 5,
-    "spike_threshold_multiplier": "auto",
-    "rebin_width_mV": "auto",
-    "second_smooth_window": "auto",
-    # THE HISTOGRAM PATH'S OWN KNOBS. Everything above this line belongs to
-    # the DERIVATIVE path, and since 1.9.0.14 the default is the histogram —
-    # so every preprocessing override an operator could set was silently
-    # inert, while the console still echoed "operator overrides: {...}" back
-    # at them. These two are what the histogram actually reads.
-    # 'auto' = take it from the measured profile, as everything else does.
-    "histogram_bin_mV": "auto",
-    "histogram_smooth_bins": "auto",
+    # The preprocessing knobs, both dQ/dV paths', are the preprocessing
+    # stage's own; see `preprocess.PREPROCESS_DEFAULTS`.
+    **PREPROCESS_DEFAULTS,
     "peak_prominence_fraction": 0.05,
     # 'auto' = let the profile decide, exactly as the smoothing and rebin
     # fields do. Two peaks 30 mV apart are one feature on a broad layered
@@ -130,35 +119,12 @@ ANALYSIS_DEFAULTS = {
 # Which reader claims which knob. Every key of ANALYSIS_DEFAULTS appears in
 # exactly one of these, checked at import — a knob nobody reads is a knob that
 # does nothing, and that is how the four deleted fit fields survived.
-PREPROCESS_KEYS = (
-    "smoothing_window",
-    "polyorder",
-    "spike_removal",
-    "spike_window_size",
-    "spike_threshold_multiplier",
-    "rebin_width_mV",
-    "second_smooth_window",
-    "histogram_bin_mV",
-    "histogram_smooth_bins",
-)
+PREPROCESS_KEYS = tuple(PREPROCESS_DEFAULTS)
 
 # Which dQ/dV path each preprocessing knob reaches. A knob set for the path
 # that is not running does nothing, and Cell 4 says so rather than echoing it
-# back as though it had been applied. The assert below proves every key is
-# claimed by a reader; this says WHICH reader, which is the part that was
-# actually wrong.
-KEYS_BY_DQDV_METHOD = {
-    "derivative": (
-        "smoothing_window",
-        "polyorder",
-        "spike_removal",
-        "spike_window_size",
-        "spike_threshold_multiplier",
-        "rebin_width_mV",
-        "second_smooth_window",
-    ),
-    "histogram": ("histogram_bin_mV", "histogram_smooth_bins"),
-}
+# back as though it had been applied. See `preprocess.KEYS_BY_DQDV_METHOD`,
+# imported above.
 assert set(sum(KEYS_BY_DQDV_METHOD.values(), ())) == set(PREPROCESS_KEYS), (
     "a preprocessing knob belongs to no dQ/dV path"
 )
