@@ -544,3 +544,44 @@ def test_last_useful_cycle_options() -> None:
     capacities = _capacities([100.0] * 10 + [30.0, 30.0] + [100.0] * 5)
     assert analyse.last_useful_cycle(capacities)[0] is None
     assert analyse.last_useful_cycle(capacities, fraction=0.5, run=2)[0] == 10
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param("01:02:03", 3723.0, id="HH:MM:SS"),
+        pytest.param("2-01:00:00", 2 * 86400.0 + 3600.0, id="D-HH:MM:SS"),
+        pytest.param("05:30", 330.0, id="MM:SS"),
+        pytest.param("42.5", 42.5, id="seconds"),
+        pytest.param("abc", np.nan, id="unreadable"),
+        pytest.param("x-01:00:00", np.nan, id="bad days"),
+    ],
+)
+def test_clock_to_seconds(value: str, expected: float) -> None:
+    np.testing.assert_equal(analyse._clock_to_seconds(value), expected)
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        pytest.param([0, 10, 20], [0.0, 10.0, 20.0], id="numeric"),
+        pytest.param(["00:00:10", "00:01:00"], [10.0, 60.0], id="timedelta strings"),
+        pytest.param(["abc", "def"], [np.nan, np.nan], id="unreadable"),
+        pytest.param([], [], id="empty"),
+    ],
+)
+def test_to_seconds(values: list[object], expected: list[float]) -> None:
+    result = analyse._to_seconds(values)
+    assert result.dtype == float
+    np.testing.assert_array_equal(result.to_numpy(), expected)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="pandas parses '1-00:00:10' as minus 4 days 04:00:10 rather than failing, so the D-HH:MM:SS fallback "
+    "is never reached; kept as the 1.9.0.75 notebook behaves, for parity",
+)
+def test_to_seconds_days() -> None:
+    np.testing.assert_array_equal(
+        analyse._to_seconds(["1-00:00:10", "1-00:01:00"]).to_numpy(), [86410.0, 86460.0]
+    )

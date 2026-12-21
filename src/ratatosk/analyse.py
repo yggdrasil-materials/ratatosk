@@ -87,10 +87,9 @@ from .quality import PARTITION_DETERMINED_BELOW, UNATTRIBUTED_QUALIFIED_ABOVE
 from .style import CAPACITY_COLUMN_ALIASES, bullet, entry, section, verdict
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from .signal import HalfCycleSignal
-
 
 __all__ = [
     "ATTRIBUTION_WITHHOLD_ABOVE",
@@ -3798,8 +3797,50 @@ STEP_END_REASON_COLUMNS = (
 _TIME_COLUMNS = ("Time", "Cumulative Time", "Test Time", "Total Time")
 
 
-def _to_seconds(series):
-    """A cycler time column as float seconds. NaN where it cannot be read."""
+def _clock_to_seconds(value: object) -> float:
+    """
+    Parse one ``[D-]HH:MM:SS`` time, which pandas does not parse, as seconds.
+
+    Parameters
+    ----------
+    value : object
+        The time; missing leading fields are taken as zero.
+
+    Returns
+    -------
+    float
+        Seconds, or NaN if it cannot be read.
+    """
+    try:
+        t = str(value).strip()
+        days = 0
+        if "-" in t:
+            d, t = t.split("-", 1)
+            days = int(d)
+        parts = [float(q) for q in t.split(":")]
+        while len(parts) < 3:
+            parts.insert(0, 0.0)
+        return days * 86400.0 + parts[0] * 3600.0 + parts[1] * 60.0 + parts[2]
+    except ValueError, IndexError:
+        return np.nan
+
+
+def _to_seconds(series: pd.Series | Sequence[Any]) -> pd.Series:
+    """
+    Read a cycler time column as float seconds.
+
+    Numeric columns are taken as seconds already; text is parsed as a timedelta, or failing that as ``D-HH:MM:SS``.
+
+    Parameters
+    ----------
+    series : pd.Series | Sequence[Any]
+        The time column.
+
+    Returns
+    -------
+    pd.Series
+        Seconds; NaN where a value cannot be read.
+    """
     s = pd.Series(series)
     if s.empty:
         return s.astype(float)
@@ -3808,23 +3849,7 @@ def _to_seconds(series):
     td = pd.to_timedelta(s, errors="coerce")
     if td.notna().any():
         return td.dt.total_seconds()
-
-    # "D-HH:MM:SS", which pandas does not parse.
-    def _one(x):
-        try:
-            t = str(x).strip()
-            days = 0
-            if "-" in t:
-                d, t = t.split("-", 1)
-                days = int(d)
-            parts = [float(q) for q in t.split(":")]
-            while len(parts) < 3:
-                parts.insert(0, 0.0)
-            return days * 86400.0 + parts[0] * 3600.0 + parts[1] * 60.0 + parts[2]
-        except Exception:  # noqa: BLE001
-            return np.nan
-
-    return s.map(_one).astype(float)
+    return s.map(_clock_to_seconds).astype(float)
 
 
 def _half_cycle_seconds(frame):
