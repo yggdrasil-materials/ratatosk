@@ -387,3 +387,170 @@ def test_charge_in_bins_conserves_charge() -> None:
     v[50:60] = v[50]  # a stationary run
     result = signal._charge_in_bins(v[:-1], v[1:], dq, EDGES)
     assert result.sum() == pytest.approx(dq.sum())
+
+
+# A linear charge: 1 mAh/g per 10 mV from 3.0 to 4.0 V, 101 records, so dQ/dV is 100 mAh/g/V throughout.
+HIST_V = np.linspace(3.0, 4.0, 101)
+HIST_Q = np.linspace(0.0, 100.0, 101)
+
+
+def test_histogram_dqdv_linear_charge() -> None:
+    centres, dqdv, info = signal.histogram_dqdv(
+        HIST_V, HIST_Q, bin_width_mV=20.0, window=(2.9, 4.1), smooth_kernel=0
+    )
+    assert centres.size == dqdv.size == info["n_bins"] == 50
+    np.testing.assert_allclose(dqdv, 100.0)
+    np.testing.assert_allclose(np.diff(centres), 0.02)
+    assert info["bin_width_mV"] == 20.0
+    assert not info["widened"]
+    assert info["n_empty"] == 0
+    assert info["charge_total"] == pytest.approx(100.0)
+    assert info["charge_in_window"] == pytest.approx(100.0)
+    assert info["dq_per_record"] == pytest.approx(1.0)
+    assert info["occupancy"].sum() == 100
+    assert info["occupancy_median"] == 2.0
+
+
+def test_histogram_dqdv_conserves_charge() -> None:
+    """Unsmoothed, with a window enclosing the records, the curve integrates back to the charge exactly."""
+    rng = np.random.default_rng(2)
+    voltage = np.sort(rng.uniform(3.0, 4.0, 300))
+    capacity = np.cumsum(rng.uniform(0.0, 1.0, 300))
+    _centres, dqdv, info = signal.histogram_dqdv(
+        voltage, capacity, bin_width_mV=7.0, window=(2.9, 4.1), smooth_kernel=0
+    )
+    assert dqdv.sum() * info["bin_width_mV"] / 1000.0 == pytest.approx(
+        info["charge_in_window"]
+    )
+
+
+def test_histogram_dqdv_smoothing_conserves_interior_area() -> None:
+    """The binomial kernel sums to one, so smoothing moves charge between bins without creating any."""
+    capacity = HIST_Q.copy()
+    capacity[50:] += 30.0  # a step of 30 mAh/g at 3.5 V
+    _c, raw, _i = signal.histogram_dqdv(
+        HIST_V, capacity, bin_width_mV=20.0, smooth_kernel=0
+    )
+    _c, smooth, _i = signal.histogram_dqdv(
+        HIST_V, capacity, bin_width_mV=20.0, smooth_kernel=2
+    )
+    assert smooth.max() < raw.max()
+    assert smooth[10:40].sum() == pytest.approx(raw[10:40].sum())
+
+
+def test_histogram_dqdv_sign() -> None:
+    _c, positive, _i = signal.histogram_dqdv(HIST_V, HIST_Q, bin_width_mV=20.0)
+    _c, negative, _i = signal.histogram_dqdv(
+        HIST_V, HIST_Q, bin_width_mV=20.0, sign=-1.0
+    )
+    np.testing.assert_array_equal(negative, -positive)
+
+
+def test_histogram_dqdv_falling_voltage() -> None:
+    """A discharge (falling voltage, rising capacity) gives the same magnitude."""
+    _c, rising, _i = signal.histogram_dqdv(HIST_V, HIST_Q, bin_width_mV=20.0)
+    _c, falling, _i = signal.histogram_dqdv(HIST_V[::-1], HIST_Q, bin_width_mV=20.0)
+    np.testing.assert_allclose(falling, rising)
+
+
+def test_histogram_dqdv_widened_by_record_spacing() -> None:
+    """A 1 mV bin across records 10 mV apart is widened to the record spacing."""
+    _c, _y, info = signal.histogram_dqdv(
+        HIST_V, HIST_Q, bin_width_mV=1.0, smooth_kernel=0
+    )
+    assert info["widened"]
+    assert info["widened_by"] == "record spacing"
+    assert info["bin_width_mV"] == pytest.approx(10.0)
+
+
+def test_histogram_dqdv_widened_by_occupancy() -> None:
+    """Records crowded into 10 mV but spread over 1 V are widened to one record per bin on average."""
+    voltage = np.concatenate([np.linspace(3.0, 3.01, 80), np.linspace(3.05, 4.0, 20)])
+    capacity = np.linspace(0.0, 100.0, 100)
+    _c, _y, info = signal.histogram_dqdv(
+        voltage, capacity, bin_width_mV=0.1, smooth_kernel=0
+    )
+    assert info["widened"]
+    assert info["widened_by"] == "occupancy"
+
+
+def test_histogram_dqdv_window() -> None:
+    centres, _y, info = signal.histogram_dqdv(
+        HIST_V, HIST_Q, bin_width_mV=20.0, window=(3.2, 3.6), smooth_kernel=0
+    )
+    assert centres.min() > 3.2
+    assert centres.max() < 3.6
+    assert info["charge_in_window"] == pytest.approx(40.0)
+    assert info["charge_total"] == pytest.approx(100.0)
+
+
+def test_histogram_dqdv_unvisited_span() -> None:
+    """Bins are built only over the span the half-cycle visited; the rest of the window is reported."""
+    centres, _y, info = signal.histogram_dqdv(
+        HIST_V, HIST_Q, bin_width_mV=20.0, window=(2.5, 4.0), smooth_kernel=0
+    )
+    assert centres.min() > 3.0
+    assert info["unvisited_mV"] == pytest.approx(500.0)
+
+
+def test_histogram_dqdv_phase_shifts_grid() -> None:
+    centres, _y, _i = signal.histogram_dqdv(
+        HIST_V, HIST_Q, bin_width_mV=20.0, smooth_kernel=0
+    )
+    shifted, _y, _i = signal.histogram_dqdv(
+        HIST_V, HIST_Q, bin_width_mV=20.0, smooth_kernel=0, phase=0.25
+    )
+    assert shifted[0] == pytest.approx(centres[0] - 0.005)
+
+
+def test_histogram_dqdv_kernel_trimmed_to_short_curve() -> None:
+    """A kernel wider than the curve is trimmed, so voltages and dQ/dV stay the same length."""
+    centres, dqdv, _i = signal.histogram_dqdv(
+        HIST_V[:7], HIST_Q[:7], bin_width_mV=10.0, smooth_kernel=16
+    )
+    assert centres.size == dqdv.size
+
+
+def test_histogram_dqdv_drops_non_finite() -> None:
+    voltage, capacity = HIST_V.copy(), HIST_Q.copy()
+    voltage[5] = np.nan
+    capacity[6] = np.inf
+    centres, dqdv, _i = signal.histogram_dqdv(voltage, capacity, bin_width_mV=20.0)
+    assert centres.size == dqdv.size > 0
+    assert np.isfinite(dqdv).all()
+
+
+@pytest.mark.parametrize(
+    ("voltage", "capacity", "window"),
+    [
+        pytest.param(HIST_V[:4], HIST_Q[:4], None, id="fewer than five records"),
+        pytest.param(HIST_V, np.zeros_like(HIST_Q), None, id="no charge passed"),
+        pytest.param(HIST_V, HIST_Q, (5.0, 6.0), id="window misses the data"),
+        pytest.param(HIST_V, HIST_Q, (3.5, 3.5), id="empty window"),
+    ],
+)
+def test_histogram_dqdv_no_curve(
+    voltage: np.ndarray, capacity: np.ndarray, window: tuple[float, float] | None
+) -> None:
+    centres, dqdv, info = signal.histogram_dqdv(voltage, capacity, window=window)
+    assert centres.size == dqdv.size == 0
+    assert info["n_bins"] == 0
+
+
+def test_histogram_dqdv_reads_constants_at_call_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(signal, "HISTOGRAM_BIN_MV", 25.0)
+    monkeypatch.setattr(signal, "HISTOGRAM_SMOOTH_KERNEL", 0)
+    _c, dqdv, info = signal.histogram_dqdv(HIST_V, HIST_Q)
+    assert info["bin_width_mV"] == 25.0
+    np.testing.assert_allclose(dqdv[1:-1], 100.0)
+
+
+def test_histogram_dqdv_counting_assignment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With exact charge assignment off, each increment goes wholly into the bin of its midpoint."""
+    monkeypatch.setattr(signal, "HISTOGRAM_EXACT_CHARGE", False)
+    _c, dqdv, info = signal.histogram_dqdv(
+        HIST_V, HIST_Q, bin_width_mV=20.0, smooth_kernel=0
+    )
+    assert dqdv.sum() * 0.02 == pytest.approx(info["charge_in_window"], rel=0.02)

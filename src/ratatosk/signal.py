@@ -35,7 +35,7 @@ backwards at full current away from a peak, and a sick one passes 34-103.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypedDict, cast
 
@@ -65,6 +65,7 @@ __all__ = [
     "TERMINAL_TRIM_MAX_FRACTION",
     "DqDvProfile",
     "HalfCycleSignal",
+    "HistogramInfo",
     "PreprocessParams",
     "Reversal",
     "apply_terminal_trim",
@@ -824,10 +825,10 @@ HISTOGRAM_EXACT_CHARGE = True
 
 
 def _charge_in_bins(
-    v0: npt.NDArray[np.float64],
-    v1: npt.NDArray[np.float64],
-    dq: npt.NDArray[np.float64],
-    edges: npt.NDArray[np.float64],
+    v0: npt.NDArray[np.floating],
+    v1: npt.NDArray[np.floating],
+    dq: npt.NDArray[np.floating],
+    edges: npt.NDArray[np.floating],
 ) -> npt.NDArray[np.float64]:
     """
     Calculate the charge in each bin, spreading each increment over the span it covers.
@@ -838,13 +839,13 @@ def _charge_in_bins(
 
     Parameters
     ----------
-    v0 : npt.NDArray[np.float64]
+    v0 : npt.NDArray[np.floating]
         Voltage at one side of each increment.
-    v1 : npt.NDArray[np.float64]
+    v1 : npt.NDArray[np.floating]
         Voltage at the other side of each increment; the order of the pair does not matter.
-    dq : npt.NDArray[np.float64]
+    dq : npt.NDArray[np.floating]
         Charge carried by each increment.
-    edges : npt.NDArray[np.float64]
+    edges : npt.NDArray[np.floating]
         Monotonically increasing bin edges.
 
     Returns
@@ -886,28 +887,81 @@ def _charge_in_bins(
     return np.diff(cumulative)
 
 
-def histogram_dqdv(
-    voltage,
-    capacity,
-    *,
-    bin_width_mV=None,
-    window=None,
-    smooth_kernel=None,
-    sign=1.0,
-    phase=0.0,
-):
+class HistogramInfo(TypedDict, total=False):
     """
-    dQ/dV without differentiating anything. See the block comment above.
+    Diagnostics returned by `histogram_dqdv`; how to tell a good binning from a bad one.
 
-    `voltage` and `capacity` are one half-cycle IN ACQUISITION ORDER — the
-    order matters, because each record's charge increment is the difference
-    from the record before it. `sign` is applied at the end and is Ratatosk's
-    display convention (+1 on the half-cycle labelled Charge, -1 on
-    Discharge); the magnitude does not depend on it.
+    ``bin_width_mV`` to ``unvisited_mV`` are always present; the occupancy keys and ``dq_per_record`` only once a curve
+    has been built.
+    """
 
-    Returns `(centres, dqdv, info)`. `info` carries the bin width actually
-    used, the number of empty bins, and the charge that fell outside `window`
-    — all three are how you tell a good binning from a bad one.
+    bin_width_mV: float
+    n_bins: int
+    n_empty: int
+    charge_in_window: float
+    charge_total: float
+    widened: bool
+    widened_by: str
+    unvisited_mV: float
+    occupancy: npt.NDArray[np.float64]
+    occupancy_median: float
+    dq_per_record: float
+
+
+def histogram_dqdv(  # pylint: disable=too-many-locals,too-many-statements
+    voltage: npt.ArrayLike,
+    capacity: npt.ArrayLike,
+    *,
+    bin_width_mV: float | None = None,  # pylint: disable=invalid-name
+    window: Sequence[float] | None = None,
+    smooth_kernel: int | None = None,
+    sign: float = 1.0,
+    phase: float = 0.0,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], HistogramInfo]:
+    """
+    Calculate dQ/dV without differentiating anything, by binning charge by voltage.
+
+    Each record carries the charge passed since the previous one; the charge that passed inside each voltage bin,
+    divided by the bin width, is dQ/dV over that bin, so the curve integrates back to the delivered capacity by
+    construction. See the block comment above for the method and its measured behaviour.
+
+    The grid covers only the span the half-cycle actually visited, clipped to ``window``. The requested width is
+    widened where it is finer than the records (the median record spacing, or one record per bin on average), and the
+    result is smoothed with a binomial kernel that is trimmed to fit short curves and conserves area exactly.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        Voltages of one half-cycle IN ACQUISITION ORDER; each record's charge increment is the difference from the
+        record before it.
+    capacity : npt.ArrayLike
+        Cumulative capacity of the same records, in mAh/g.
+    bin_width_mV : float | None
+        Requested bin width in mV; ``HISTOGRAM_BIN_MV`` when None.
+    window : Sequence[float] | None
+        ``(low, high)`` voltage window to bin within; the visited span when None.
+    smooth_kernel : int | None
+        Binomial kernel half-width in bins, 0 for none; ``HISTOGRAM_SMOOTH_KERNEL`` when None.
+    sign : float
+        Display convention applied at the end (+1 on the half-cycle labelled Charge, -1 on Discharge); the magnitude
+        does not depend on it.
+    phase : float
+        Fraction of a bin by which to offset the grid; used to test whether a feature is a property of the grid.
+
+    Returns
+    -------
+    centres : npt.NDArray[np.float64]
+        Bin centres in V; empty when there are too few records or no charge in the window.
+    dqdv : npt.NDArray[np.float64]
+        The dQ/dV in each bin, in mAh/g/V, with ``sign`` applied.
+    info : HistogramInfo
+        The bin width actually used, the number of bins and empty bins, the charge in and outside the window, whether
+        and why the width was widened, the unvisited span, the occupancy per bin and the charge per record.
+
+    Raises
+    ------
+    AssertionError
+        If the voltages and dQ/dV values differ in length, which the construction makes impossible.
     """
     # READ THE MODULE CONSTANTS AT CALL TIME, not as default arguments. A
     # default is evaluated once when the function is defined, so
@@ -925,16 +979,16 @@ def histogram_dqdv(
     q = np.asarray(capacity, float)
     m = np.isfinite(v) & np.isfinite(q)
     v, q = v[m], q[m]
-    info = dict(
-        bin_width_mV=float(bin_width_mV),
-        n_bins=0,
-        n_empty=0,
-        charge_in_window=np.nan,
-        charge_total=np.nan,
-        widened=False,
-        widened_by="",
-        unvisited_mV=0.0,
-    )
+    info: HistogramInfo = {
+        "bin_width_mV": float(bin_width_mV),
+        "n_bins": 0,
+        "n_empty": 0,
+        "charge_in_window": np.nan,
+        "charge_total": np.nan,
+        "widened": False,
+        "widened_by": "",
+        "unvisited_mV": 0.0,
+    }
     if v.size < 5:
         return np.empty(0), np.empty(0), info
 
@@ -1115,11 +1169,12 @@ def histogram_dqdv(
     # above — but a curve whose two halves disagree in length is the kind of
     # thing that should never leave this function silently.
     if y.size != centres.size:  # pragma: no cover
-        raise AssertionError(
+        msg = (
             f"histogram_dqdv produced {centres.size} voltages and {y.size} "
             f"dQ/dV values; they are built from one set of bin edges and "
             f"cannot differ."
         )
+        raise AssertionError(msg)
     return centres, sign * y, info
 
 
