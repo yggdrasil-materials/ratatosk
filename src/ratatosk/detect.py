@@ -988,71 +988,61 @@ def _deduplicate_peaks(
 
 
 def _assess_truncation(
-    centre_v,
-    left_v,
-    right_v,
-    data_v_min,
-    data_v_max,
-    visible_fraction_threshold,
-    edge_tol_V=0.002,
-):
+    centre_v: float,
+    left_v: float,
+    right_v: float,
+    data_v_min: float,
+    data_v_max: float,
+    visible_fraction_threshold: float,
+    edge_tol_v: float = 0.002,
+) -> tuple[bool, bool]:
     """
-    Assess whether a peak is truncated by the voltage window edge.
-    Uses half-width asymmetry: for a symmetric peak, the full width would
-    be 2 * (unclipped half-width). The visible fraction is estimated as
-    (left_hw + right_hw) / (2 * reference_hw), where reference_hw is the
-    half-width on the unclipped side.
+    Assess whether a peak is truncated by the edge of the voltage window.
+
+    Uses half-width asymmetry: for a symmetric peak the full width would be twice the unclipped half-width, so the
+    visible fraction is estimated as ``(left_hw + right_hw) / (2 * reference_hw)``, where ``reference_hw`` is the
+    half-width on the unclipped side. A peak clipped on BOTH flanks has no measurable visible fraction; it is flagged
+    truncated and kept, since certifying it as whole was the one case where the most severely truncated peak got the most
+    confident label, and its fitted area is a lower bound.
+
     Parameters
     ----------
     centre_v : float
         Peak centre voltage.
     left_v : float
-        Left half-maximum voltage (from peak_widths).
+        Left half-maximum voltage (from ``peak_widths``).
     right_v : float
-        Right half-maximum voltage (from peak_widths).
-    data_v_min, data_v_max : float
-        Voltage range of the data array.
+        Right half-maximum voltage (from ``peak_widths``).
+    data_v_min : float
+        Lowest voltage of the data.
+    data_v_max : float
+        Highest voltage of the data.
     visible_fraction_threshold : float
         Minimum visible fraction to retain the peak (e.g. 0.60).
-    edge_tol_V : float
-        Tolerance for deciding whether a width base is "at the edge" (V).
+    edge_tol_v : float
+        Tolerance, in volts, for deciding whether a half-maximum is at the edge.
+
     Returns
     -------
     is_truncated : bool
-        True if peak is retained but flagged as truncated.
+        True if the peak is retained but flagged as truncated.
     drop : bool
-        True if peak should be discarded (< threshold visible).
+        True if the peak should be discarded (less than the threshold visible).
     """
     left_hw = centre_v - left_v
     right_hw = right_v - centre_v
-    near_upper = right_v >= data_v_max - edge_tol_V
-    near_lower = left_v <= data_v_min + edge_tol_V
-    if near_upper and not near_lower:
-        # Right side clipped — use left_hw as reference
-        if left_hw > 0:
-            visible = (left_hw + right_hw) / (2.0 * left_hw)
-        else:
-            visible = 0.0
-        if visible >= visible_fraction_threshold:
-            return True, False  # truncated but usable
-        return False, True  # discard
-    if near_lower and not near_upper:
-        # Left side clipped — use right_hw as reference
-        if right_hw > 0:
-            visible = (left_hw + right_hw) / (2.0 * right_hw)
-        else:
-            visible = 0.0
-        if visible >= visible_fraction_threshold:
-            return True, False
-        return False, True
+    near_upper = right_v >= data_v_max - edge_tol_v
+    near_lower = left_v <= data_v_min + edge_tol_v
     if near_lower and near_upper:
-        # Clipped on BOTH flanks: neither half-maximum is inside the window,
-        # so the visible fraction cannot be measured at all. Certifying that
-        # as "not truncated" was the one case where the most severely
-        # truncated peak got the most confident label. Flag it and let the
-        # fit proceed — its area is a lower bound.
         return True, False
-    return False, False
+    if near_lower == near_upper:
+        return False, False
+    # Clipped on one side: the other side's half-width is the reference.
+    reference = left_hw if near_upper else right_hw
+    visible = (left_hw + right_hw) / (2.0 * reference) if reference > 0 else 0.0
+    if visible >= visible_fraction_threshold:
+        return True, False  # truncated but usable
+    return False, True  # discard
 
 
 def _shoulder_sigma(neg_d2, i):

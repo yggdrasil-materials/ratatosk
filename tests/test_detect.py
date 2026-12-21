@@ -341,3 +341,34 @@ def test_deduplicate_peaks_small_tables() -> None:
     assert detect._deduplicate_peaks(single) is single
     empty = pd.DataFrame()
     assert detect._deduplicate_peaks(empty) is empty
+
+
+@pytest.mark.parametrize(
+    ("centre_v", "left_v", "right_v", "expected"),
+    [
+        pytest.param(3.5, 3.45, 3.55, (False, False), id="inside"),
+        pytest.param(3.99, 3.98, 3.999, (True, False), id="upper clipped, usable"),
+        pytest.param(
+            3.99, 3.80, 3.999, (False, True), id="upper clipped, mostly missing"
+        ),
+        pytest.param(3.01, 3.001, 3.02, (True, False), id="lower clipped, usable"),
+        pytest.param(
+            3.01, 3.001, 3.20, (False, True), id="lower clipped, mostly missing"
+        ),
+        pytest.param(3.5, 3.001, 3.999, (True, False), id="both clipped"),
+        pytest.param(3.999, 3.999, 3.9995, (False, True), id="no reference half-width"),
+    ],
+)
+def test_assess_truncation(
+    centre_v: float, left_v: float, right_v: float, expected: tuple[bool, bool]
+) -> None:
+    assert (
+        detect._assess_truncation(centre_v, left_v, right_v, 3.0, 4.0, 0.6) == expected
+    )
+
+
+def test_assess_truncation_edge_tolerance() -> None:
+    assert detect._assess_truncation(3.5, 3.45, 3.97, 3.0, 4.0, 0.6) == (False, False)
+    assert detect._assess_truncation(
+        3.5, 3.45, 3.97, 3.0, 4.0, 0.6, edge_tol_v=0.05
+    ) == (True, False)
