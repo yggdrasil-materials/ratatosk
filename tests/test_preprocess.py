@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
-from ratatosk import classes, preprocess
+from ratatosk import classes, preprocess, signal
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -177,3 +177,21 @@ def test_preprocess_parameters_bad_method(
     dataset = _cell(make_dataset, dqdv=classes.DqDv(computation="fourier"))
     with pytest.raises(ValueError, match=r"dqdv\.computation must be one of"):
         preprocess.preprocess_parameters(dataset, {"class": "broad"})
+
+
+def test_half_cycle_signals(make_dataset: Callable[..., classes.Dataset]) -> None:
+    dataset = _cell(make_dataset)
+    params: signal.PreprocessParams = {
+        "dqdv_method": "histogram",
+        "histogram_bin_mV": 10.0,
+    }
+    signals = preprocess.half_cycle_signals(dataset, params, (3.05, 3.95))
+    assert list(signals) == [
+        (1, "Charge"),
+        (1, "Discharge"),
+        (2, "Charge"),
+        (2, "Discharge"),
+    ]
+    for (cycle, step), sig in signals.items():
+        assert (sig.cycle, sig.step) == (cycle, step)
+        assert sig.voltage.size > 0

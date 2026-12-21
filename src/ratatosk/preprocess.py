@@ -38,6 +38,7 @@ __all__ = [
     "KEYS_BY_DQDV_METHOD",
     "PREPROCESS_DEFAULTS",
     "PreprocessResult",
+    "half_cycle_signals",
     "operator_overrides",
     "preprocess_parameters",
 ]
@@ -222,3 +223,33 @@ def preprocess_parameters(
             + ", ".join(f"{k}={v}" for k, v in sorted(ignored.items()))
         )
     return cast("signal.PreprocessParams", params), ignored
+
+
+def half_cycle_signals(
+    dataset: Dataset, params: signal.PreprocessParams, window: tuple[float, float]
+) -> dict[tuple[int, str], signal.HalfCycleSignal]:
+    """
+    Build every half-cycle's curve on one voltage window.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset.
+    params : signal.PreprocessParams
+        Preprocessing parameters, including ``dqdv_method``.
+    window : tuple[float, float]
+        The dataset-wide voltage window from `signal.voltage_window`.
+
+    Returns
+    -------
+    dict[tuple[int, str], signal.HalfCycleSignal]
+        One signal per half-cycle, keyed by ``(cycle, step)`` in the dataset's order.
+    """
+    # pylint: disable-next=protected-access
+    keys = list(dataset._half_cycle_keys_fn())
+    return {
+        (cycle, step): signal.half_cycle_report(
+            dataset, cycle, step, params, window=window
+        )
+        for cycle, step in keys
+    }
