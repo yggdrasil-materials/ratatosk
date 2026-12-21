@@ -1117,3 +1117,10 @@ def test_cpu_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     assert fitting._cpu_budget(None) == 7
     monkeypatch.setattr(fitting.os, "cpu_count", lambda: None)
     assert fitting._cpu_budget(None) == 1
+
+
+def test_worker_rss_probe() -> None:
+    """The probe pays for a fit, then reports this process's resident size."""
+    assert fitting._worker_rss_probe() == pytest.approx(
+        fitting.psutil.Process().memory_info().rss / 1024.0**2, rel=0.2
+    )

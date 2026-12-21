@@ -55,6 +55,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import numpy as np
+import psutil
 from lmfit import Model as _LMModel
 from lmfit.models import PolynomialModel, PseudoVoigtModel
 from loguru import logger
@@ -3787,41 +3788,34 @@ def _cpu_budget(n_jobs: int | None) -> int:
 _WORKER_RSS_MB = None
 
 
-def _worker_rss_probe():
-    """Run inside a worker: report what this process costs to exist, in MB.
-
-    Unpickling this function is what makes the worker import the fitting
-    machinery, so the number it returns is the real cost of a worker for THIS
-    build on THIS machine. It is correct for both shapes the code ships in:
-    imported from the package, loky pickles it by reference and the worker
-    imports `ratatosk.fitting`; flattened into the notebook, cloudpickle sends
-    it by value and the worker imports the same modules it references. Either
-    way the probe pays exactly what a real job pays.
-
-    IT RUNS A FIT, and that is not decoration. Importing the module measured
-    148 MB here; the same worker after real fitting held 181 MB, because lmfit
-    and scipy pull more in on first use and the fit allocates. A probe that
-    only imports under-reports the thing it exists to report by a fifth, so it
-    fits a small synthetic peak first — milliseconds, once per session — and
-    measures afterwards.
+def _worker_rss_probe() -> float:
     """
-    import psutil
+    Report what this process costs to exist, in MB; run inside a worker.
 
+    Unpickling this function is what makes the worker import the fitting machinery, so the number it returns is the
+    real cost of a worker for THIS build on THIS machine.
+
+    IT RUNS A FIT, and that is not decoration. Importing the module measured 148 MB here; the same worker after real
+    fitting held 181 MB, because lmfit and scipy pull more in on first use and the fit allocates. A probe that only
+    imports under-reports the thing it exists to report by a fifth, so it fits a small synthetic pair of peaks first
+    — milliseconds, once per session — and measures afterwards. `fit_half_cycle` never raises, so a fit that fails
+    still pays for its imports, which are the point.
+
+    Returns
+    -------
+    float
+        The resident set size of this process, in MB.
+    """
     x = np.linspace(0.0, 1.0, 201)
     y = 0.05 * np.exp(-0.5 * ((x - 0.5) / 0.05) ** 2)
-    try:
-        fit_half_cycle(
-            x,
-            y,
-            FitSpec(
-                [0.5], baseline_degree=1, sigma_min=0.005, sigma_max=0.20, max_nfev=200
-            ),
-            key="probe",
-        )
-    except Exception:
-        # A probe that cannot fit is still a probe: the imports it paid for
-        # are the point, and the caller clamps whatever comes back.
-        pass
+    fit_half_cycle(
+        x,
+        y,
+        FitSpec(
+            [0.5], baseline_degree=1, sigma_min=0.005, sigma_max=0.20, max_nfev=200
+        ),
+        key="probe",
+    )
     return psutil.Process().memory_info().rss / (1024.0**2)
 
 
@@ -3880,8 +3874,6 @@ def measure_worker_cost_mb(*, force=False):
 def _available_memory_mb():
     """Free memory right now, in MB, or None if it cannot be read."""
     try:
-        import psutil
-
         return psutil.virtual_memory().available / (1024.0**2)
     except Exception:
         return None
