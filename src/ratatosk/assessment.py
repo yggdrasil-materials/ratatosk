@@ -28,12 +28,14 @@ from typing import TYPE_CHECKING
 from ratatosk import fitting, quality
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
+    from ratatosk.signal import HalfCycleSignal
 
 __all__ = [
     "AssessmentResult",
     "closure_sample",
+    "fidelities",
 ]
 
 
@@ -86,3 +88,26 @@ def closure_sample(
         return list(jobs)
     chosen = set(quality.sample_half_cycles([job[3] for job in jobs], n=n))
     return [job for job in jobs if job[3] in chosen]
+
+
+def fidelities(
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+) -> dict[tuple[int, str], float]:
+    """
+    Measure the integral fidelity of every half-cycle with a curve.
+
+    Parameters
+    ----------
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        Every half-cycle's signal.
+
+    Returns
+    -------
+    dict[tuple[int, str], float]
+        ``quality.integral_fidelity`` by half-cycle.
+    """
+    return {
+        key: quality.integral_fidelity(sig.voltage, sig.dqdv, sig.capacity)
+        for key, sig in signals.items()
+        if sig.voltage.size
+    }

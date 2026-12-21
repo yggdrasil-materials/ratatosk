@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
 from ratatosk import assessment, fitting
+from ratatosk.signal import HalfCycleSignal
 
 GRID = np.linspace(3.0, 4.2, 241)
 TWO_PEAKS = 50.0 * np.exp(-0.5 * ((GRID - 3.4) / 0.02) ** 2) + 30.0 * np.exp(
@@ -32,8 +34,41 @@ def _jobs(n: int, spec: fitting.FitSpec | None = None) -> list[fitting.FitJob]:
     return [(GRID, TWO_PEAKS, spec, (c, "Charge")) for c in range(1, n + 1)]
 
 
+def _signals() -> dict[tuple[int, str], HalfCycleSignal]:
+    """
+    Build half-cycles with a curve and a capacity, and one without a curve.
+
+    Returns
+    -------
+    dict[tuple[int, str], HalfCycleSignal]
+        The half-cycles.
+    """
+    area = float(np.trapezoid(TWO_PEAKS, GRID))
+    signals = {
+        (c, "Charge"): HalfCycleSignal(
+            cycle=c,
+            step="Charge",
+            direction=1.0,
+            voltage=GRID,
+            dqdv=TWO_PEAKS,
+            capacity=area / 0.9,
+        )
+        for c in (1, 2)
+    }
+    signals[(3, "Charge")] = HalfCycleSignal(cycle=3, step="Charge", direction=1.0)
+    return signals
+
+
 def test_closure_sample() -> None:
     jobs = _jobs(10)
     assert [job[3][0] for job in assessment.closure_sample(jobs, 3)] == [1, 5, 10]
     assert assessment.closure_sample(jobs, None) == jobs
     assert assessment.closure_sample(jobs, 0) == jobs
+
+
+def test_fidelities() -> None:
+    fidelity = assessment.fidelities(_signals())
+    assert fidelity == {
+        (1, "Charge"): pytest.approx(0.9),
+        (2, "Charge"): pytest.approx(0.9),
+    }
