@@ -57,7 +57,7 @@ from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import numpy as np
 import psutil
-from joblib.externals.loky import ProcessPoolExecutor
+from joblib.externals.loky import ProcessPoolExecutor, reusable_executor
 from lmfit import Model as _LMModel
 from lmfit.models import PolynomialModel, PseudoVoigtModel
 from loguru import logger
@@ -3929,42 +3929,43 @@ def memory_budget_workers() -> tuple[int | None, str]:
     )
 
 
-def release_workers(*, verbose=False):
+def release_workers(*, verbose: bool = False) -> bool:
     """
-    Shut the worker pool down and give its memory back. True if it did.
+    Shut the worker pool down and give its memory back.
 
-    joblib keeps its workers alive after `Parallel` returns, and they hold
-    their full import footprint until the kernel exits. Measured: 412 MB still
-    resident after a two-worker pass had finished, and **exiting a `with
-    Parallel(...)` block does not release it** — only shutting the executor
-    down does. Cell 9 and Cell 10 therefore call this when their stage is
-    finished, so the rest of the notebook, and the next run in the same
-    kernel, do not start against a pool that is no longer doing anything.
+    joblib keeps its workers alive after ``Parallel`` returns, and they hold their full import footprint until the
+    kernel exits. Measured: 412 MB still resident after a two-worker pass had finished, and exiting a ``with
+    Parallel(...)`` block does not release it — only shutting the executor down does. The fitting stages therefore call
+    this when they are finished.
 
-    NEVER CREATES A POOL IN ORDER TO CLOSE ONE. `get_reusable_executor()` is
-    the obvious call and it is the wrong one: on a singleton that has already
-    been shut down it starts a fresh pool, so "release the workers" would
-    spawn `cpu_count` of them. The existing object is shut down directly, and
-    if there is no object there is nothing to do.
+    NEVER CREATES A POOL IN ORDER TO CLOSE ONE. ``get_reusable_executor()`` is the obvious call and it is the wrong one:
+    on a singleton that has already been shut down it starts a fresh pool. The existing object is shut down directly,
+    and if there is no object, or it is already shut down, there is nothing to do. Anything loky raises on the way is
+    swallowed: failing to release a pool must not fail the run.
+
+    Parameters
+    ----------
+    verbose : bool
+        Whether to log the release.
+
+    Returns
+    -------
+    bool
+        True if a live pool was shut down.
     """
+    # pylint: disable=broad-exception-caught
     try:
-        from joblib.externals.loky import reusable_executor as _re
-
-        ex = getattr(_re, "_executor", None)
+        ex = getattr(reusable_executor, "_executor", None)
         if ex is None:
             return False
-        # ALREADY SHUT DOWN IS NOT "RELEASED". loky leaves the object in place
-        # after a shutdown, so a bare `is None` check reported True every time
-        # it was called again and claimed to have freed memory it had freed
-        # once. Small, and exactly the kind of claim this project keeps
-        # finding and removing.
+        # ALREADY SHUT DOWN IS NOT "RELEASED": loky leaves the object in place after a shutdown.
         if getattr(getattr(ex, "_flags", None), "shutdown", False):
             return False
         ex.shutdown(kill_workers=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
     if verbose:
-        print(entry("worker pool", "released", "memory returned"))
+        logger.info(entry("worker pool", "released", "memory returned"))
     return True
 
 

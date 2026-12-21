@@ -1287,3 +1287,81 @@ def test_memory_budget_workers_unreadable(monkeypatch: pytest.MonkeyPatch) -> No
     n, reason = fitting.memory_budget_workers()
     assert n is None
     assert "sizing on cores alone" in reason
+
+
+class _Flags:
+    """loky's executor flags."""
+
+    def __init__(self, *, shutdown: bool) -> None:
+        """
+        Set the flag.
+
+        Parameters
+        ----------
+        shutdown : bool
+            Whether the executor is already shut down.
+        """
+        self.shutdown = shutdown
+
+
+class _Pool:
+    """A stand-in for loky's reusable executor."""
+
+    def __init__(self, *, shutdown: bool = False, fail: bool = False) -> None:
+        """
+        Set its state.
+
+        Parameters
+        ----------
+        shutdown : bool
+            Whether it is already shut down.
+        fail : bool
+            Whether shutting it down raises.
+        """
+        self._flags = _Flags(shutdown=shutdown)
+        self.fail = fail
+        self.killed = False
+
+    def shutdown(self, *, kill_workers: bool) -> None:
+        """
+        Shut down, or fail to.
+
+        Parameters
+        ----------
+        kill_workers : bool
+            Recorded.
+
+        Raises
+        ------
+        RuntimeError
+            When asked to fail.
+        """
+        if self.fail:
+            message = "call queue broken"
+            raise RuntimeError(message)
+        self.killed = kill_workers
+
+
+def test_release_workers(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    pool = _Pool()
+    monkeypatch.setattr(fitting.reusable_executor, "_executor", pool)
+    assert fitting.release_workers(verbose=True)
+    assert pool.killed
+    assert "released" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "pool",
+    [
+        pytest.param(None, id="no pool"),
+        pytest.param(_Pool(shutdown=True), id="already"),
+        pytest.param(_Pool(fail=True), id="fails"),
+    ],
+)
+def test_release_workers_nothing_released(
+    monkeypatch: pytest.MonkeyPatch, pool: _Pool | None
+) -> None:
+    monkeypatch.setattr(fitting.reusable_executor, "_executor", pool)
+    assert not fitting.release_workers()
