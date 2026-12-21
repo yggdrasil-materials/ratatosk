@@ -94,6 +94,19 @@ def test_reference_jobs() -> None:
     )
 
 
+def test_fit_jobs() -> None:
+    preprocessed, found = _stages()
+    model = {"band_ceiling_span_fraction": 0.3, "primaries_only": True}
+    jobs = peak_fitting.fit_jobs(preprocessed.signals, found, PROFILE, model)
+    assert [job[3][0] for job in jobs] == [1, 2, 3, 4]
+    assert jobs[0][2].band_ceiling == 0.3
+    limited = peak_fitting.fit_jobs(
+        preprocessed.signals, found, PROFILE, {}, fit_limit=2, skip={(1, "Charge")}
+    )
+    assert [job[3] for job in limited] == [(2, "Charge")]
+    assert limited[0][2].band_ceiling == 0.0
+
+
 def test_resolvability(make_dataset: Callable[..., classes.Dataset]) -> None:
     preprocessed, found = _stages()
     verdict = peak_fitting.resolvability(

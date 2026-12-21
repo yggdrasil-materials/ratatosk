@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 from ratatosk import fitting, quality
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Mapping
 
     from ratatosk.classes import Dataset
     from ratatosk.detect import Detection
@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "FittingResult",
+    "fit_jobs",
     "reference_jobs",
     "resolvability",
 ]
@@ -170,3 +171,54 @@ def resolvability(
         {name: verdict_}, {name: str(dataset.composition or name)}, verbose=verbose
     )
     return reconciled[name]
+
+
+def fit_jobs(
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+    detection: Detection,
+    profile: Mapping[str, object],
+    model: Mapping[str, Any],
+    *,
+    fit_limit: int | None = None,
+    skip: Collection[tuple[int, str]] = (),
+) -> list[fitting.FitJob]:
+    """
+    Build the fit of every half-cycle there is something to fit in.
+
+    Parameters
+    ----------
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        Every half-cycle's signal.
+    detection : Detection
+        The detected peaks.
+    profile : Mapping[str, object]
+        The measured profile classification.
+    model : Mapping[str, Any]
+        The ``model`` of the resolvability verdict: ``band_ceiling_span_fraction`` and ``primaries_only``.
+    fit_limit : int | None
+        The last cycle to fit; every cycle when None.
+    skip : Collection[tuple[int, str]]
+        Half-cycles not to fit.
+
+    Returns
+    -------
+    list[fitting.FitJob]
+        One job per half-cycle with a curve and peaks, in key order.
+    """
+    jobs: list[fitting.FitJob] = []
+    for key in sorted(signals):
+        sig, peaks = signals[key], detection.peaks.get(key)
+        if sig.voltage.size == 0 or peaks is None or peaks.empty:
+            continue
+        if fit_limit is not None and key[0] > fit_limit:
+            continue
+        if key in skip:
+            continue
+        spec = fitting.spec_for_profile(
+            peaks,
+            profile,
+            band_ceiling_span_fraction=model.get("band_ceiling_span_fraction", 0.0),
+            primaries_only=bool(model.get("primaries_only", False)),
+        )
+        jobs.append((sig.voltage, sig.dqdv, spec, key))
+    return jobs
