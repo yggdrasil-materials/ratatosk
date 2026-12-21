@@ -153,6 +153,7 @@ disallow_incomplete_defs = true
 
 [tool.ruff]
 show-fixes = true
+exclude = ["notebooks/*.py"]
 
 [tool.ruff.lint]
 extend-select = [
