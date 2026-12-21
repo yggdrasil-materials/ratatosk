@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pytest
 
-from ratatosk import assessment, fitting, peak_fitting, quality
+from ratatosk import assessment, fitting, peak_fitting
 from ratatosk.signal import HalfCycleSignal
 
 if TYPE_CHECKING:
@@ -84,7 +84,7 @@ def test_fidelities() -> None:
 def test_run(
     make_dataset: Callable[..., classes.Dataset], caplog: pytest.LogCaptureFixture
 ) -> None:
-    fitted = peak_fitting.FittingResult(resolvability={}, jobs=_jobs(5))
+    fitted = peak_fitting.FittingResult(jobs=_jobs(5))
     result = assessment.run(make_dataset([{"Cycle": 1}]), _signals(), fitted, sample=2)
     assert result.sampled == [(1, "Charge"), (5, "Charge")]
     assert [interval["key"] for interval in result.closure] == result.sampled
@@ -100,9 +100,7 @@ def test_run(
 def test_run_swept(
     make_dataset: Callable[..., classes.Dataset], caplog: pytest.LogCaptureFixture
 ) -> None:
-    fitted = peak_fitting.FittingResult(
-        resolvability={}, jobs=_jobs(2, fitting.FitSpec([3.4, 3.8]))
-    )
+    fitted = peak_fitting.FittingResult(jobs=_jobs(2, fitting.FitSpec([3.4, 3.8])))
     result = assessment.run(make_dataset([{"Cycle": 1}]), _signals(), fitted)
     assert all(interval["swept"] for interval in result.closure)
     assert "half-cycles x 3 baseline degrees = 6 fits" in caplog.text
@@ -110,9 +108,7 @@ def test_run_swept(
 
 def test_run_not_decomposed(make_dataset: Callable[..., classes.Dataset]) -> None:
     """Nothing was fitted, so there is no closure; the fidelity is still measured."""
-    fitted = peak_fitting.FittingResult(
-        resolvability={"verdict": quality.RESOLVABILITY_UNRESOLVED}, fitted=False
-    )
+    fitted = peak_fitting.FittingResult(fitted=False)
     result = assessment.run(
         make_dataset([{"Cycle": 1}]), _signals(), fitted, verbose=False
     )

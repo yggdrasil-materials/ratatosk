@@ -58,9 +58,9 @@ class FittingResult:
 
     Attributes
     ----------
-    resolvability : dict[str, Any]
+    resolvability : quality.Resolvability | None
         The verdict on the reference cycle from ``quality.assess_resolvability``: whether the peaks are resolvable,
-        the mechanism, and the ``model`` it implies.
+        the mechanism, and the ``model`` it implies. None where it was not asked.
     band_set : fitting.BandSet
         The dataset's band regions, by step.
     shape : fitting.ShapeCalibration
@@ -74,7 +74,7 @@ class FittingResult:
         off.
     """
 
-    resolvability: dict[str, Any]
+    resolvability: quality.Resolvability | None = None
     band_set: fitting.BandSet = field(default_factory=dict)
     shape: fitting.ShapeCalibration = field(default_factory=fitting.ShapeCalibration)
     jobs: list[fitting.FitJob] = field(default_factory=list)
@@ -140,7 +140,7 @@ def resolvability(
     profile: Mapping[str, object],
     *,
     verbose: bool = True,
-) -> dict[str, Any]:
+) -> quality.Resolvability:
     """
     Ask of the reference cycle whether there is anything here to decompose, and with what model.
 
@@ -159,7 +159,7 @@ def resolvability(
 
     Returns
     -------
-    dict[str, Any]
+    quality.Resolvability
         ``quality.assess_resolvability``'s verdict, reconciled across the material (here, this dataset alone).
     """
     jobs, shoulder_fraction, n_primaries, n_components = reference_jobs(
