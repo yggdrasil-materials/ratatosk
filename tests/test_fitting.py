@@ -1064,3 +1064,47 @@ def test_fit_quality_flat_data() -> None:
     assert quality["height_ratio"] == 1.0
     assert np.isnan(quality["overshoot"])
     assert np.isnan(quality["max_residual_frac"])
+
+
+@pytest.mark.parametrize(
+    ("curve", "spec"),
+    [
+        pytest.param(
+            TWO_PEAK_CURVE, fitting.spec_for_profile([3.4, 3.8], "broad"), id="peaks"
+        ),
+        pytest.param(
+            SHELF_CURVE,
+            fitting.spec_for_profile(
+                [3.4, 3.8], "broad", band_ceiling_span_fraction=0.3
+            ),
+            id="band",
+        ),
+        pytest.param(
+            TWO_PEAK_CURVE,
+            fitting.FitSpec([3.4, 3.8], baseline_degree=1, asymmetry=True),
+            id="split",
+        ),
+    ],
+)
+def test_evaluate_redraws_the_fit(curve: np.ndarray, spec: fitting.FitSpec) -> None:
+    """The curve rebuilt from the plain result is the curve that was fitted."""
+    result = fitting.fit_half_cycle(GRID, curve, spec)
+    assert result["success"]
+    curves = fitting.evaluate(result, GRID)
+    assert set(curves) >= {f"p{c['peak_index']}_" for c in result["components"]} | {
+        "total"
+    }
+    assert ("bg_" in curves) == bool(result["baseline_coeffs"])
+    np.testing.assert_allclose(
+        curves["total"], sum(v for k, v in curves.items() if k != "total")
+    )
+    r_squared = 1 - np.sum((curve - curves["total"]) ** 2) / np.sum(
+        (curve - curve.mean()) ** 2
+    )
+    assert r_squared == pytest.approx(result["r_squared"], abs=1e-9)
+
+
+def test_evaluate_nothing() -> None:
+    curves = fitting.evaluate({}, GRID)
+    assert list(curves) == ["total"]
+    assert not curves["total"].any()

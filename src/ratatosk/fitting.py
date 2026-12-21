@@ -3673,21 +3673,34 @@ def fit_quality(
     return out
 
 
-def evaluate(fit_result, voltage):
+def evaluate(
+    fit_result: Mapping[str, Any], voltage: npt.ArrayLike
+) -> dict[str, npt.NDArray[np.float64]]:
     """
-    Rebuild the fitted curves from a result dict — no refit, no `ModelResult`.
+    Rebuild the fitted curves from a result dict — no refit, no ``ModelResult``.
 
-    Returns {"p0_": ndarray, ..., "bg_": ndarray, "total": ndarray}, matching
-    what `ModelResult.eval_components` would have returned plus the sum.
+    This exists because `fit_half_cycle` deliberately returns plain data: a ``ModelResult`` cannot cross a process
+    boundary through stdlib pickle, and keeping one would undo the decision that made parallel fitting possible. The
+    component shapes are evaluated through lmfit's own model classes rather than reimplemented here, and each is THE
+    SHAPE THAT WAS FITTED — a band or a split width is rebuilt as one, not as a bare pseudo-Voigt of the same area — so
+    the curve drawn is the curve that was fitted.
 
-    This exists because `fit_half_cycle` deliberately returns plain data: a
-    `ModelResult` cannot cross a process boundary through stdlib pickle, and
-    keeping one would undo the decision that made parallel fitting possible.
-    The component shapes are evaluated through lmfit's own model classes rather
-    than reimplemented here, so the curve drawn is the curve that was fitted.
+    Parameters
+    ----------
+    fit_result : Mapping[str, Any]
+        A `fit_half_cycle` result: its ``components`` and ``baseline_coeffs`` are read.
+    voltage : npt.ArrayLike
+        The grid to evaluate on, in volts.
+
+    Returns
+    -------
+    dict[str, npt.NDArray[np.float64]]
+        ``{"p0_": ..., "bg_": ..., "total": ...}``: what ``ModelResult.eval_components`` would have returned, plus the
+        sum. ``bg_`` only where there is a baseline.
     """
     v = np.asarray(voltage, float)
-    out, total = {}, np.zeros_like(v)
+    out: dict[str, npt.NDArray[np.float64]] = {}
+    total = np.zeros_like(v)
     for comp in fit_result.get("components", []):
         pre = f"p{comp['peak_index']}_"
         # THE SHAPE THAT WAS FITTED, NOT A BARE PSEUDO-VOIGT.
@@ -3710,7 +3723,7 @@ def evaluate(fit_result, voltage):
         _split = abs(_sr - float(comp["sigma"])) > _TINY
         if _w > 0.0 or _split:
             m = _LMModel(asym_rect_pseudo_voigt, prefix=pre)
-            _extra = (("width", _w), ("sigma_r", _sr))
+            _extra: tuple[tuple[str, float], ...] = (("width", _w), ("sigma_r", _sr))
         else:
             m = PseudoVoigtModel(prefix=pre)
             _extra = ()
@@ -3723,8 +3736,9 @@ def evaluate(fit_result, voltage):
             ("sigma", comp["sigma"]),
             ("amplitude", comp["amplitude_area"]),
             ("fraction", comp["fraction"]),
-        ) + _extra:
-            if (pre + suffix) in par:
+            *_extra,
+        ):
+            if pre + suffix in par:
                 par[pre + suffix].set(value=float(val))
         y = m.eval(par, x=v)
         out[pre] = y
