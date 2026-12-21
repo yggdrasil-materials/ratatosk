@@ -125,3 +125,19 @@ def test_local_noise_window_too_small_uses_whole_curve() -> None:
 
 def test_local_noise_too_short() -> None:
     assert np.isnan(detect.local_noise(np.ones(6)))
+
+
+@pytest.mark.parametrize(
+    ("span_mv", "voltage", "expected"),
+    [
+        pytest.param(10.0, np.linspace(3.0, 4.0, 1001), 10, id="1 mV grid"),
+        pytest.param(10.0, np.linspace(4.0, 3.0, 1001), 10, id="falling grid"),
+        pytest.param(0.1, np.linspace(3.0, 4.0, 1001), 1, id="at least one"),
+        pytest.param(10.0, [3.0], 1, id="single point"),
+        pytest.param(10.0, [3.0, 3.0, 3.0], 1, id="no spacing"),
+    ],
+)
+def test_voltage_to_samples(
+    span_mv: float, voltage: list[float], expected: int
+) -> None:
+    assert detect._voltage_to_samples(span_mv, voltage) == expected

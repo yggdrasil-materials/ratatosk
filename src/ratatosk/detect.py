@@ -733,12 +733,30 @@ SEED_INFERENCE_TOLERANCE_MV = 80.0
 # =============================================================================
 
 
-def _voltage_to_samples(mV, voltage_array):
-    """Convert millivolts to approximate sample count."""
-    if len(voltage_array) < 2:
+def _voltage_to_samples(
+    span_mV: float,  # pylint: disable=invalid-name
+    voltage: npt.ArrayLike,
+) -> int:
+    """
+    Convert a span in millivolts to the approximate number of samples it covers.
+
+    Parameters
+    ----------
+    span_mV : float
+        The span in millivolts.
+    voltage : npt.ArrayLike
+        The voltage grid, in volts; its mean absolute step is the sample spacing.
+
+    Returns
+    -------
+    int
+        At least 1; 1 where the grid has fewer than two points or no spacing.
+    """
+    v = np.asarray(voltage, float)
+    if v.size < 2:
         return 1
-    avg_step = np.abs(np.diff(voltage_array)).mean()
-    return max(1, int(round((mV / 1000.0) / avg_step))) if avg_step > 0 else 1
+    avg_step = np.abs(np.diff(v)).mean()
+    return max(1, round((span_mV / 1000.0) / avg_step)) if avg_step > 0 else 1
 
 
 def _ensure_curve_maximum(peaks_df, voltage, signal, *, min_distance_mV):
