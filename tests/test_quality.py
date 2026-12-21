@@ -213,3 +213,88 @@ def test_usable() -> None:
     assert quality._usable({"success": True, "r_squared": 0.5})
     assert not quality._usable({"success": True, "r_squared": float("nan")})
     assert not quality._usable({"success": False, "r_squared": 0.5})
+
+
+def _reference(curve: np.ndarray, spec: fitting.FitSpec) -> list[fitting.FitJob]:
+    """
+    Build a reference cycle of one charge half-cycle.
+
+    Parameters
+    ----------
+    curve : np.ndarray
+        Its dQ/dV on ``GRID``.
+    spec : fitting.FitSpec
+        Its specification.
+
+    Returns
+    -------
+    list[fitting.FitJob]
+        The job.
+    """
+    return [(GRID, curve, spec, (2, "Charge"))]
+
+
+def test_assess_resolvability_resolved(caplog: pytest.LogCaptureFixture) -> None:
+    """No baseline, and the model names all the charge: resolved, two-phase."""
+    jobs = _reference(TWO_PEAKS, fitting.spec_for_profile([3.4, 3.8], "broad"))
+    result = quality.assess_resolvability(
+        jobs, shoulder_fraction=0.0, n_primaries=2, n_components=2
+    )
+    assert result["verdict"] == quality.RESOLVABILITY_RESOLVED
+    assert not result["swept"]
+    assert result["unattributed"] == pytest.approx(0.0, abs=1e-3)
+    assert result["reason"].startswith("with no free background to trade against")
+    assert result["model"] == quality.MECHANISM_MODEL[result["mechanism"]]
+    assert result["model"] is not quality.MECHANISM_MODEL[result["mechanism"]]
+    assert result["mechanism_escalated_from"] is None
+    assert "Are there peaks here to decompose?" in caplog.text
+
+
+def test_assess_resolvability_qualified() -> None:
+    """A shelf the peaks cannot name leaves charge unattributed: qualified."""
+    shelf = TWO_PEAKS + 8.0 * ((GRID > 3.9) & (GRID < 4.15))
+    jobs = _reference(shelf, fitting.spec_for_profile([3.4, 3.8], "broad"))
+    result = quality.assess_resolvability(jobs, verbose=False)
+    assert result["verdict"] == quality.RESOLVABILITY_QUALIFIED
+    assert result["unattributed"] > quality.UNATTRIBUTED_QUALIFIED_ABOVE
+
+
+def test_assess_resolvability_swept() -> None:
+    """With a baseline the split is judged across degrees."""
+    result = quality.assess_resolvability(
+        _reference(TWO_PEAKS, fitting.FitSpec([3.4, 3.8])), verbose=False
+    )
+    assert result["swept"]
+    assert result["verdict"] in {
+        quality.RESOLVABILITY_RESOLVED,
+        quality.RESOLVABILITY_QUALIFIED,
+    }
+    assert result["width"] <= quality.PARTITION_DETERMINED_BELOW
+
+
+def test_assess_resolvability_escalates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Components pinned at the width ceiling under a mechanism without bands escalate it to MIXED."""
+    monkeypatch.setattr(quality, "MECHANISM_AT_BOUND_FRACTION", 0.0)
+    jobs = _reference(TWO_PEAKS, fitting.spec_for_profile([3.4, 3.8], "broad"))
+    result = quality.assess_resolvability(
+        jobs, shoulder_fraction=0.0, n_primaries=2, n_components=2, verbose=False
+    )
+    assert result["mechanism"] == quality.MECHANISM_MIXED
+    assert result["mechanism_escalated_from"] is not None
+    assert result["at_bound_fraction"] == 0.0
+
+
+def test_assess_resolvability_nothing() -> None:
+    result = quality.assess_resolvability([], shoulder_fraction=0.5, verbose=False)
+    assert result["verdict"] == quality.RESOLVABILITY_UNRESOLVED
+    assert result["reason"] == "no reference half-cycle to assess"
+    assert result["mechanism"] == quality.MECHANISM_SOLID_SOLUTION
+    assert result["shoulder_fraction"] == 0.5
+    unfittable = quality.assess_resolvability(
+        [(GRID[:3], TWO_PEAKS[:3], fitting.FitSpec([3.4, 3.8]), (2, "Charge"))],
+        verbose=False,
+    )
+    assert unfittable["verdict"] == quality.RESOLVABILITY_UNRESOLVED
+    assert unfittable["reason"].startswith(
+        "the reference half-cycle could not be fitted"
+    )

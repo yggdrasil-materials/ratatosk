@@ -45,6 +45,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, SupportsFloat, TypedDict
 
 import numpy as np
+from loguru import logger
 
 from .compat import trapezoid
 from .fitting import FitJob, FitResult, FitSpec, fit_half_cycle, fit_many
@@ -74,7 +75,9 @@ __all__ = [
     "RESOLVED_CLOSURE_FLOOR",
     "UNATTRIBUTED_QUALIFIED_ABOVE",
     "ClosureInterval",
+    "MechanismModel",
     "Reconstruction",
+    "Resolvability",
     "assess_closure",
     "assess_resolvability",
     "classify_mechanism",
@@ -793,39 +796,122 @@ RESOLVABILITY_QUALIFIED = "qualified"
 RESOLVABILITY_UNRESOLVED = "unresolved"
 
 
-def assess_resolvability(
-    jobs,
-    *,
-    shoulder_fraction=None,
-    n_primaries=None,
-    n_components=None,
-    degrees=DEFAULT_DEGREES,
-    verbose=True,
-):
+class MechanismModel(TypedDict):
     """
-    Should this dataset be decomposed into peaks at all?
+    What a mechanism lets the fit contain.
 
-    `jobs` is the reference half-cycle(s) only, in `assess_closure`'s shape:
-    a list of `(voltage, dqdv, spec, key)`. One per step is the intended use.
+    Attributes
+    ----------
+    band_ceiling_span_fraction : float
+        The widest band a component may become, as a fraction of the half-cycle's voltage span; zero permits none.
+    primaries_only : bool
+        Whether the detected shoulders are dropped.
+    """
 
-    Returns a dict with `verdict`, the measured `width`, `closure` and
-    `shoulder_fraction`, and `reason` — a sentence fit to print.
+    band_ceiling_span_fraction: float
+    primaries_only: bool
+
+
+class Resolvability(TypedDict):
+    """
+    The verdict on whether a dataset should be decomposed into peaks at all, and with what model.
+
+    Attributes
+    ----------
+    verdict : str
+        ``RESOLVABILITY_RESOLVED``, ``RESOLVABILITY_QUALIFIED`` or ``RESOLVABILITY_UNRESOLVED``.
+    width : float
+        The widest closure interval across the reference half-cycles.
+    closure : float
+        The median closure.
+    unattributed : float
+        The median share of the charge the model could not name, in magnitude.
+    swept : bool
+        Whether there was a baseline to sweep.
+    at_bound_fraction : float
+        The share of components that ended at the width ceiling.
+    mechanism_escalated_from : str | None
+        The mechanism first called, where components at the ceiling escalated it to MIXED.
+    shoulder_fraction : float | None
+        The share of the detected components that are shoulders.
+    reason : str
+        The verdict, as a sentence fit to print.
+    mechanism : str
+        The mechanism that produced the curve; see `classify_mechanism`.
+    mechanism_reason : str
+        Why, as a sentence.
+    model : MechanismModel
+        What that mechanism lets the fit contain.
+    """
+
+    verdict: str
+    width: float
+    closure: float
+    unattributed: float
+    swept: bool
+    at_bound_fraction: float
+    mechanism_escalated_from: str | None
+    shoulder_fraction: float | None
+    reason: str
+    mechanism: str
+    mechanism_reason: str
+    model: MechanismModel
+
+
+def assess_resolvability(
+    jobs: Sequence[FitJob],
+    *,
+    shoulder_fraction: float | None = None,
+    n_primaries: int | None = None,
+    n_components: int | None = None,
+    degrees: Sequence[int] = DEFAULT_DEGREES,
+    verbose: bool = True,
+) -> Resolvability:
+    """
+    Decide whether this dataset should be decomposed into peaks at all, and with what model.
+
+    The closure interval of the reference half-cycle(s) decides: where there is no baseline, by how much of the
+    charge the model names (``UNATTRIBUTED_QUALIFIED_ABOVE``); with one, by whether the split survives a change of
+    baseline degree (``PARTITION_DETERMINED_BELOW``) and how much of the curve the peaks account for
+    (``RESOLVED_CLOSURE_FLOOR``). The mechanism comes from `classify_mechanism`, and is escalated to MIXED where enough
+    of the reference's components ended at the width ceiling under a mechanism that permits no band
+    (``MECHANISM_AT_BOUND_ESCALATES``).
+
+    Parameters
+    ----------
+    jobs : Sequence[FitJob]
+        The reference half-cycle(s) only, one per step.
+    shoulder_fraction : float | None
+        The share of the reference's detected components that are shoulders.
+    n_primaries : int | None
+        The reference's detected components that are not shoulders.
+    n_components : int | None
+        The reference's detected components per half-cycle.
+    degrees : Sequence[int]
+        The baseline degrees to sweep where there is a baseline.
+    verbose : bool
+        Whether to log the verdict.
+
+    Returns
+    -------
+    Resolvability
+        The verdict and its measurements, the mechanism and its model; UNRESOLVED, solid solution, without jobs.
     """
     if not jobs:
-        return dict(
-            verdict=RESOLVABILITY_UNRESOLVED,
-            width=np.nan,
-            closure=np.nan,
-            shoulder_fraction=shoulder_fraction,
-            unattributed=np.nan,
-            swept=False,
-            at_bound_fraction=np.nan,
-            mechanism_escalated_from=None,
-            reason="no reference half-cycle to assess",
-            mechanism=MECHANISM_SOLID_SOLUTION,
-            mechanism_reason="",
-            model=dict(MECHANISM_MODEL[MECHANISM_SOLID_SOLUTION]),
-        )
+        return {
+            "verdict": RESOLVABILITY_UNRESOLVED,
+            "width": np.nan,
+            "closure": np.nan,
+            "shoulder_fraction": shoulder_fraction,
+            "unattributed": np.nan,
+            "swept": False,
+            "at_bound_fraction": np.nan,
+            "mechanism_escalated_from": None,
+            "reason": "no reference half-cycle to assess",
+            "mechanism": MECHANISM_SOLID_SOLUTION,
+            "mechanism_reason": "",
+            "model": MECHANISM_MODEL[MECHANISM_SOLID_SOLUTION].copy(),
+        }
 
     res = assess_closure(jobs, degrees=degrees, verbose=False)
     widths = np.array([r["width"] for r in res if np.isfinite(r["width"])], float)
@@ -838,14 +924,14 @@ def assess_resolvability(
         float,
     )
     width = float(np.max(widths)) if widths.size else np.nan
-    closure = float(np.median(mids)) if mids.size else np.nan
+    mid = float(np.median(mids)) if mids.size else np.nan
     _un = np.array([r.get("unattributed", np.nan) for r in res], float)
     _un = _un[np.isfinite(_un)]
     unattributed = float(np.median(np.abs(_un))) if _un.size else np.nan
     swept = any(bool(r.get("swept")) for r in res)
 
     if not np.isfinite(width) and not np.isfinite(unattributed):
-        verdict = RESOLVABILITY_UNRESOLVED
+        call = RESOLVABILITY_UNRESOLVED
         reason = (
             "the reference half-cycle could not be fitted, so there is "
             "nothing to decompose"
@@ -856,7 +942,7 @@ def assess_resolvability(
         # remains is how much of the cell's charge the model can name.
         # See UNATTRIBUTED_QUALIFIED_ABOVE.
         if unattributed > UNATTRIBUTED_QUALIFIED_ABOVE:
-            verdict = RESOLVABILITY_QUALIFIED
+            call = RESOLVABILITY_QUALIFIED
             reason = (
                 f"the model names {1 - unattributed:.0%} of the charge "
                 f"in the reference half-cycle and leaves "
@@ -866,7 +952,7 @@ def assess_resolvability(
                 f"areas are shares of what was named"
             )
         else:
-            verdict = RESOLVABILITY_RESOLVED
+            call = RESOLVABILITY_RESOLVED
             reason = (
                 f"with no free background to trade against, the model "
                 f"names {1 - unattributed:.0%} of the charge in the "
@@ -874,7 +960,7 @@ def assess_resolvability(
                 f"({unattributed:+.0%} unattributed)"
             )
     elif width > PARTITION_DETERMINED_BELOW:
-        verdict = RESOLVABILITY_UNRESOLVED
+        call = RESOLVABILITY_UNRESOLVED
         reason = (
             f"on the reference cycle — the best-behaved half-cycle in "
             f"the dataset — the peak/background split moves by {width:.2f} "
@@ -883,19 +969,19 @@ def assess_resolvability(
             f"decided by the data. Fitting every cycle will not make "
             f"that smaller"
         )
-    elif np.isfinite(closure) and closure < RESOLVED_CLOSURE_FLOOR:
-        verdict = RESOLVABILITY_QUALIFIED
+    elif np.isfinite(mid) and mid < RESOLVED_CLOSURE_FLOOR:
+        call = RESOLVABILITY_QUALIFIED
         reason = (
             f"the split is determined (interval {width:.2f}) but the "
-            f"peaks account for {closure:.0%} of the curve: real "
+            f"peaks account for {mid:.0%} of the curve: real "
             f"features on a large genuine background. Areas are "
             f"shares of the peaks, not of the cell"
         )
     else:
-        verdict = RESOLVABILITY_RESOLVED
+        call = RESOLVABILITY_RESOLVED
         reason = (
             f"the split holds across baseline degree (interval "
-            f"{width:.2f}) and the peaks account for {closure:.0%} of "
+            f"{width:.2f}) and the peaks account for {mid:.0%} of "
             f"the curve"
         )
 
@@ -925,22 +1011,22 @@ def assess_resolvability(
             f"a region. Escalated to MIXED so the model may contain the "
             f"component that shape needs. Original call: {_mech_why}"
         )
-    out = dict(
-        verdict=verdict,
-        width=width,
-        closure=closure,
-        unattributed=unattributed,
-        swept=swept,
-        at_bound_fraction=_at_frac,
-        mechanism_escalated_from=_escalated_from,
-        shoulder_fraction=shoulder_fraction,
-        reason=reason,
-        mechanism=_mech,
-        mechanism_reason=_mech_why,
-        model=dict(MECHANISM_MODEL[_mech]),
-    )
+    out: Resolvability = {
+        "verdict": call,
+        "width": width,
+        "closure": mid,
+        "unattributed": unattributed,
+        "swept": swept,
+        "at_bound_fraction": _at_frac,
+        "mechanism_escalated_from": _escalated_from,
+        "shoulder_fraction": shoulder_fraction,
+        "reason": reason,
+        "mechanism": _mech,
+        "mechanism_reason": _mech_why,
+        "model": MECHANISM_MODEL[_mech].copy(),
+    }
     if verbose:
-        print(describe_resolvability(out))
+        logger.info(describe_resolvability(out))
     return out
 
 
@@ -1144,14 +1230,16 @@ MECHANISM_MIXED = "mixed"
 # which is the arm that measured best.
 BAND_CEILING_SPAN_FRACTION = 0.6
 
-MECHANISM_MODEL = {
-    MECHANISM_TWO_PHASE: dict(band_ceiling_span_fraction=0.0, primaries_only=False),
-    MECHANISM_MULTI_TRANSITION: dict(
-        band_ceiling_span_fraction=0.0, primaries_only=False
-    ),
-    MECHANISM_SOLID_SOLUTION: dict(
-        band_ceiling_span_fraction=BAND_CEILING_SPAN_FRACTION, primaries_only=True
-    ),
+MECHANISM_MODEL: dict[str, MechanismModel] = {
+    MECHANISM_TWO_PHASE: {"band_ceiling_span_fraction": 0.0, "primaries_only": False},
+    MECHANISM_MULTI_TRANSITION: {
+        "band_ceiling_span_fraction": 0.0,
+        "primaries_only": False,
+    },
+    MECHANISM_SOLID_SOLUTION: {
+        "band_ceiling_span_fraction": BAND_CEILING_SPAN_FRACTION,
+        "primaries_only": True,
+    },
     # MIXED KEEPS ITS SHOULDERS. 1.9.0.56 first shipped this as
     # `primaries_only=True`, copied from `solid_solution`, and it cost a real
     # feature the same day.
@@ -1181,9 +1269,10 @@ MECHANISM_MODEL = {
     # The shoulder is detected in 10 of the first 12 discharge half-cycles and
     # was being stripped from every one of them. `mixed` means bands AND
     # peaks; taking the peaks' shoulders away contradicts its own name.
-    MECHANISM_MIXED: dict(
-        band_ceiling_span_fraction=BAND_CEILING_SPAN_FRACTION, primaries_only=False
-    ),
+    MECHANISM_MIXED: {
+        "band_ceiling_span_fraction": BAND_CEILING_SPAN_FRACTION,
+        "primaries_only": False,
+    },
 }
 
 
