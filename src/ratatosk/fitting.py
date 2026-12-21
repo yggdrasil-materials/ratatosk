@@ -2766,8 +2766,23 @@ DEGENERATE_AREA_FRACTION = 0.01
 DROP_DEGENERATE = True
 
 
-def _degenerate_component(rows):
-    """Index of one collapsed component, or None. See DROP_DEGENERATE."""
+def _degenerate_component(rows: Sequence[Mapping[str, Any]]) -> int | None:
+    """
+    Find one component that has collapsed onto another. See ``DROP_DEGENERATE``.
+
+    The smallest components are tried first: one holding less than ``DEGENERATE_AREA_FRACTION`` of the fitted area and
+    centred within ``DEGENERATE_CENTRE_SIGMAS`` of the narrower width of any other component has collapsed onto it.
+
+    Parameters
+    ----------
+    rows : Sequence[Mapping[str, Any]]
+        The fitted components, each with ``amplitude_area``, ``centre``, ``sigma`` and ``peak_index``.
+
+    Returns
+    -------
+    int | None
+        The ``peak_index`` of the collapsed component, or None if none has (or there are fewer than two, or no area).
+    """
     if len(rows) < 2:
         return None
     tot = sum(abs(r["amplitude_area"]) for r in rows)
@@ -2777,11 +2792,11 @@ def _degenerate_component(rows):
     for i in order:
         if abs(rows[i]["amplitude_area"]) / tot >= DEGENERATE_AREA_FRACTION:
             break
-        for j in range(len(rows)):
+        for j, other in enumerate(rows):
             if j == i:
                 continue
-            sep = abs(rows[i]["centre"] - rows[j]["centre"])
-            ref = min(abs(rows[i]["sigma"]), abs(rows[j]["sigma"]))
+            sep = abs(rows[i]["centre"] - other["centre"])
+            ref = min(abs(rows[i]["sigma"]), abs(other["sigma"]))
             if np.isfinite(ref) and sep <= DEGENERATE_CENTRE_SIGMAS * ref:
                 return rows[i]["peak_index"]
     return None

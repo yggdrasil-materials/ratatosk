@@ -804,3 +804,65 @@ def test_derived_split() -> None:
             0
         ]
     )
+
+
+def _component(
+    index: int, centre: float, area: float, sigma: float = 0.02
+) -> dict[str, float]:
+    """
+    Build a fitted component row.
+
+    Parameters
+    ----------
+    index : int
+        Its peak index.
+    centre : float
+        Its centre, in volts.
+    area : float
+        Its area.
+    sigma : float
+        Its width.
+
+    Returns
+    -------
+    dict[str, float]
+        The row.
+    """
+    return {
+        "peak_index": index,
+        "centre": centre,
+        "amplitude_area": area,
+        "sigma": sigma,
+    }
+
+
+def test_degenerate_component() -> None:
+    rows = [
+        _component(0, 3.40, 100.0),
+        _component(1, 3.405, 0.5),
+        _component(2, 3.60, 50.0),
+    ]
+    assert fitting._degenerate_component(rows) == 1
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        pytest.param(
+            [_component(0, 3.40, 100.0), _component(1, 3.405, 5.0)], id="large enough"
+        ),
+        pytest.param(
+            [_component(0, 3.40, 100.0), _component(1, 3.45, 0.5)], id="apart"
+        ),
+        pytest.param([_component(0, 3.40, 100.0)], id="one component"),
+        pytest.param(
+            [_component(0, 3.40, 0.0), _component(1, 3.40, 0.0)], id="no area"
+        ),
+        pytest.param(
+            [_component(0, 3.40, 100.0), _component(1, 3.40, 0.5, float("nan"))],
+            id="no width",
+        ),
+    ],
+)
+def test_degenerate_component_none(rows: list[dict[str, float]]) -> None:
+    assert fitting._degenerate_component(rows) is None
