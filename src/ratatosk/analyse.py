@@ -89,6 +89,7 @@ from .style import CAPACITY_COLUMN_ALIASES, bullet, entry, section, verdict
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from .classes import Dataset
     from .signal import HalfCycleSignal
 
 __all__ = [
@@ -3904,146 +3905,146 @@ def _step_end_reason(frame: pd.DataFrame) -> str:
 
 
 # ns-rse 2026-10-27 - Need to move TERMINATION_TOL_MV and TERMINATION_TOL_SPREADS into configuration
-def termination_check(dataset, *, tol_mv=None) -> pd.DataFrame:
+def termination_check(  # pylint: disable=too-many-locals
+    dataset: Dataset, *, tol_mv: float | None = None
+) -> pd.DataFrame:
     """
-    Which half-cycles ended before reaching their cut-off voltage, and how far short.
+    Find which half-cycles ended before reaching their cut-off voltage, and how far short.
 
-    Returns a DataFrame: cycle, step, direction, v_end, v_limit, short_mV,
-    reached, is_last.
+    A galvanostatic half-cycle ENDS ON VOLTAGE — the cycler drives until the cut-off and then turns round — so "did it
+    reach the limit" is the direct question, asked of the quantity the instrument actually terminates on. Capacity is a
+    poor proxy for it: on the LTO triplicate an 80%-of-the-previous rule separated a truncated half-cycle from a
+    complete one by five percentage points. On voltage the same two cases are 341 mV apart.
 
-    A galvanostatic half-cycle ENDS ON VOLTAGE — the cycler drives until the
-    cut-off and then turns round — so "did it reach the limit" is the direct
-    question, asked of the quantity the instrument actually terminates on.
-    Capacity is a poor proxy for it: a cell genuinely fading, or one caught
-    four fifths of the way through, is indistinguishable by capacity from a
-    finished half-cycle, and on this very triplicate an 80%-of-the-previous
-    rule separated a truncated half-cycle from a complete one by five
-    percentage points. On voltage the same two cases are 341 mV apart.
+    The limit is measured from the record rather than read from the parameters, because the file's own ``Volt. upper``
+    and ``Volt. lower`` are channel safety limits. Half-cycles are grouped by DIRECTION OF TRAVEL, not by step label, so
+    an anode dataset with swapped labels needs no special case. Each is compared with its ``TERMINATION_REFERENCE_N``
+    NEAREST same-direction peers in acquisition order, so a protocol that widens its window part-way is judged against
+    the limit it was asked to reach. The tolerance is the larger of ``tol_mv`` and ``TERMINATION_TOL_SPREADS`` times the
+    peers' interquartile range, which survives up to a quarter of them being anomalous. A constant-voltage hold still
+    reaches the limit and still counts as finished.
 
-    The limit is measured from the record rather than read from the
-    parameters, because the file's own `Volt. upper`/`Volt. lower` are
-    channel safety limits — an LTO cell cycled 1.2-2.5 V reports 0-3.25 V.
-    Half-cycles are grouped by DIRECTION OF TRAVEL, not by step label: every
-    half-cycle whose voltage rises ends at the upper cut-off whatever it is
-    called, which also means an anode dataset with swapped labels needs no
-    special case. A constant-voltage hold still reaches the limit and still
-    counts as finished.
+    A half-cycle that stopped short is ``still running when exported`` if it is the last in the file and ran less than
+    ``TERMINATION_DURATION_FRACTION`` of its peers' median duration; otherwise ``terminated early, not on voltage``,
+    unless the cycler recorded its own reason.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset.
+    tol_mv : float | None
+        Smallest shortfall in mV that counts as not reaching the cut-off; ``TERMINATION_TOL_MV`` when None.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per half-cycle with a voltage: ``cycle``, ``step``, ``direction``, ``v_end``, ``duration_s``,
+        ``end_reason``, ``is_last``, ``v_limit``, ``short_mV``, ``duration_frac``, ``reached`` and
+        ``termination_class``. Empty if there are no half-cycles.
     """
+    # Dataset exposes its per half-cycle accessors only as private bound functions.
+    # pylint: disable=protected-access
     keys = sorted(dataset._half_cycle_keys_fn())
     rows = []
-    for k in keys:
-        # ns-rse 2026-10-27 - Check what is returned to `hc` (presumably a subset of the dataframe that has been stored
-        # in a dictionary, i.e. pd.DataFrame), seems convoluted to be messing around with things in such a manner just
-        # to get a numpy array of data.
-        hc = dataset._extract_cycle_step_fn(*k)
-        v = pd.to_numeric(hc["Voltage"], errors="coerce").dropna().to_numpy()
+    for order, key in enumerate(keys):
+        half_cycle = dataset._extract_cycle_step_fn(*key)
+        v = pd.to_numeric(half_cycle["Voltage"], errors="coerce").dropna().to_numpy()
         if v.size == 0:
             continue
         rows.append(
-            dict(
-                cycle=int(k[0]),
-                step=str(k[1]),
-                direction=float(dataset._step_direction_fn(*k)),
-                v_end=float(v[-1]),
-                order=keys.index(k),
-                duration_s=_half_cycle_seconds(hc),
-                end_reason=_step_end_reason(hc),
-            )
+            {
+                "cycle": int(key[0]),
+                "step": str(key[1]),
+                "direction": float(dataset._step_direction_fn(*key)),
+                "v_end": float(v[-1]),
+                "order": order,
+                "duration_s": _half_cycle_seconds(half_cycle),
+                "end_reason": _step_end_reason(half_cycle),
+            }
         )
-    T = pd.DataFrame(rows)
-    if T.empty:
-        return T
+    table = pd.DataFrame(rows)
+    if table.empty:
+        return table
 
     # The LAST half-cycle in ACQUISITION order — the only one that can still
     # be running, because every earlier one finished before the next began.
     fr = dataset.df
     last_key = (int(fr["Cycle"].iloc[-1]), str(fr["Step"].iloc[-1]))
-    T["is_last"] = [(c, st) == last_key for c, st in zip(T.cycle, T.step)]
+    table["is_last"] = [
+        (c, st) == last_key for c, st in zip(table.cycle, table.step, strict=True)
+    ]
 
-    T["v_limit"] = np.nan
-    T["short_mV"] = np.nan
-    T["duration_frac"] = np.nan
-    T["reached"] = True
+    direction = table["direction"].to_numpy(dtype=float)
+    order_of = table["order"].to_numpy(dtype=float)
+    v_end = table["v_end"]
+    duration = table["duration_s"]
+    v_limit = np.full(len(table), np.nan)
+    short_mv = np.full(len(table), np.nan)
+    duration_frac = np.full(len(table), np.nan)
+    reached = np.ones(len(table), dtype=bool)
+    tolerance = TERMINATION_TOL_MV if tol_mv is None else float(tol_mv)
     for d in (1.0, -1.0):
-        m = T["direction"] == d
-        if not m.any():
-            continue
-        # Reference from the OTHER half-cycles going the same way, most
-        # recent first, so a half-cycle is never compared with itself.
-        for idx in T.index[m]:
-            peers = T[m & (T.index != idx)].sort_values("order")
-            # THE NEAREST PEERS, NOT THE LAST ONES IN THE FILE.
-            # `peers.tail(N)` took the N most recent same-direction half-cycles
-            # in the whole record for EVERY half-cycle, so an early one was
-            # judged against late ones. On a protocol that widens its window
-            # part-way — cycles 1-50 to 4.20 V, 51-100 to 4.40 V, which is an
-            # ordinary thing to do — every one of the first fifty is 200 mV
-            # short of a limit it was never asked to reach, and all fifty are
-            # published as "terminated early, not on voltage". The reference
-            # has to be local to be a reference at all.
-            _o = float(T.at[idx, "order"])
-            peers = peers.iloc[
-                (peers["order"] - _o)
-                .abs()
-                .to_numpy()
-                .argsort(kind="mergesort")[:TERMINATION_REFERENCE_N]
+        same = np.flatnonzero(direction == d)
+        for i in same:
+            # Reference from the OTHER half-cycles going the same way, so a
+            # half-cycle is never compared with itself: THE NEAREST PEERS in
+            # acquisition order, not the last ones in the file.
+            peers = same[same != i]
+            peers = peers[np.argsort(order_of[peers], kind="quicksort")]
+            peers = peers[
+                np.abs(order_of[peers] - order_of[i]).argsort(kind="mergesort")[
+                    :TERMINATION_REFERENCE_N
+                ]
             ]
             if len(peers) < 2:
                 continue
-            lim = float(peers["v_end"].median())
-            # A ROBUST SPREAD. This was `max - min`, a range, multiplied by
-            # five: the widest possible statistic, and one that the very
-            # anomalies being detected inflate. A cell with two stalled
-            # half-cycles among ten peers — ending at 4.00 and 3.90 V against
-            # 4.20 — gave a 300 mV range and a 1500 mV tolerance, so each
-            # stall masked the other AND every clean half-cycle in the dataset
-            # inherited the same 1500 mV, after which `early_terminations`
-            # returns empty and a truncated final half-cycle is fitted as
-            # though it had finished. The interquartile range of the peers
-            # survives up to a quarter of them being anomalous, which is the
-            # case this function exists for.
-            _v = pd.to_numeric(peers["v_end"], errors="coerce").dropna()
-            spread = (
-                float(_v.quantile(0.75) - _v.quantile(0.25))
-                if len(_v) >= 4
-                else float(_v.max() - _v.min())
-                if len(_v)
-                else 0.0
-            )
-            tol = max(
-                TERMINATION_TOL_MV if tol_mv is None else float(tol_mv),
-                TERMINATION_TOL_SPREADS * spread * 1000.0,
-            )
-            short = d * (lim - T.at[idx, "v_end"]) * 1000.0
-            T.at[idx, "v_limit"] = lim
-            T.at[idx, "short_mV"] = short
-            T.at[idx, "reached"] = bool(short <= tol)
+            peer_v = v_end.iloc[peers]
+            lim = float(peer_v.median())
+            # A ROBUST SPREAD: the interquartile range of the peers survives up
+            # to a quarter of them being anomalous, which is the case this
+            # function exists for.
+            _v = pd.to_numeric(peer_v, errors="coerce").dropna()
+            if len(_v) >= 4:
+                spread = float(_v.quantile(0.75) - _v.quantile(0.25))
+            else:
+                spread = float(_v.max() - _v.min()) if len(_v) else 0.0
+            tol = max(tolerance, TERMINATION_TOL_SPREADS * spread * 1000.0)
+            short = d * (lim - float(v_end.iloc[i])) * 1000.0
+            v_limit[i] = lim
+            short_mv[i] = short
+            reached[i] = bool(short <= tol)
             # How long it ran, against its own peers. A half-cycle caught
             # mid-flight is SHORT; one that stopped on something other than
             # voltage ran a normal length and then stopped.
-            dpeers = pd.to_numeric(peers["duration_s"], errors="coerce").dropna()
-            dur = T.at[idx, "duration_s"]
+            dpeers = pd.to_numeric(duration.iloc[peers], errors="coerce").dropna()
+            dur = float(duration.iloc[i])
             if len(dpeers) >= 2 and np.isfinite(dur) and dpeers.median() > 0:
-                T.at[idx, "duration_frac"] = float(dur / dpeers.median())
+                duration_frac[i] = float(dur / dpeers.median())
+    table["v_limit"] = v_limit
+    table["short_mV"] = short_mv
+    table["duration_frac"] = duration_frac
+    table["reached"] = reached
 
-    T["termination_class"] = "reached the cut-off"
-    short_of = ~T["reached"].astype(bool)
-    frac = pd.to_numeric(T["duration_frac"], errors="coerce")
+    table["termination_class"] = "reached the cut-off"
+    short_of = ~table["reached"].astype(bool)
+    frac = pd.to_numeric(table["duration_frac"], errors="coerce")
     # SHORT and last in the file = the export caught it. Anything else that
     # stopped short of the cut-off ran a normal length of time and stopped on
     # something else, which is a finding about the experiment.
     caught = (
-        short_of & T["is_last"] & (frac.isna() | (frac < TERMINATION_DURATION_FRACTION))
+        short_of
+        & table["is_last"]
+        & (frac.isna() | (frac < TERMINATION_DURATION_FRACTION))
     )
-    T.loc[short_of, "termination_class"] = "terminated early, not on voltage"
-    T.loc[caught, "termination_class"] = "still running when exported"
+    table.loc[short_of, "termination_class"] = "terminated early, not on voltage"
+    table.loc[caught, "termination_class"] = "still running when exported"
     # The cycler's own answer wins wherever it wrote one.
-    if T["end_reason"].astype(str).str.len().gt(0).any():
-        known = T["end_reason"].astype(str).str.len() > 0
-        T.loc[known & short_of, "termination_class"] = (
-            "ended on: " + T.loc[known & short_of, "end_reason"]
+    if table["end_reason"].astype(str).str.len().gt(0).any():
+        known = table["end_reason"].astype(str).str.len() > 0
+        table.loc[known & short_of, "termination_class"] = (
+            "ended on: " + table.loc[known & short_of, "end_reason"]
         )
-    return T.drop(columns=["order"])
+    return table.drop(columns=["order"])
 
 
 def half_cycles_in_progress(dataset, *, tol_mv=None, checked=None):

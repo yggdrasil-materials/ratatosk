@@ -4,11 +4,16 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from ratatosk import analyse, signal
+from ratatosk import analyse, classes, signal
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def test_integrity_defaults() -> None:
@@ -633,3 +638,133 @@ def test_half_cycle_seconds(frame: pd.DataFrame, expected: float) -> None:
 )
 def test_step_end_reason(frame: pd.DataFrame, expected: str) -> None:
     assert analyse._step_end_reason(frame) == expected
+
+
+def _cycling_rows(
+    n_cycles: int = 4,
+    ends: dict[tuple[int, str], float] | None = None,
+    records: dict[tuple[int, str], int] | None = None,
+) -> list[dict[str, object]]:
+    """
+    Build the records of a cell cycled between 3.0 and 4.2 V, 20 records 2 s apart per half-cycle.
+
+    Parameters
+    ----------
+    n_cycles : int
+        Number of cycles.
+    ends : dict[tuple[int, str], float] | None
+        Voltage at which a half-cycle stops instead of its cut-off, keyed by ``(cycle, step)``.
+    records : dict[tuple[int, str], int] | None
+        Number of records in a half-cycle instead of 20, keyed by ``(cycle, step)``.
+
+    Returns
+    -------
+    list[dict[str, object]]
+        One dict per record, in acquisition order.
+    """
+    ends, records = ends or {}, records or {}
+    rows: list[dict[str, object]] = []
+    for cycle in range(1, n_cycles + 1):
+        for step, (start, stop) in (("Charge", (3.0, 4.2)), ("Discharge", (4.2, 3.0))):
+            n = records.get((cycle, step), 20)
+            voltage = np.linspace(start, ends.get((cycle, step), stop), n)
+            sign = 1.0 if step == "Charge" else -1.0
+            for i, v in enumerate(voltage):
+                rows.append(
+                    {
+                        "Cycle": cycle,
+                        "Step": step,
+                        "Voltage": float(v),
+                        "Charge_Capacity": float(i) if step == "Charge" else 0.0,
+                        "Discharge_Capacity": float(i) if step == "Discharge" else 0.0,
+                        "dQ/dV": 10.0 * sign,
+                        "Current(A)": 0.001 * sign,
+                        "Time": f"00:00:{2 * i:02d}",
+                    }
+                )
+    return rows
+
+
+def test_termination_check_all_reached(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    table = analyse.termination_check(make_dataset(_cycling_rows()))
+    assert list(table.columns) == [
+        "cycle",
+        "step",
+        "direction",
+        "v_end",
+        "duration_s",
+        "end_reason",
+        "is_last",
+        "v_limit",
+        "short_mV",
+        "duration_frac",
+        "reached",
+        "termination_class",
+    ]
+    assert len(table) == 8
+    assert table["reached"].all()
+    assert (table["termination_class"] == "reached the cut-off").all()
+    assert table["is_last"].tolist() == [False] * 7 + [True]
+    np.testing.assert_allclose(
+        table["v_limit"], np.where(table["direction"] > 0, 4.2, 3.0)
+    )
+    np.testing.assert_allclose(table["short_mV"], 0.0, atol=1e-9)
+    np.testing.assert_allclose(table["duration_s"], 38.0)
+    np.testing.assert_allclose(table["duration_frac"], 1.0)
+
+
+def test_termination_check_still_running(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    """The last half-cycle, short of its cut-off after a short time, was caught by the export."""
+    rows = _cycling_rows(ends={(4, "Discharge"): 3.6}, records={(4, "Discharge"): 10})
+    table = analyse.termination_check(make_dataset(rows))
+    last = table.iloc[-1]
+    assert not last["reached"]
+    assert last["short_mV"] == pytest.approx(600.0)
+    assert last["duration_frac"] == pytest.approx(18.0 / 38.0)
+    assert last["termination_class"] == "still running when exported"
+
+
+def test_termination_check_terminated_early(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    """A half-cycle that ran a normal length of time and stopped short stopped on something else."""
+    table = analyse.termination_check(
+        make_dataset(_cycling_rows(ends={(2, "Charge"): 4.0}))
+    )
+    row = table[(table["cycle"] == 2) & (table["step"] == "Charge")].iloc[0]
+    assert not row["reached"]
+    assert row["short_mV"] == pytest.approx(200.0)
+    assert row["termination_class"] == "terminated early, not on voltage"
+
+
+def test_termination_check_end_reason(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    rows = _cycling_rows(ends={(2, "Charge"): 4.0})
+    for row in rows:
+        row["Step end reason"] = (
+            "Time limit" if (row["Cycle"], row["Step"]) == (2, "Charge") else None
+        )
+    table = analyse.termination_check(make_dataset(rows))
+    assert "ended on: Time limit" in table["termination_class"].tolist()
+
+
+def test_termination_check_tolerance(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    rows = _cycling_rows(ends={(2, "Charge"): 4.17})
+    assert not analyse.termination_check(make_dataset(rows))["reached"].all()
+    assert analyse.termination_check(make_dataset(rows), tol_mv=50.0)["reached"].all()
+
+
+def test_termination_check_too_few_peers(
+    make_dataset: Callable[..., classes.Dataset],
+) -> None:
+    """With fewer than two peers going the same way there is no reference, and nothing is judged."""
+    table = analyse.termination_check(make_dataset(_cycling_rows(n_cycles=2)))
+    assert table["v_limit"].isna().all()
+    assert table["reached"].all()
