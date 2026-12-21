@@ -211,3 +211,19 @@ def test_countable_area() -> None:
     )
     assert analyse._countable_area(frame).tolist() == [True, False, False]
     assert analyse._countable_area(pd.DataFrame(index=[0, 1])).tolist() == [True, True]
+
+
+def test_attribution_basis() -> None:
+    tracked = pd.DataFrame(
+        {
+            "cycle": [2, 2, 2, 3],
+            "area_in_window": [10.0, 5.0, 100.0, 7.0],
+            "amplitude_area": [10.0, 5.0, 100.0, 7.0],
+            "band_at_width_bound": [False, False, True, False],
+        }
+    )
+    assert analyse._attribution_basis(tracked, 2) == (15.0, 2)
+    assert analyse._attribution_basis(tracked, 9) == (15.0, 2)
+    area, cycle = analyse._attribution_basis(tracked.iloc[0:0], 2)
+    assert np.isnan(area)
+    assert cycle is None

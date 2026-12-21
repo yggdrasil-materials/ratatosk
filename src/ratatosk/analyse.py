@@ -833,20 +833,30 @@ def _countable_area(cd: pd.DataFrame) -> pd.Series:
     return keep
 
 
-def _attribution_basis(step_tracked, ref_cycle):
+def _attribution_basis(
+    step_tracked: pd.DataFrame, ref_cycle: int
+) -> tuple[float, int | None]:
     """
-    Fixed normalisation basis for capacity attribution: the summed fitted
-    area of every peak tracked at the reference cycle.
+    Fix the normalisation basis for capacity attribution: the summed countable area of every peak at the reference.
 
-    Using the reference cycle — the same baseline Module 5 uses for drift
-    and retention — keeps attribution consistent with those quantities and
-    makes the basis predictable and defensible across datasets rather than
-    chosen by a heuristic. By construction the stack is 100% at the
-    reference cycle and falls below it as capacity is lost. A feature
-    present in the reference cycle that then fades shows its band
-    collapsing, which is reported, not excluded.
+    Using the reference cycle — the same baseline tracking uses for drift and retention — keeps attribution consistent
+    with those quantities and makes the basis predictable and defensible across datasets rather than chosen by a
+    heuristic. By construction the stack is 100% at the reference cycle and falls below it as capacity is lost.
 
-    Returns (basis_area, basis_cycle).
+    Parameters
+    ----------
+    step_tracked : pd.DataFrame
+        One step's tracked components, with ``cycle`` and the area columns.
+    ref_cycle : int
+        The reference cycle.
+
+    Returns
+    -------
+    basis_area : float
+        The summed countable area; NaN without any tracked cycle.
+    basis_cycle : int | None
+        The cycle it was taken from: the reference, or the earliest tracked cycle where the reference has no tracked
+        peaks for this step; None without any.
     """
     cd = step_tracked[step_tracked["cycle"] == ref_cycle]
     if cd.empty:
