@@ -69,10 +69,7 @@ def _cell(
     profile = signal.classify_dqdv_profile(dataset.df)
     params = signal.auto_preprocess_params({"class": "broad"})
     params["dqdv_method"] = "histogram"
-    signals = {
-        key: signal.half_cycle_report(dataset, key[0], key[1], params, window=window)
-        for key in dataset.half_cycle_keys()
-    }
+    signals = preprocess.half_cycle_signals(dataset, params, window)
     preprocessed = preprocess.PreprocessResult(
         profile=profile,
         params=params,

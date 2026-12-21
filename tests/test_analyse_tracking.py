@@ -7,6 +7,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from builders import fit_result
 
 from ratatosk import analyse, detect
 
@@ -272,49 +273,6 @@ def test_normal_cdf() -> None:
     )
 
 
-def _fit(cycle: int, components: list[dict[str, float]]) -> dict[str, object]:
-    """
-    Build one half-cycle's fit result.
-
-    Parameters
-    ----------
-    cycle : int
-        Its cycle; the step is Charge.
-    components : list[dict[str, float]]
-        Each component's centre, sigma and area, in seed order.
-
-    Returns
-    -------
-    dict[str, object]
-        The fit result.
-    """
-    return {
-        "key": (cycle, "Charge"),
-        "success": True,
-        "r_squared": 0.99,
-        "v_min": 3.5,
-        "v_max": 4.2,
-        "sigma_max": 0.1,
-        "sigma_min": 0.001,
-        "components": [
-            {
-                "peak_index": i,
-                "centre": c["centre"],
-                "centre_stderr": 0.001,
-                "sigma": c["sigma"],
-                "amplitude_area": c["area"],
-                "amplitude_stderr": 0.01 * c["area"],
-                "area_in_window": c["area"],
-                "fwhm": 2.3548 * c["sigma"],
-                "band_at_width_bound": False,
-                "fraction_at_bound": False,
-                "component_kind": "peak",
-            }
-            for i, c in enumerate(components)
-        ],
-    }
-
-
 def test_parameters_frame() -> None:
     """One row per component, joined to the detected peak it was seeded from, with the window and reliability tests."""
     seeds = pd.DataFrame(
@@ -334,7 +292,7 @@ def test_parameters_frame() -> None:
         {"centre": 4.2, "sigma": 0.02, "area": 5.0},
     ]
     frame = analyse.parameters_frame(
-        [_fit(2, pair), _fit(3, pair), {"components": []}], detection
+        [fit_result(2, pair), fit_result(3, pair), {"components": []}], detection
     )
     assert len(frame) == 4
     assert frame["dataset"].unique().tolist() == ["cell"]
@@ -348,7 +306,7 @@ def test_parameters_frame() -> None:
 
     integrity = pd.DataFrame({"cycle": [2], "step": ["Charge"], "band": ["ANOMALOUS"]})
     flagged = analyse.parameters_frame(
-        [_fit(2, pair)], detection, name="other", integrity=integrity
+        [fit_result(2, pair)], detection, name="other", integrity=integrity
     )
     assert flagged["dataset"].unique().tolist() == ["other"]
     assert flagged["half_cycle_anomalous"].all()
@@ -676,7 +634,7 @@ def _tracking_inputs() -> tuple[pd.DataFrame, detect.Detection]:
         ]
         if cycle < 8:
             pair.append({"centre": 4.00, "sigma": 0.02, "area": 5.0})
-        fits.append(_fit(cycle, pair))
+        fits.append(fit_result(cycle, pair))
     return analyse.parameters_frame(fits, detection), detection
 
 
