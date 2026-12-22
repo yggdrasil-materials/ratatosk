@@ -9,7 +9,8 @@ files:
 | `mnc111` | `JQ_MNC111_3-4.5V_0.1C_B_08052026.xlsx`          | 278 mAh/g            |
 | `p3`     | `JQ-P3-NaNiMnO2-35_-2-4.2V-0.1C-A-20062025.xlsx` | 160 mAh/g            |
 
-The package must reproduce these exactly. Both `integrity_report.csv` files are byte-identical to the
+The package must reproduce these, numbers to within 1e-9 because the sums behind them round differently from one CPU
+to another, and everything else exactly. Both `integrity_report.csv` files are byte-identical to the
 `_cycle_integrity.csv` written by a full headless run of the notebook.
 
 | File                     | Contents                                                                                   |

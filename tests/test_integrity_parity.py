@@ -1,8 +1,12 @@
-"""Bit-for-bit parity of the cycle-integrity checks with the 1.9.0.75 notebook.
+"""Parity of the cycle-integrity checks with the 1.9.0.75 notebook.
 
 The notebook results in ``tests/resources/notebook/integrity`` were produced by the notebook's own code; see the
 ``README.md`` there. Both test files are checked: MNC111 (an export caught mid half-cycle) and P3 (anomalous
 half-cycles, charge beyond the theoretical capacity and a cell that dies at cycle 128).
+
+Numbers are compared to within ``ABSOLUTE_TOLERANCE``, as the preprocessing parity tests compare them, because the sums
+behind them round differently from one CPU to another. Everything else is compared exactly. Tables are compared as
+values read from CSV rather than as CSV text, which also keeps Windows line endings out of the comparison.
 """
 
 from __future__ import annotations
@@ -25,6 +29,8 @@ CELLS = {
     "mnc111": (XLS / "JQ_MNC111_3-4.5V_0.1C_B_08052026.xlsx", 278.0),
     "p3": (XLS / "JQ-P3-NaNiMnO2-35_-2-4.2V-0.1C-A-20062025.xlsx", 160.0),
 }
+RELATIVE_TOLERANCE = 0
+ABSOLUTE_TOLERANCE = 1e-9
 
 
 class Cell(NamedTuple):
@@ -61,42 +67,31 @@ def fixture_cells() -> dict[str, Cell]:
     return out
 
 
-def _csv(frame: pd.DataFrame) -> str:
+def _assert_matches_notebook(frame: pd.DataFrame, name: str, file: str) -> None:
     """
-    Write a frame as the notebook writes its CSVs.
+    Check a table against the notebook's CSV of it, numbers to within ``ABSOLUTE_TOLERANCE`` and the rest exactly.
+
+    Both are read as CSV, so the table is compared with what the notebook wrote rather than with how this platform
+    writes a CSV.
 
     Parameters
     ----------
     frame : pd.DataFrame
-        The frame.
-
-    Returns
-    -------
-    str
-        The CSV text.
-    """
-    buffer = _io.StringIO()
-    frame.to_csv(buffer, index=False)
-    return buffer.getvalue()
-
-
-def _notebook_csv(name: str, file: str) -> str:
-    """
-    Read a CSV of notebook results as text.
-
-    Parameters
-    ----------
+        The package's table.
     name : str
         Cell folder.
     file : str
-        File name.
-
-    Returns
-    -------
-    str
-        The CSV text.
+        File name of the notebook's table.
     """
-    return (NOTEBOOK_RESULTS / name / file).read_text(encoding="utf-8")
+    ours = pd.read_csv(_io.StringIO(frame.to_csv(index=False)))
+    notebook = pd.read_csv(NOTEBOOK_RESULTS / name / file)
+    pd.testing.assert_frame_equal(
+        ours,
+        notebook,
+        check_exact=False,
+        rtol=RELATIVE_TOLERANCE,
+        atol=ABSOLUTE_TOLERANCE,
+    )
 
 
 @pytest.mark.parametrize("name", CELLS)
@@ -110,7 +105,7 @@ def test_integrity_report(name: str, cells: dict[str, Cell]) -> None:
         verbose=True,
         theoretical_mAh_g=cell.theoretical,
     )
-    assert _csv(report) == _notebook_csv(name, "integrity_report.csv")
+    _assert_matches_notebook(report, name, "integrity_report.csv")
     for cycle, step, expected in zip(
         report["cycle"], report["step"], report["band"], strict=True
     ):
@@ -123,10 +118,12 @@ def test_termination(name: str, cells: dict[str, Cell]) -> None:
     """The termination check, early terminations and half-cycles in progress match the notebook's."""
     cell = cells[name]
     checked = analyse.termination_check(cell.dataset)
-    assert _csv(checked) == _notebook_csv(name, "termination_check.csv")
-    assert _csv(
-        analyse.early_terminations(cell.dataset, checked=checked)
-    ) == _notebook_csv(name, "early_terminations.csv")
+    _assert_matches_notebook(checked, name, "termination_check.csv")
+    _assert_matches_notebook(
+        analyse.early_terminations(cell.dataset, checked=checked),
+        name,
+        "early_terminations.csv",
+    )
     keys, reason = analyse.half_cycles_in_progress(cell.dataset, checked=checked)
     assert sorted([list(k) for k in keys]) == cell.notebook_results["in_progress"]
     assert reason == cell.notebook_results["in_progress_reason"]
@@ -160,6 +157,10 @@ def test_cell_integrity_verdict(name: str) -> None:
     for key, value in expected.items():
         if isinstance(value, float) and np.isnan(value):
             assert np.isnan(mine[key]), key
+        elif isinstance(value, float):
+            assert mine[key] == pytest.approx(
+                value, rel=RELATIVE_TOLERANCE, abs=ABSOLUTE_TOLERANCE
+            ), key
         else:
             assert mine[key] == value, key
 
@@ -170,11 +171,9 @@ def test_integrity_stage(name: str, cells: dict[str, Cell]) -> None:
     cell = cells[name]
     cell.dataset.theoretical_capacity.mah_g = cell.theoretical
     result = integrity.run(cell.dataset, cell.signals, cell.window)
-    assert _csv(result.report) == _notebook_csv(name, "integrity_report.csv")
-    assert _csv(result.termination) == _notebook_csv(name, "termination_check.csv")
-    assert _csv(result.early_terminations) == _notebook_csv(
-        name, "early_terminations.csv"
-    )
+    _assert_matches_notebook(result.report, name, "integrity_report.csv")
+    _assert_matches_notebook(result.termination, name, "termination_check.csv")
+    _assert_matches_notebook(result.early_terminations, name, "early_terminations.csv")
     assert (
         sorted([list(k) for k in result.in_progress])
         == cell.notebook_results["in_progress"]
