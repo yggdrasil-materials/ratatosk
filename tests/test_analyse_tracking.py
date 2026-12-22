@@ -33,6 +33,11 @@ def test_flag_reliable_peaks() -> None:
 
 
 def test_flag_reliable_peaks_without_columns() -> None:
+    """
+    Missing columns are not held against a component, and no components give no flags.
+
+    A symmetric peak at its width limit is still unreliable without a right-hand width column.
+    """
     assert analyse._flag_reliable_peaks(pd.DataFrame({"sigma": [0.02]})).tolist() == [
         True
     ]
@@ -43,6 +48,7 @@ def test_flag_reliable_peaks_without_columns() -> None:
 
 
 def test_coherent_net_change() -> None:
+    """The net change is measured between the medians at either end of the first run of cycles without a gap."""
     cycles = [1, 2, 3, 4, 5, 6, 10, 11]
     values = [10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 99.0, 99.0]
     net, start, end, first, last, n = analyse._coherent_net_change(cycles, values)
@@ -52,6 +58,7 @@ def test_coherent_net_change() -> None:
 
 
 def test_coherent_net_change_too_few() -> None:
+    """Too few finite points give no net change, while still reporting the cycles counted."""
     net, _start, _end, first, last, n = analyse._coherent_net_change(
         [1, 2, 3], [1.0, 2.0, np.nan]
     )
@@ -192,6 +199,7 @@ def test_auto_pair_peaks_constraints() -> None:
 
 
 def test_area() -> None:
+    """The area is the magnitude of the in-window area, or of the fitted area where that is missing."""
     frame = pd.DataFrame(
         {"area_in_window": [-2.0, np.nan], "amplitude_area": [3.0, 4.0]}
     )
@@ -203,6 +211,7 @@ def test_area() -> None:
 
 
 def test_countable_area() -> None:
+    """A component flagged as pinned at its width or as empty is not counted; without the flags, all are."""
     frame = pd.DataFrame(
         {
             "band_at_width_bound": [False, True, np.nan],
@@ -214,6 +223,7 @@ def test_countable_area() -> None:
 
 
 def test_attribution_basis() -> None:
+    """The basis is the countable area at the reference cycle, or the earliest tracked cycle without one."""
     tracked = pd.DataFrame(
         {
             "cycle": [2, 2, 2, 3],
@@ -230,6 +240,7 @@ def test_attribution_basis() -> None:
 
 
 def test_anomalous_half_cycles() -> None:
+    """Components of ANOMALOUS half-cycles are marked; without a usable integrity table, none are."""
     components = pd.DataFrame(
         {"cycle": [1, 1, 2], "step": ["Charge", "Discharge", "Charge"]}
     )
@@ -255,6 +266,7 @@ def test_anomalous_half_cycles() -> None:
 
 
 def test_normal_cdf() -> None:
+    """The standard normal distribution at a few known points."""
     assert np.allclose(
         analyse._normal_cdf([0.0, 1.0, -1.0]), [0.5, 0.841344746, 0.158655254]
     )
@@ -380,6 +392,7 @@ def _peak(**overrides: object) -> dict[str, object]:
 
 
 def test_tracking_counts() -> None:
+    """Discontinuities count as failures or transient losses, leaving out shoulders and ghosts."""
     tracking = analyse.Tracking(
         name="cell",
         summary={
@@ -397,6 +410,7 @@ def test_tracking_counts() -> None:
 
 
 def test_tracking_summary_text() -> None:
+    """The summary text gives the reference, the cautions and a line per peak with each of its notes."""
     tracking = analyse.Tracking(
         name="cell",
         reference_cycle=2,
@@ -448,6 +462,7 @@ def test_tracking_summary_text() -> None:
 
 
 def test_claim() -> None:
+    """Components are claimed one-to-one by the nearest peak within the window; one too far away is not claimed."""
     centres = np.array([3.70, 3.80, 3.71])
     assert analyse._claim(centres, [(1, 3.705), (2, 3.79)], [0, 1, 2], 0.02) == [
         (1, 0),
@@ -504,6 +519,7 @@ def test_assign_components_chained() -> None:
 
 
 def test_cycle_column() -> None:
+    """A column is found by its own name or with a cell prefix, but not when a combined table has it for several cells."""
     single = pd.DataFrame({"Cycle": [1], "Discharge_mAh_g": [150.0], "A_CE_%": [99.0]})
     assert analyse.cycle_column(single, ("Discharge_mAh_g",)) == "Discharge_mAh_g"
     assert analyse.cycle_column(single, iter(["Missing", "CE_%"])) == "A_CE_%"
@@ -592,6 +608,7 @@ def test_flag_low_fidelity() -> None:
 
 
 def test_flag_area_growth() -> None:
+    """Peaks whose area grew beyond the cell's capacity retention plus headroom are flagged, never ghosts."""
     tracking = analyse.Tracking(
         name="cell",
         summary={
@@ -618,6 +635,7 @@ def test_flag_area_growth() -> None:
 
 
 def test_component_kinds() -> None:
+    """A peak's fitted shapes are listed, the most common one named, and a mix of shapes reported."""
     tracked = pd.DataFrame({"component_kind": ["peak", "band", "peak", None, ""]})
     assert analyse._component_kinds(tracked) == ["peak", "band", "peak"]
     assert analyse._modal_kind(tracked) == "peak"
@@ -691,6 +709,7 @@ def test_track_peaks() -> None:
 
 
 def test_track_peaks_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """Peak tracking logs its summary with the window used."""
     components, detection = _tracking_inputs()
     analyse.track_peaks(components, detection, tolerance_mV=1.0)
     assert "[cell] : peak tracking" in caplog.text
@@ -698,6 +717,7 @@ def test_track_peaks_logged(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_track_peaks_nothing_to_track() -> None:
+    """Without reference peaks there is nothing to track."""
     components, detection = _tracking_inputs()
     detection.reference_peaks = {}
     tracking = analyse.track_peaks(components, detection, verbose=False)
@@ -706,6 +726,7 @@ def test_track_peaks_nothing_to_track() -> None:
 
 
 def test_delta_v_summary_text() -> None:
+    """Each couple's separation and polarisation trend are described, with its notes; no couples say so."""
     frame = pd.DataFrame(
         {"pair_label": ["3.75/3.70 V"], "pair_involves_truncated": [True]}
     )
@@ -802,6 +823,7 @@ def test_delta_v_anode(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_delta_v_nothing_tracked() -> None:
+    """Couples are still paired when nothing was tracked, but have no history."""
     tracking = _couple(2.0)
     tracking.tracked_df = pd.DataFrame()
     pairs = analyse.delta_v(tracking, verbose=False)
@@ -889,6 +911,7 @@ def test_capacity_attribution() -> None:
 
 
 def test_capacity_attribution_logged(caplog: pytest.LogCaptureFixture) -> None:
+    """The attribution logs what was withheld and why, and each peak's share of the basis."""
     tracking = _attributable()
     measured = {
         (2, "Charge"): (0.9, 1.0),
@@ -909,6 +932,7 @@ def test_capacity_attribution_logged(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_capacity_attribution_nothing_tracked() -> None:
+    """Nothing tracked gives no attribution."""
     tracking = _attributable()
     tracking.tracked_df = pd.DataFrame()
     assert not analyse.capacity_attribution(tracking, verbose=False)
@@ -982,6 +1006,7 @@ def _audited(cycles: int = 12) -> tuple[pd.DataFrame, detect.Detection]:
 
 
 def test_coherence_audit() -> None:
+    """Each peak's drift between consecutive cycles decides whether its trend is coherent, and too few cycles cannot."""
     components, detection = _audited()
     audit = analyse.coherence_audit(components, detection, verbose=False)
     assert audit["verdict"].tolist() == [

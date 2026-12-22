@@ -168,6 +168,7 @@ def _stages(
 
 
 def test_cycle_table(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """The cycle table has each cycle's delivered capacity and marks the unfinished last cycle incomplete."""
     table = tracking.cycle_table(make_dataset(_records()))
     assert table["Cycle"].tolist() == list(CYCLES)
     assert table["Discharge_mAh_g"].iloc[2] == pytest.approx(98.0)
@@ -182,6 +183,7 @@ def test_rate_protocol(make_dataset: Callable[..., classes.Dataset]) -> None:
 
 
 def test_tolerance_mv(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """The tracking window is the default unless the operator set another."""
     dataset = make_dataset(_records())
     assert dataset.parameters is not None
     assert tracking.tolerance_mv(dataset) == dataset.parameters.tracking_tolerance_mv
