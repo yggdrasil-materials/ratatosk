@@ -2,7 +2,11 @@
 
 The notebook results in ``tests/resources/notebook/quality`` were produced by the notebook's own code; see the
 ``README.md`` there. Checked for each test file: the half-cycles sampled, every closure interval, the integral fidelity
-of every half-cycle, and the two report blocks, from ``assessment.run`` called as the pipeline calls it. P3 fits 430 half-cycles first, so it runs only with the ``e2e`` marker.
+of every half-cycle, and the two report blocks, from ``assessment.run`` called as the pipeline calls it.
+
+Every test here runs only with the ``e2e`` marker, because the closure intervals come from fits, which reproduce
+exactly only on a machine whose arithmetic matches the one the notebook results were made on; see the ``README.md`` of
+the fitting results. Numbers are compared as ``parity`` compares them. P3 fits 430 half-cycles first.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ from typing import Any, NamedTuple
 import numpy as np
 import pandas as pd
 import pytest
+from parity import assert_close
 
 from ratatosk import (
     assessment,
@@ -33,7 +38,9 @@ CELLS = {
     "mnc111": (XLS / "JQ_MNC111_3-4.5V_0.1C_B_08052026.xlsx", 278.0),
     "p3": (XLS / "JQ-P3-NaNiMnO2-35_-2-4.2V-0.1C-A-20062025.xlsx", 160.0),
 }
-PARAMS = [pytest.param("mnc111"), pytest.param("p3", marks=pytest.mark.e2e)]
+PARAMS = list(CELLS)
+
+pytestmark = pytest.mark.e2e
 
 
 def _plain(value: Any) -> Any:
@@ -171,41 +178,25 @@ def _notebook(name: str) -> dict[str, Any]:
     )
 
 
-def _same(ours: object, notebook: object) -> bool:
-    """
-    Compare two JSON-shaped values exactly, NaN included.
-
-    Parameters
-    ----------
-    ours : object
-        The package's value.
-    notebook : object
-        The notebook's.
-
-    Returns
-    -------
-    bool
-        Whether they write the same JSON.
-    """
-    return json.dumps(ours, sort_keys=True) == json.dumps(notebook, sort_keys=True)
-
-
 @pytest.mark.parametrize("name", PARAMS)
 def test_closure(name: str, assessed: dict[str, Assessed]) -> None:
+    """The sampled half-cycles and their closure intervals match the notebook's Cell 10."""
     ours, notebook = _get(assessed, name), _notebook(name)
     assert notebook["closure_sample"] == quality.CLOSURE_SAMPLE_DEFAULT
     assert ours.sampled == notebook["sampled"]
-    assert _same(ours.closure, notebook["closure"])
+    assert_close(ours.closure, notebook["closure"], "closure")
 
 
 @pytest.mark.parametrize("name", PARAMS)
 def test_fidelity(name: str, assessed: dict[str, Assessed]) -> None:
+    """Every half-cycle's integral fidelity matches the notebook's."""
     ours, notebook = _get(assessed, name), _notebook(name)
-    assert _same(ours.fidelity, notebook["fidelity"])
+    assert_close(ours.fidelity, notebook["fidelity"], "fidelity")
 
 
 @pytest.mark.parametrize("name", PARAMS)
 def test_reports(name: str, assessed: dict[str, Assessed]) -> None:
+    """The closure and fidelity reports match the notebook's, word for word."""
     ours, notebook = _get(assessed, name), _notebook(name)
     assert ours.describe_partition == notebook["describe_partition"]
     assert ours.describe_fidelity == notebook["describe_fidelity"]

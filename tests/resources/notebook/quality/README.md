@@ -9,7 +9,9 @@ files:
 | `mnc111` | `JQ_MNC111_3-4.5V_0.1C_B_08052026.xlsx`          | 278 mAh/g            |
 | `p3`     | `JQ-P3-NaNiMnO2-35_-2-4.2V-0.1C-A-20062025.xlsx` | 160 mAh/g            |
 
-The package must reproduce these exactly.
+The package must reproduce these on a matching machine: they depend on the fits, which reproduce exactly only where
+the arithmetic matches the machine they were made on. See "Reproducing these" in `../fitting/README.md`; the tests
+that read them run only with the `e2e` marker.
 
 `quality.json` holds the closure sample size (`quality.CLOSURE_SAMPLE_DEFAULT`) and the half-cycles sampled from Cell 9's
 jobs, every closure interval from `quality.assess_closure`, the integral fidelity of every half-cycle with a curve, and
