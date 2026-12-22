@@ -1,0 +1,30 @@
+{
+ "last_useful_cycle": null,
+ "last_useful_reason": "never fell below 2.82 mAh/g for 3 cycles running",
+ "in_progress": [
+  [
+   17,
+   "Discharge"
+  ]
+ ],
+ "in_progress_reason": "cycle 17 Discharge ended at 3.4496 V, 450 mV short of the 3.0000 V cut-off that every other half-cycle going the same way reaches after 68% of a normal half-cycle's duration. It is the last half-cycle in the file, so the export was written while it was still running. Not a measurement yet: omitted from the fit, kept in every figure, and complete in the next export",
+ "theoretical_mAh_g": 278.0,
+ "cell_integrity_verdict": {
+  "verdict": "formation",
+  "n_flagged": 1,
+  "n_total": 34,
+  "first": 1,
+  "last": 1,
+  "span": 0,
+  "gaps": [],
+  "worst_ratio": 1.0221223021582733,
+  "worst_cycle": 1,
+  "steps": [
+   "Charge"
+  ],
+  "sentence": "1 cycle(s) were flagged on charge, all of them at or before cycle 1 and up to 1.02x the theoretical capacity (cycle 1). 1 of them is over the theoretical capacity by less than the 20% allowed for uncertainty in that capacity and in the electrode mass, so it is flagged here and not counted as passing more charge than the material can hold. Nothing was flagged after the cell settled, so this reads as formation rather than a fault.",
+  "n_over_theoretical": 1,
+  "n_over_theoretical_escalated": 0,
+  "n_over_theoretical_within_tolerance": 1
+ }
+}

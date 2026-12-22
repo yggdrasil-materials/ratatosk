@@ -1,0 +1,35 @@
+dataset,cycle,step,capacity,theoretical_mAh_g,capacity_ratio,over_theoretical,n_records,n_reversals,plateau_charge,cv_charge,parasitic_charge,parasitic_fraction,band,reason
+JQ_MNC111_3-4.5V_0.1C_B_08052026,1,Charge,284.15,278.0,1.0221223021582733,False,421,0,0.0,0.0,0.0,0.0,suspect,"284 mAh/g passed — 1.02x the theoretical 278 mAh/g. No charge went backwards away from a redox process, but more went in than the material can hold. Below the 1.2x at which this is called a fault, so it is flagged rather than escalated"
+JQ_MNC111_3-4.5V_0.1C_B_08052026,1,Discharge,148.77,278.0,0.5351438848920864,False,240,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,2,Charge,163.59,278.0,0.5884532374100719,False,245,1,0.0,0.47999999999998977,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,2,Discharge,143.03,278.0,0.5144964028776978,False,236,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,3,Charge,154.08,278.0,0.5542446043165468,False,234,1,0.0,0.46000000000000796,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,3,Discharge,139.25,278.0,0.5008992805755396,False,228,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,4,Charge,146.92,278.0,0.5284892086330935,False,226,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,4,Discharge,135.78,278.0,0.48841726618705034,False,226,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,5,Charge,140.75,278.0,0.5062949640287769,False,218,1,0.0,0.45000000000001705,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,5,Discharge,132.26,278.0,0.4757553956834532,False,222,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,6,Charge,135.68,278.0,0.48805755395683453,False,211,1,0.0,0.010000000000019327,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,6,Discharge,128.96,278.0,0.463884892086331,False,217,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,7,Charge,131.48,278.0,0.47294964028776976,False,205,2,0.0,0.8199999999999932,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,7,Discharge,125.81,278.0,0.45255395683453237,False,214,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,8,Charge,127.74,278.0,0.45949640287769783,False,202,1,0.0,0.46999999999999886,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,8,Discharge,122.75,278.0,0.44154676258992803,False,209,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,9,Charge,124.49,278.0,0.44780575539568346,False,197,1,0.0,0.3999999999999915,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,9,Discharge,120.07,278.0,0.4319064748201439,False,207,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,10,Charge,121.35,278.0,0.43651079136690646,False,193,1,0.0,0.5400000000000063,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,10,Discharge,117.12,278.0,0.421294964028777,False,204,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,11,Charge,118.06,278.0,0.42467625899280576,False,189,1,0.0,0.6300000000000097,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,11,Discharge,114.1,278.0,0.410431654676259,False,204,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,12,Charge,114.61,278.0,0.4122661870503597,False,186,3,0.0,1.1299999999999955,0.0,0.0,clean,"no charge passed backwards away from a redox process; 1.1 mAh/g did go backwards during 3 voltage reversal(s), on a plateau or at the voltage limit"
+JQ_MNC111_3-4.5V_0.1C_B_08052026,12,Discharge,110.48,278.0,0.39741007194244604,False,201,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,13,Charge,110.53,278.0,0.39758992805755394,False,180,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,13,Discharge,107.44,278.0,0.3864748201438849,False,198,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,14,Charge,107.19,278.0,0.38557553956834534,False,190,2,0.0,1.0700000000000074,0.0,0.0,clean,"no charge passed backwards away from a redox process; 1.1 mAh/g did go backwards during 2 voltage reversal(s), on a plateau or at the voltage limit"
+JQ_MNC111_3-4.5V_0.1C_B_08052026,14,Discharge,104.03,278.0,0.3742086330935252,False,197,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,15,Charge,103.71,278.0,0.3730575539568345,False,198,1,0.0,0.4300000000000068,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,15,Discharge,100.7,278.0,0.36223021582733816,False,196,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,16,Charge,100.3,278.0,0.3607913669064748,False,196,2,0.0,1.0699999999999932,0.0,0.0,clean,"no charge passed backwards away from a redox process; 1.1 mAh/g did go backwards during 2 voltage reversal(s), on a plateau or at the voltage limit"
+JQ_MNC111_3-4.5V_0.1C_B_08052026,16,Discharge,97.51,278.0,0.35075539568345326,False,193,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process
+JQ_MNC111_3-4.5V_0.1C_B_08052026,17,Charge,97.15,278.0,0.3494604316546763,False,194,2,0.0,1.0600000000000023,0.0,0.0,clean,"no charge passed backwards away from a redox process; 1.1 mAh/g did go backwards during 2 voltage reversal(s), on a plateau or at the voltage limit"
+JQ_MNC111_3-4.5V_0.1C_B_08052026,17,Discharge,76.4,278.0,0.2748201438848921,False,134,0,0.0,0.0,0.0,0.0,clean,no charge passed backwards away from a redox process

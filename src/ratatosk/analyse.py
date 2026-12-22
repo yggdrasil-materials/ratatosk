@@ -72,7 +72,7 @@ straight line, and `detect.choose_reference_cycle` can be handed the callable
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypedDict
 
 import numpy as np
 import pandas as pd
@@ -86,8 +86,15 @@ from scipy.special import erf
 from .quality import PARTITION_DETERMINED_BELOW, UNATTRIBUTED_QUALIFIED_ABOVE
 from .style import CAPACITY_COLUMN_ALIASES, bullet, entry, section, verdict
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+
+    from .classes import Dataset
+    from .signal import HalfCycleSignal
+
 __all__ = [
     "ATTRIBUTION_WITHHOLD_ABOVE",
+    "EARLY_TERMINATION_COLUMNS",
     "INTEGRAL_FIDELITY_CEILING",
     "PAIR_MAX_SEPARATION_MV",
     "PLATEAU_DQDV_FRACTION",
@@ -3054,59 +3061,145 @@ def coherence_audit(
 
 
 @dataclass
-class Integrity:
-    """What the charge that went backwards in one half-cycle was doing."""
+class Integrity:  # pylint: disable=invalid-name,too-many-instance-attributes
+    """
+    What the charge that went backwards in one half-cycle was doing.
+
+    Attributes
+    ----------
+    cycle : int
+        Cycle number.
+    step : str
+        Step label.
+    capacity : float
+        Capacity from the cycler's counter, in mAh/g.
+    n_records : int
+        Number of raw records in the half-cycle.
+    plateau_charge : float
+        Charge reversed on a two-phase plateau, in mAh/g.
+    cv_charge : float
+        Charge reversed at the voltage limit with the current tapering, in mAh/g.
+    parasitic_charge : float
+        Charge reversed at full current with no redox process to explain it, in mAh/g.
+    n_reversals : int
+        Number of reversals classified.
+    theoretical_mAh_g : float
+        Theoretical capacity of the material, or NaN if none was usable.
+    capacity_ratio : float
+        ``capacity / theoretical_mAh_g``.
+    over_theoretical_fraction : float
+        The threshold ACTUALLY USED, so the `over_theoretical` property and the banding cannot disagree. Reading the
+        module constant in the property while the banding read the argument let a half-cycle be simultaneously
+        not-ANOMALOUS and over_theoretical=True.
+    n_unknown_charge : int
+        Reversals that carry no charge figure because the capacity column is missing.
+    outside_window_charge : float
+        Charge reversed outside the analysed voltage window, in mAh/g.
+    band : str
+        ``clean``, ``suspect``, ``ANOMALOUS``, ``too few records`` or ``unknown``.
+    reason : str
+        Why the half-cycle is in its band.
+    """
 
     cycle: int
     step: str
     capacity: float
     n_records: int
-    plateau_charge: float = 0.0  # mAh/g, on a two-phase plateau
-    cv_charge: float = 0.0  # mAh/g, at the limit with current tapering
-    parasitic_charge: float = 0.0  # mAh/g, full current, no redox to explain it
+    plateau_charge: float = 0.0
+    cv_charge: float = 0.0
+    parasitic_charge: float = 0.0
     n_reversals: int = 0
     theoretical_mAh_g: float = float("nan")
-    capacity_ratio: float = float("nan")  # capacity / theoretical
-    # The threshold ACTUALLY USED, so the `over_theoretical` property and the
-    # banding cannot disagree. Reading the module constant in the property
-    # while the banding read the argument let a half-cycle be simultaneously
-    # not-ANOMALOUS and over_theoretical=True.
+    capacity_ratio: float = float("nan")
     over_theoretical_fraction: float = OVER_THEORETICAL_FRACTION
     n_unknown_charge: int = 0
-    outside_window_charge: float = 0.0  # mAh/g, reversed outside the window
+    outside_window_charge: float = 0.0
     band: str = "unknown"
     reason: str = ""
 
     @property
-    def over_theoretical(self):
-        return (
+    def over_theoretical(self) -> bool:
+        """
+        Whether more charge passed than the material can hold, beyond the tolerance.
+
+        Returns
+        -------
+        bool
+            True if ``capacity_ratio`` is finite and above ``over_theoretical_fraction``.
+        """
+        return bool(
             np.isfinite(self.capacity_ratio)
             and self.capacity_ratio > self.over_theoretical_fraction
         )
 
     @property
-    def parasitic_fraction(self):
+    def parasitic_fraction(self) -> float:
+        """
+        Parasitic charge as a fraction of this half-cycle's own capacity.
+
+        Returns
+        -------
+        float
+            ``parasitic_charge / capacity``, or NaN without a positive capacity.
+        """
         if not np.isfinite(self.capacity) or self.capacity <= 0:
             return np.nan
         return self.parasitic_charge / self.capacity
 
 
+class ClassifiedReversal(TypedDict):  # pylint: disable=invalid-name
+    """A `signal.Reversal`'s fields with where it sat on the curve and what it was, from `classify_reversals`."""
+
+    i0: int
+    i1: int
+    charge: float
+    v_start: float
+    v_end: float
+    span_mV: float
+    seconds: float
+    at_full_current: bool
+    n_records: int
+    voltage: float
+    dqdv_share: float
+    mechanism: str
+
+
 def classify_reversals(
-    sig, *, window, plateau_fraction=PLATEAU_DQDV_FRACTION, limit_tol_mV=LIMIT_TOL_MV
-):
+    sig: HalfCycleSignal,
+    *,
+    window: tuple[float, float],
+    plateau_fraction: float = PLATEAU_DQDV_FRACTION,
+    limit_tol_mV: float = LIMIT_TOL_MV,  # pylint: disable=invalid-name
+) -> list[ClassifiedReversal]:
     """
     Say what each reversal in one `signal.HalfCycleSignal` was.
 
-    Returns a list of dicts: the `Reversal` fields plus `mechanism` and the
-    |dQ/dV| there as a fraction of the half-cycle's own maximum.
+    The plateau test reads the CURVE, not a peak list — which is why integrity does not depend on detection, and why it
+    transfers between a chemistry with one sharp two-phase peak and one with six broad solid-solution features. A
+    peak-proximity test does not: with a 100 mV tolerance and six peaks across 1.4 V, almost every voltage counts as "at
+    a peak", and with the peaks' own half-maximum bands, LTO's plateau — which is many times wider than its peak's FWHM
+    — counts as parasitic in half its healthy half-cycles.
 
-    The plateau test reads the CURVE, not a peak list — which is why integrity
-    does not depend on detection, and why it transfers between a chemistry with
-    one sharp two-phase peak and one with six broad solid-solution features.
-    A peak-proximity test does not: with a 100 mV tolerance and six peaks across
-    1.4 V, almost every voltage counts as "at a peak", and with the peaks' own
-    half-maximum bands, LTO's plateau — which is many times wider than its
-    peak's FWHM — counts as parasitic in half its healthy half-cycles.
+    A reversal not at full current is a ``cv_hold`` at the voltage limit and a ``current_taper`` elsewhere. At full
+    current it is a ``cv_hold`` at the limit (tested first: a reversal at the cell's own cut-off is a hold whether or not
+    |dQ/dV| happens to be high there), a ``plateau`` where |dQ/dV| is at least ``plateau_fraction`` of the half-cycle's
+    maximum, ``outside_window`` where the curve has no sample near it, and ``parasitic`` otherwise.
+
+    Parameters
+    ----------
+    sig : HalfCycleSignal
+        One half-cycle's curve and reversals.
+    window : tuple[float, float]
+        The dataset-wide voltage window the curve was computed on.
+    plateau_fraction : float
+        Share of the curve's maximum |dQ/dV| at or above which a reversal is on a plateau.
+    limit_tol_mV : float
+        Distance in mV from either end of the window that counts as at the voltage limit.
+
+    Returns
+    -------
+    list[ClassifiedReversal]
+        One entry per reversal; empty if there is no curve, no reversal or no positive |dQ/dV|.
     """
     if sig.voltage.size == 0 or not sig.reversals:
         return []
@@ -3127,7 +3220,7 @@ def classify_reversals(
     _dv = _dv[_dv > 0]
     _reach = 5.0 * float(np.median(_dv)) if _dv.size else np.inf
 
-    out = []
+    out: list[ClassifiedReversal] = []
     for r in sig.reversals:
         mid = 0.5 * (r.v_start + r.v_end)
         j = int(np.argmin(np.abs(sig.voltage - mid)))
@@ -3137,10 +3230,6 @@ def classify_reversals(
         if not r.at_full_current:
             mech = "cv_hold" if at_limit else "current_taper"
         elif at_limit:
-            # Tested BEFORE the plateau share. A reversal at the cell's own
-            # cut-off is a hold whether or not |dQ/dV| happens to be high
-            # there; calling it a plateau misattributed the charge at the
-            # one voltage where the protocol explains it.
             mech = "cv_hold"
         elif np.isfinite(share) and share >= plateau_fraction:
             mech = "plateau"
@@ -3150,61 +3239,76 @@ def classify_reversals(
         else:
             mech = "parasitic"
         out.append(
-            dict(
-                i0=r.i0,
-                i1=r.i1,
-                charge=r.charge,
-                v_start=r.v_start,
-                v_end=r.v_end,
-                span_mV=r.span_mV,
-                seconds=r.seconds,
-                at_full_current=r.at_full_current,
-                n_records=r.n_records,
-                voltage=mid,
-                dqdv_share=share,
-                mechanism=mech,
-            )
+            {
+                "i0": r.i0,
+                "i1": r.i1,
+                "charge": r.charge,
+                "v_start": r.v_start,
+                "v_end": r.v_end,
+                "span_mV": r.span_mV,
+                "seconds": r.seconds,
+                "at_full_current": r.at_full_current,
+                "n_records": r.n_records,
+                "voltage": mid,
+                "dqdv_share": share,
+                "mechanism": mech,
+            }
         )
     return out
 
 
-def half_cycle_integrity(
-    sig,
+def half_cycle_integrity(  # pylint: disable=too-many-arguments,too-many-branches
+    sig: HalfCycleSignal,
     *,
-    window,
-    plateau_fraction=PLATEAU_DQDV_FRACTION,
-    limit_tol_mV=LIMIT_TOL_MV,
-    anomalous_fraction=PARASITIC_ANOMALOUS_FRACTION,
-    min_records=INTEGRITY_MIN_RECORDS,
-    theoretical_mAh_g=None,
-    over_theoretical=OVER_THEORETICAL_FRACTION,
-):
+    window: tuple[float, float],
+    plateau_fraction: float = PLATEAU_DQDV_FRACTION,
+    limit_tol_mV: float = LIMIT_TOL_MV,  # pylint: disable=invalid-name
+    anomalous_fraction: float = PARASITIC_ANOMALOUS_FRACTION,
+    min_records: int = INTEGRITY_MIN_RECORDS,
+    theoretical_mAh_g: float | str | None = None,  # pylint: disable=invalid-name
+    over_theoretical: float = OVER_THEORETICAL_FRACTION,
+) -> Integrity:
     """
-    One half-cycle's band, from the charge it could not account for.
+    Band one half-cycle from the charge it could not account for.
 
-    Two independent tests, and either can condemn a half-cycle:
+    Two independent tests, and either can condemn a half-cycle: the CURVE (where the reversed charge sat — plateau,
+    hold, or nothing that accounts for it) and the TOTAL (whether more charge passed than the material can hold). The
+    second needs no dQ/dV at all and catches what the first cannot: a half-cycle can put its charge somewhere that looks
+    like a redox plateau and still be passing four times the theoretical capacity.
 
-      the CURVE       where the reversed charge sat — plateau, hold, or
-                      nothing that accounts for it
-      the TOTAL       whether more charge passed than the material can hold
+    The bands are ``clean`` (no charge passed backwards away from a redox process), ``suspect`` (some did, but under
+    ``anomalous_fraction`` of this half-cycle's own capacity, or the capacity exceeds the theoretical one within the
+    tolerance), ``ANOMALOUS`` (at or above it, or beyond the tolerance), ``too few records`` (the half-cycle is too
+    short to read — NOT the same as clean, and ``detect.SOUND_BANDS`` excludes it for that reason) and ``unknown`` (no
+    charge figure to judge by).
 
-    The second needs no dQ/dV at all and catches what the first cannot: a
-    half-cycle can put its charge somewhere that looks like a redox plateau
-    and still be passing four times the theoretical capacity.
+    Every comparison is against this half-cycle itself. The two thresholds 1.8.x tried — ``f_wrong_sign`` and
+    ``f_voltage_backwards`` — were set on a pooled distribution and transferred neither between the three cells of one
+    triplicate nor between chemistries. A fraction of a half-cycle's own capacity cannot fail that way.
 
-    clean            no charge passed backwards away from a redox process
-    suspect          some did, but under `anomalous_fraction` of this
-                     half-cycle's own capacity
-    ANOMALOUS        at or above it
-    too few records  the half-cycle is too short to read. NOT the same as
-                     clean, and `detect.SOUND_BANDS` excludes it for that
-                     reason: it means we could not tell.
+    Parameters
+    ----------
+    sig : HalfCycleSignal
+        One half-cycle's curve and reversals.
+    window : tuple[float, float]
+        The dataset-wide voltage window the curve was computed on.
+    plateau_fraction : float
+        Passed to `classify_reversals`.
+    limit_tol_mV : float
+        Passed to `classify_reversals`.
+    anomalous_fraction : float
+        Parasitic share of the half-cycle's capacity at or above which it is ANOMALOUS.
+    min_records : int
+        Fewest raw records a half-cycle needs to be read.
+    theoretical_mAh_g : float | str | None
+        Theoretical capacity of the material; anything not a positive number disables the over-theoretical test.
+    over_theoretical : float
+        Multiple of the theoretical capacity above which a half-cycle is ANOMALOUS whatever its curve.
 
-    Every comparison is against this half-cycle itself. The two thresholds
-    1.8.x tried — `f_wrong_sign` and `f_voltage_backwards` — were set on a
-    pooled distribution and transferred neither between the three cells of one
-    triplicate nor between chemistries. A fraction of a half-cycle's own
-    capacity cannot fail that way.
+    Returns
+    -------
+    Integrity
+        The half-cycle's charges, band and reason.
     """
     g = Integrity(
         cycle=int(sig.cycle),
@@ -3249,12 +3353,10 @@ def half_cycle_integrity(
     # --- the total, against what the material can hold --------------------
     # `if theoretical_mAh_g` turned 0.0 into NaN, and NaN disables the
     # over-theoretical guard completely — `x > 1.2 * nan` is False for every
-    # x. Cell 2 now rejects a non-positive capacity on the declarative path;
-    # this closes the same hole on the interactive one, where a typed 0 could
-    # still get through. An unusable value is NaN either way, but it is now
-    # NaN because it was unusable, not because it was falsy.
+    # x. An unusable value is NaN either way, but it is now NaN because it was
+    # unusable, not because it was falsy.
     try:
-        _theo = float(theoretical_mAh_g)
+        _theo = np.nan if theoretical_mAh_g is None else float(theoretical_mAh_g)
     except TypeError, ValueError:
         _theo = np.nan
     g.theoretical_mAh_g = _theo if np.isfinite(_theo) and _theo > 0 else np.nan
@@ -3296,11 +3398,7 @@ def half_cycle_integrity(
         # OVER THEORETICAL IS NOT CLEAN, even under the escalation threshold.
         # `over_theoretical` is 1.2, a tolerance for the uncertainty in the
         # active mass and in the quoted theoretical capacity — not a licence
-        # to pass 1.0-1.2x and be called clean. NNM cell A cycle 9 passed
-        # 1.069x with ten voltage reversals and 25.6 mAh/g going backwards
-        # onto a plateau, and was reported as "no charge passed backwards
-        # away from a redox process": a sentence its own `plateau_charge`
-        # column contradicts.
+        # to pass 1.0-1.2x and be called clean.
         g.band = "suspect"
         g.reason = (
             f"{g.capacity:.0f} mAh/g passed — {g.capacity_ratio:.2f}x "
@@ -3320,12 +3418,10 @@ def half_cycle_integrity(
         )
     elif g.parasitic_charge <= 0:
         g.band = "clean"
-        # SAY WHAT WAS FOUND, not only what was not. The old sentence was
-        # true and read as "nothing happened here" on half-cycles carrying
-        # tens of mAh/g backwards on a plateau. Where a plateau is expected
-        # physics that is fine; whether it IS expected depends on the
-        # mechanism, which is decided two cells later — so this states the
-        # measurement and leaves the reading to the page that knows.
+        # SAY WHAT WAS FOUND, not only what was not. Whether a plateau is
+        # expected depends on the mechanism, which is decided two cells later
+        # — so this states the measurement and leaves the reading to the page
+        # that knows.
         _back = g.plateau_charge + g.cv_charge
         g.reason = (
             "no charge passed backwards away from a redox process"
@@ -3367,63 +3463,97 @@ RECURRENCE_MIN_SPAN_FRACTION = 0.5  # of the cycles analysed
 RECURRENCE_FORMATION_CYCLES = 5  # "early" if it is all inside this
 
 
-def cell_integrity_verdict(integrity, *, reference_cycle=None, n_cycles=None):
+class CellVerdict(TypedDict, total=False):
     """
-    One verdict for the CELL, from the per-half-cycle integrity table.
+    One verdict for a cell, from `cell_integrity_verdict`.
 
-    Returns a dict with `verdict` (one of "sound", "formation", "isolated",
-    "recurring"), the numbers behind it, and `sentence` — the thing a person
-    should be told. Never raises on an empty or partial table.
+    The ``n_over_theoretical`` keys are present once the integrity table has been read.
+    """
+
+    verdict: str
+    n_flagged: int
+    n_total: int
+    first: int | None
+    last: int | None
+    span: int
+    gaps: tuple[int, ...]
+    worst_ratio: float
+    worst_cycle: int | None
+    steps: tuple[str, ...]
+    sentence: str
+    n_over_theoretical: int
+    n_over_theoretical_escalated: int
+    n_over_theoretical_within_tolerance: int
+
+
+def cell_integrity_verdict(  # pylint: disable=too-many-locals,too-many-statements
+    integrity: pd.DataFrame | None,
+    *,
+    reference_cycle: int | None = None,
+    n_cycles: int | None = None,
+) -> CellVerdict:
+    """
+    Give one verdict for the CELL, from the per-half-cycle integrity table.
+
+    Three cases have to be told apart, and the table holds everything needed to do it: ``formation`` (flagged cycles
+    all early, none after the cell settled), ``isolated`` (one or two, scattered, no pattern) and ``recurring`` (enough
+    of them, spread across the life of the cell); ``clustered`` is a pattern that stopped. ``sound`` means nothing was
+    flagged and ``unknown`` that the table could not be read — never a false all-clear.
+
+    A half-cycle is FLAGGED if it is ANOMALOUS or passed any charge beyond the theoretical capacity (``capacity_ratio >
+    1.0``). That is deliberately lower than ``OVER_THEORETICAL_FRACTION``, at which a half-cycle is escalated, and the
+    sentence says how many were flagged within that tolerance.
+
+    Parameters
+    ----------
+    integrity : pd.DataFrame | None
+        The table from `integrity_report`, with at least ``band`` and ``cycle``.
+    reference_cycle : int | None
+        Last cycle counted as formation; ``RECURRENCE_FORMATION_CYCLES`` when None.
+    n_cycles : int | None
+        Cycles in the record; the highest cycle in the table when None.
+
+    Returns
+    -------
+    CellVerdict
+        The ``verdict``, the numbers behind it, and ``sentence`` — the thing a person should be told. Never raises on
+        an empty or partial table.
     """
     # "UNKNOWN" IS THE DEFAULT, NOT "SOUND". A table this cannot read must not
-    # come back looking like a clean cell: the first version returned "sound"
-    # for an absent or malformed table, and the page rendered nothing for
-    # "sound", so a failure to assess and a cell with nothing wrong produced
-    # the same silence. That is the shape of a false all-clear.
-    out = dict(
-        verdict="unknown",
-        n_flagged=0,
-        n_total=0,
-        first=None,
-        last=None,
-        span=0,
-        gaps=(),
-        worst_ratio=np.nan,
-        worst_cycle=None,
-        steps=(),
-        sentence="There is no cycle-integrity table for this dataset, "
+    # come back looking like a clean cell.
+    out: CellVerdict = {
+        "verdict": "unknown",
+        "n_flagged": 0,
+        "n_total": 0,
+        "first": None,
+        "last": None,
+        "span": 0,
+        "gaps": (),
+        "worst_ratio": np.nan,
+        "worst_cycle": None,
+        "steps": (),
+        "sentence": "There is no cycle-integrity table for this dataset, "
         "so whether its cycles are sound has not been "
         "assessed. That is not the same as nothing being "
         "wrong.",
-    )
+    }
     if integrity is None or getattr(integrity, "empty", True):
         return out
     d = integrity.copy()
     if "band" not in d or "cycle" not in d:
         out["sentence"] = (
-            "the cycle-integrity table is missing the columns "
-            "this reads, so it could not be assessed"
+            "the cycle-integrity table is missing the columns this reads, so it could not be assessed"
         )
         return out
     out["n_total"] = len(d)
-    # FLAGGED means the run itself said something was wrong here — the bands
-    # it escalates on, plus anything over theoretical, which is the physical
-    # impossibility and is not always escalated (see `classify_integrity`).
     # TWO THRESHOLDS, DELIBERATELY, AND THE SENTENCE MUST SAY WHICH IT USED.
     # This tripwire is `capacity_ratio > 1.0` — any charge at all beyond what
     # the material can hold — while `Integrity.over_theoretical`, and the
     # report finding built on it, escalate only past
-    # `OVER_THEORETICAL_FRACTION` (1.2), a tolerance for the uncertainty in the
-    # theoretical capacity and in the electrode mass. Both are wanted, and
-    # `test_cell_verdict` pins this one at 1.0. What was wrong was that one
-    # page carried both lists under the same words: NNM cell A read "4
-    # half-cycle(s) passed more charge than the material can hold ... Cycles:
-    # 1, 13, 19, 69" three findings above "5 cycles were flagged on charge —
-    # 1, 13, 19, 26, 69", and nothing reconciled them. Cycle 26 was at 1.026x:
-    # over one, inside the tolerance. The counts are separated below so the
+    # `OVER_THEORETICAL_FRACTION` (1.2). The counts are separated below so the
     # sentence can name the difference instead of hiding it.
     _ratio = (
-        pd.to_numeric(d.get("capacity_ratio"), errors="coerce")
+        pd.to_numeric(d["capacity_ratio"], errors="coerce")
         if "capacity_ratio" in d
         else pd.Series(np.nan, index=d.index)
     )
@@ -3450,30 +3580,32 @@ def cell_integrity_verdict(integrity, *, reference_cycle=None, n_cycles=None):
     )
     out["first"], out["last"] = cyc[0], cyc[-1]
     out["span"] = cyc[-1] - cyc[0]
-    out["gaps"] = tuple(np.diff(cyc).tolist())
-    out["steps"] = tuple(sorted(set(f["step"].astype(str))))
+    gaps: tuple[int, ...] = tuple(int(g) for g in np.diff(cyc))
+    out["gaps"] = gaps
+    steps: tuple[str, ...] = tuple(sorted(set(f["step"].astype(str))))
+    out["steps"] = steps
+    worst_ratio = np.nan
     if "capacity_ratio" in f:
         _r = pd.to_numeric(f["capacity_ratio"], errors="coerce")
         if _r.notna().any():
-            out["worst_ratio"] = float(_r.max())
-            out["worst_cycle"] = int(f.loc[_r.idxmax(), "cycle"])
+            worst_ratio = float(_r.max())
+            out["worst_ratio"] = worst_ratio
+            # Position of the first maximum, NaN skipped, exactly as `idxmax` picks it.
+            out["worst_cycle"] = int(
+                f["cycle"].to_numpy()[int(np.nanargmax(_r.to_numpy(dtype=float)))]
+            )
     _n = int(n_cycles or (pd.to_numeric(d["cycle"], errors="coerce").max() or 0))
     _ref = int(reference_cycle or RECURRENCE_FORMATION_CYCLES)
     _late = [c for c in cyc if c > max(_ref, RECURRENCE_FORMATION_CYCLES)]
-    # TWO DECIMALS, BECAUSE THE GATE IS AT THE SECOND ONE. This clause exists
-    # only where `worst_ratio > 1.0`, and at one decimal place a cycle flagged
-    # at 1.0265x printed as "up to 1.0x the theoretical capacity" — a sentence
-    # that says nothing exceeded theoretical, inside a sentence about a
-    # half-cycle that did.
+    # TWO DECIMALS, BECAUSE THE GATE IS AT THE SECOND ONE: at one decimal place
+    # a cycle flagged at 1.0265x printed as "up to 1.0x the theoretical
+    # capacity", a sentence that says nothing exceeded theoretical.
     _worst = (
-        f" and up to {out['worst_ratio']:.2f}x the theoretical capacity"
-        f" (cycle {out['worst_cycle']})"
-        if np.isfinite(out["worst_ratio"]) and out["worst_ratio"] > 1.0
+        f" and up to {worst_ratio:.2f}x the theoretical capacity (cycle {out['worst_cycle']})"
+        if np.isfinite(worst_ratio) and worst_ratio > 1.0
         else ""
     )
-    _where = (
-        f" on {' and '.join(s.lower() for s in out['steps'])}" if out["steps"] else ""
-    )
+    _where = f" on {' and '.join(s.lower() for s in steps)}" if steps else ""
     # WHY THIS LIST IS LONGER THAN THE ONE ABOVE IT. Said here rather than left
     # for the reader to work out from two sets of cycle numbers.
     _tol_n = int(out.get("n_over_theoretical_within_tolerance") or 0)
@@ -3502,7 +3634,7 @@ def cell_integrity_verdict(integrity, *, reference_cycle=None, n_cycles=None):
 
     _long = _n and out["span"] >= RECURRENCE_MIN_SPAN_FRACTION * _n
     if len(cyc) >= RECURRENCE_MIN_EVENTS and _long:
-        _gap = int(np.median(out["gaps"])) if out["gaps"] else 0
+        _gap = int(np.median(gaps)) if gaps else 0
         out["verdict"] = "recurring"
         out["sentence"] = (
             f"{len(cyc)} of {_n} cycles were flagged{_where}, from cycle "
@@ -3517,14 +3649,12 @@ def cell_integrity_verdict(integrity, *, reference_cycle=None, n_cycles=None):
         )
         return out
 
-    # THREE OR MORE EVENTS IS A PATTERN EVEN IF IT STOPPED. NNM cell B was
-    # flagged at cycles 1, 12, 16, 20 and 25 on a record running to 67 —
-    # "too few to call a pattern" was plainly the wrong sentence for that. A
-    # run of events that ends is its own finding, and often a more interesting
-    # one than a fault that simply continues.
+    # THREE OR MORE EVENTS IS A PATTERN EVEN IF IT STOPPED. A run of events
+    # that ends is its own finding, and often a more interesting one than a
+    # fault that simply continues.
     _list = ", ".join(str(c) for c in cyc[:8]) + (" ..." if len(cyc) > 8 else "")
     if len(cyc) >= RECURRENCE_MIN_EVENTS:
-        _gap = int(np.median(out["gaps"])) if out["gaps"] else 0
+        _gap = int(np.median(gaps)) if gaps else 0
         out["verdict"] = "clustered"
         out["sentence"] = (
             f"{len(cyc)} cycles were flagged{_where} — {_list} — every "
@@ -3553,22 +3683,38 @@ def cell_integrity_verdict(integrity, *, reference_cycle=None, n_cycles=None):
 
 
 def last_useful_cycle(
-    capacities, *, fraction=DEAD_CELL_CAPACITY_FRACTION, run=DEAD_CELL_RUN
-):
+    capacities: Mapping[tuple[int, str], float],
+    *,
+    fraction: float = DEAD_CELL_CAPACITY_FRACTION,
+    run: int = DEAD_CELL_RUN,
+) -> tuple[int | None, str]:
     """
-    The last cycle before the cell stopped delivering, and why.
+    Find the last cycle before the cell stopped delivering, and why.
 
-    `capacities` is `{(cycle, step): mAh/g}` — `Dataset.capacity` for every
-    half-cycle, or the `capacity` column of an integrity report.
+    This exists to stop the FIT, not the plots. Fitting pseudo-Voigt components to a flat line consumes most of a run's
+    time and every one of those fits is discarded downstream as unreliable — but the heatmaps and the waterfall should
+    still show the whole record, because the cell going flat at cycle 130 is exactly what the reader needs to see.
 
-    Returns `(cycle, reason)`. `cycle` is None when the cell never dies, which
-    is the common case and must not be confused with dying at cycle 0.
+    The cell is dead once its discharge capacity stays below ``fraction`` of its 90th-percentile discharge capacity —
+    what it delivered WHEN IT WAS WORKING, unmoved by how much dead record follows — for ``run`` consecutive cycles.
 
-    This exists to stop the FIT, not the plots. Fitting pseudo-Voigt components
-    to a flat line consumes most of a run's time and every one of those fits is
-    discarded downstream as unreliable — but the heatmaps and the waterfall
-    should still show the whole record, because the cell going flat at cycle
-    130 is exactly what the reader needs to see.
+    Parameters
+    ----------
+    capacities : Mapping[tuple[int, str], float]
+        Capacity in mAh/g keyed by ``(cycle, step)`` — ``HalfCycleSignal.capacity`` for every half-cycle, or the
+        ``capacity`` column of an integrity report. Only discharge steps are read.
+    fraction : float
+        Share of the working capacity below which a cycle is dead.
+    run : int
+        Consecutive dead cycles that mean the cell has died.
+
+    Returns
+    -------
+    cycle : int | None
+        The last cycle before the cell died; the first cycle itself if it was dead from the start. None when the cell
+        never dies, which is the common case and must not be confused with dying at cycle 0.
+    reason : str
+        Why.
     """
     disc = {
         int(c): v
@@ -3578,12 +3724,6 @@ def last_useful_cycle(
     if len(disc) < run + 1:
         return None, "too few cycles to judge"
     cycles = sorted(disc)
-    # The 90th percentile, NOT the median. On P3 cell B the cell dies at cycle
-    # 67 and the record runs to 220, so 153 of its 220 cycles are dead and the
-    # median discharge capacity is 0.04 mAh/g — a floor of 2% of that is zero
-    # and the test never fires. The 90th percentile asks what this cell
-    # delivered WHEN IT WAS WORKING, which is 78.6 mAh/g, and is unmoved by how
-    # much dead record follows.
     ref = float(np.percentile([disc[c] for c in cycles], 90))
     if not np.isfinite(ref) or ref <= 0:
         return None, "no usable reference capacity"
@@ -3596,11 +3736,8 @@ def last_useful_cycle(
                 first = cycles[i - dead + 1]
                 # A cell that is dead from its FIRST cycle has no earlier
                 # cycle to fit, but returning None there means "never dies"
-                # to every caller — including the notebook, which tests the
-                # value for truthiness — so the 220 flat cycles this
-                # function exists to skip were fitted after all. Return the
-                # first cycle itself: one cycle is fitted, not all of them,
-                # and the reason says what happened.
+                # to every caller. Return the first cycle itself: one cycle is
+                # fitted, not all of them, and the reason says what happened.
                 prev = (
                     cycles[cycles.index(first) - 1] if first != cycles[0] else cycles[0]
                 )
@@ -3662,8 +3799,50 @@ STEP_END_REASON_COLUMNS = (
 _TIME_COLUMNS = ("Time", "Cumulative Time", "Test Time", "Total Time")
 
 
-def _to_seconds(series):
-    """A cycler time column as float seconds. NaN where it cannot be read."""
+def _clock_to_seconds(value: object) -> float:
+    """
+    Parse one ``[D-]HH:MM:SS`` time, which pandas does not parse, as seconds.
+
+    Parameters
+    ----------
+    value : object
+        The time; missing leading fields are taken as zero.
+
+    Returns
+    -------
+    float
+        Seconds, or NaN if it cannot be read.
+    """
+    try:
+        t = str(value).strip()
+        days = 0
+        if "-" in t:
+            d, t = t.split("-", 1)
+            days = int(d)
+        parts = [float(q) for q in t.split(":")]
+        while len(parts) < 3:
+            parts.insert(0, 0.0)
+        return days * 86400.0 + parts[0] * 3600.0 + parts[1] * 60.0 + parts[2]
+    except ValueError, IndexError:
+        return np.nan
+
+
+def _to_seconds(series: pd.Series | Sequence[Any]) -> pd.Series:
+    """
+    Read a cycler time column as float seconds.
+
+    Numeric columns are taken as seconds already; text is parsed as a timedelta, or failing that as ``D-HH:MM:SS``.
+
+    Parameters
+    ----------
+    series : pd.Series | Sequence[Any]
+        The time column.
+
+    Returns
+    -------
+    pd.Series
+        Seconds; NaN where a value cannot be read.
+    """
     s = pd.Series(series)
     if s.empty:
         return s.astype(float)
@@ -3672,43 +3851,50 @@ def _to_seconds(series):
     td = pd.to_timedelta(s, errors="coerce")
     if td.notna().any():
         return td.dt.total_seconds()
-
-    # "D-HH:MM:SS", which pandas does not parse.
-    def _one(x):
-        try:
-            t = str(x).strip()
-            days = 0
-            if "-" in t:
-                d, t = t.split("-", 1)
-                days = int(d)
-            parts = [float(q) for q in t.split(":")]
-            while len(parts) < 3:
-                parts.insert(0, 0.0)
-            return days * 86400.0 + parts[0] * 3600.0 + parts[1] * 60.0 + parts[2]
-        except Exception:  # noqa: BLE001
-            return np.nan
-
-    return s.map(_one).astype(float)
+    return s.map(_clock_to_seconds).astype(float)
 
 
-def _half_cycle_seconds(frame):
-    """Elapsed time of one half-cycle, in seconds. NaN if no time column."""
+def _half_cycle_seconds(frame: pd.DataFrame) -> float:
+    """
+    Calculate the elapsed time of one half-cycle.
+
+    ``Time`` restarts at each step, so its maximum IS the duration; a cumulative column needs the span. Both are covered
+    by taking the larger of the two. The first of ``_TIME_COLUMNS`` with at least two readable values is used.
+
+    Parameters
+    ----------
+    frame : pd.DataFrame
+        One half-cycle's records.
+
+    Returns
+    -------
+    float
+        Duration in seconds; NaN if there is no usable time column.
+    """
     for col in _TIME_COLUMNS:
         if col not in frame.columns:
             continue
         t = _to_seconds(frame[col]).dropna()
         if t.size < 2:
             continue
-        # `Time` restarts at each step, so its maximum IS the duration;
-        # a cumulative column needs the span. Both are covered by taking
-        # the larger of the two, which for a resetting column is the max
-        # and for a cumulative one is the span.
         return float(max(t.max(), t.max() - t.min()))
     return np.nan
 
 
-def _step_end_reason(frame):
-    """The cycler's own termination reason for this step, if it wrote one."""
+def _step_end_reason(frame: pd.DataFrame) -> str:
+    """
+    Read the cycler's own termination reason for a step, if it wrote one.
+
+    Parameters
+    ----------
+    frame : pd.DataFrame
+        One half-cycle's records; the first of ``STEP_END_REASON_COLUMNS`` present is read.
+
+    Returns
+    -------
+    str
+        The last non-empty reason in the step, or ``""``.
+    """
     for col in STEP_END_REASON_COLUMNS:
         if col in frame.columns:
             v = frame[col].dropna()
@@ -3720,184 +3906,188 @@ def _step_end_reason(frame):
 
 
 # ns-rse 2026-10-27 - Need to move TERMINATION_TOL_MV and TERMINATION_TOL_SPREADS into configuration
-def termination_check(dataset, *, tol_mv=None) -> pd.DataFrame:
+def termination_check(  # pylint: disable=too-many-locals
+    dataset: Dataset, *, tol_mv: float | None = None
+) -> pd.DataFrame:
     """
-    Which half-cycles ended before reaching their cut-off voltage, and how far short.
+    Find which half-cycles ended before reaching their cut-off voltage, and how far short.
 
-    Returns a DataFrame: cycle, step, direction, v_end, v_limit, short_mV,
-    reached, is_last.
+    A galvanostatic half-cycle ENDS ON VOLTAGE — the cycler drives until the cut-off and then turns round — so "did it
+    reach the limit" is the direct question, asked of the quantity the instrument actually terminates on. Capacity is a
+    poor proxy for it: on the LTO triplicate an 80%-of-the-previous rule separated a truncated half-cycle from a
+    complete one by five percentage points. On voltage the same two cases are 341 mV apart.
 
-    A galvanostatic half-cycle ENDS ON VOLTAGE — the cycler drives until the
-    cut-off and then turns round — so "did it reach the limit" is the direct
-    question, asked of the quantity the instrument actually terminates on.
-    Capacity is a poor proxy for it: a cell genuinely fading, or one caught
-    four fifths of the way through, is indistinguishable by capacity from a
-    finished half-cycle, and on this very triplicate an 80%-of-the-previous
-    rule separated a truncated half-cycle from a complete one by five
-    percentage points. On voltage the same two cases are 341 mV apart.
+    The limit is measured from the record rather than read from the parameters, because the file's own ``Volt. upper``
+    and ``Volt. lower`` are channel safety limits. Half-cycles are grouped by DIRECTION OF TRAVEL, not by step label, so
+    an anode dataset with swapped labels needs no special case. Each is compared with its ``TERMINATION_REFERENCE_N``
+    NEAREST same-direction peers in acquisition order, so a protocol that widens its window part-way is judged against
+    the limit it was asked to reach. The tolerance is the larger of ``tol_mv`` and ``TERMINATION_TOL_SPREADS`` times the
+    peers' interquartile range, which survives up to a quarter of them being anomalous. A constant-voltage hold still
+    reaches the limit and still counts as finished.
 
-    The limit is measured from the record rather than read from the
-    parameters, because the file's own `Volt. upper`/`Volt. lower` are
-    channel safety limits — an LTO cell cycled 1.2-2.5 V reports 0-3.25 V.
-    Half-cycles are grouped by DIRECTION OF TRAVEL, not by step label: every
-    half-cycle whose voltage rises ends at the upper cut-off whatever it is
-    called, which also means an anode dataset with swapped labels needs no
-    special case. A constant-voltage hold still reaches the limit and still
-    counts as finished.
+    A half-cycle that stopped short is ``still running when exported`` if it is the last in the file and ran less than
+    ``TERMINATION_DURATION_FRACTION`` of its peers' median duration; otherwise ``terminated early, not on voltage``,
+    unless the cycler recorded its own reason.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset.
+    tol_mv : float | None
+        Smallest shortfall in mV that counts as not reaching the cut-off; ``TERMINATION_TOL_MV`` when None.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per half-cycle with a voltage: ``cycle``, ``step``, ``direction``, ``v_end``, ``duration_s``,
+        ``end_reason``, ``is_last``, ``v_limit``, ``short_mV``, ``duration_frac``, ``reached`` and
+        ``termination_class``. Empty if there are no half-cycles.
     """
+    # Dataset exposes its per half-cycle accessors only as private bound functions.
+    # pylint: disable=protected-access
     keys = sorted(dataset._half_cycle_keys_fn())
     rows = []
-    for k in keys:
-        # ns-rse 2026-10-27 - Check what is returned to `hc` (presumably a subset of the dataframe that has been stored
-        # in a dictionary, i.e. pd.DataFrame), seems convoluted to be messing around with things in such a manner just
-        # to get a numpy array of data.
-        hc = dataset._extract_cycle_step_fn(*k)
-        v = pd.to_numeric(hc["Voltage"], errors="coerce").dropna().to_numpy()
+    for order, key in enumerate(keys):
+        half_cycle = dataset._extract_cycle_step_fn(*key)
+        v = pd.to_numeric(half_cycle["Voltage"], errors="coerce").dropna().to_numpy()
         if v.size == 0:
             continue
         rows.append(
-            dict(
-                cycle=int(k[0]),
-                step=str(k[1]),
-                direction=float(dataset._step_direction_fn(*k)),
-                v_end=float(v[-1]),
-                order=keys.index(k),
-                duration_s=_half_cycle_seconds(hc),
-                end_reason=_step_end_reason(hc),
-            )
+            {
+                "cycle": int(key[0]),
+                "step": str(key[1]),
+                "direction": float(dataset._step_direction_fn(*key)),
+                "v_end": float(v[-1]),
+                "order": order,
+                "duration_s": _half_cycle_seconds(half_cycle),
+                "end_reason": _step_end_reason(half_cycle),
+            }
         )
-    T = pd.DataFrame(rows)
-    if T.empty:
-        return T
+    table = pd.DataFrame(rows)
+    if table.empty:
+        return table
 
     # The LAST half-cycle in ACQUISITION order — the only one that can still
     # be running, because every earlier one finished before the next began.
     fr = dataset.df
     last_key = (int(fr["Cycle"].iloc[-1]), str(fr["Step"].iloc[-1]))
-    T["is_last"] = [(c, st) == last_key for c, st in zip(T.cycle, T.step)]
+    table["is_last"] = [
+        (c, st) == last_key for c, st in zip(table.cycle, table.step, strict=True)
+    ]
 
-    T["v_limit"] = np.nan
-    T["short_mV"] = np.nan
-    T["duration_frac"] = np.nan
-    T["reached"] = True
+    direction = table["direction"].to_numpy(dtype=float)
+    order_of = table["order"].to_numpy(dtype=float)
+    v_end = table["v_end"]
+    duration = table["duration_s"]
+    v_limit = np.full(len(table), np.nan)
+    short_mv = np.full(len(table), np.nan)
+    duration_frac = np.full(len(table), np.nan)
+    reached = np.ones(len(table), dtype=bool)
+    tolerance = TERMINATION_TOL_MV if tol_mv is None else float(tol_mv)
     for d in (1.0, -1.0):
-        m = T["direction"] == d
-        if not m.any():
-            continue
-        # Reference from the OTHER half-cycles going the same way, most
-        # recent first, so a half-cycle is never compared with itself.
-        for idx in T.index[m]:
-            peers = T[m & (T.index != idx)].sort_values("order")
-            # THE NEAREST PEERS, NOT THE LAST ONES IN THE FILE.
-            # `peers.tail(N)` took the N most recent same-direction half-cycles
-            # in the whole record for EVERY half-cycle, so an early one was
-            # judged against late ones. On a protocol that widens its window
-            # part-way — cycles 1-50 to 4.20 V, 51-100 to 4.40 V, which is an
-            # ordinary thing to do — every one of the first fifty is 200 mV
-            # short of a limit it was never asked to reach, and all fifty are
-            # published as "terminated early, not on voltage". The reference
-            # has to be local to be a reference at all.
-            _o = float(T.at[idx, "order"])
-            peers = peers.iloc[
-                (peers["order"] - _o)
-                .abs()
-                .to_numpy()
-                .argsort(kind="mergesort")[:TERMINATION_REFERENCE_N]
+        same = np.flatnonzero(direction == d)
+        for i in same:
+            # Reference from the OTHER half-cycles going the same way, so a
+            # half-cycle is never compared with itself: THE NEAREST PEERS in
+            # acquisition order, not the last ones in the file.
+            peers = same[same != i]
+            peers = peers[np.argsort(order_of[peers], kind="quicksort")]
+            peers = peers[
+                np.abs(order_of[peers] - order_of[i]).argsort(kind="mergesort")[
+                    :TERMINATION_REFERENCE_N
+                ]
             ]
             if len(peers) < 2:
                 continue
-            lim = float(peers["v_end"].median())
-            # A ROBUST SPREAD. This was `max - min`, a range, multiplied by
-            # five: the widest possible statistic, and one that the very
-            # anomalies being detected inflate. A cell with two stalled
-            # half-cycles among ten peers — ending at 4.00 and 3.90 V against
-            # 4.20 — gave a 300 mV range and a 1500 mV tolerance, so each
-            # stall masked the other AND every clean half-cycle in the dataset
-            # inherited the same 1500 mV, after which `early_terminations`
-            # returns empty and a truncated final half-cycle is fitted as
-            # though it had finished. The interquartile range of the peers
-            # survives up to a quarter of them being anomalous, which is the
-            # case this function exists for.
-            _v = pd.to_numeric(peers["v_end"], errors="coerce").dropna()
-            spread = (
-                float(_v.quantile(0.75) - _v.quantile(0.25))
-                if len(_v) >= 4
-                else float(_v.max() - _v.min())
-                if len(_v)
-                else 0.0
-            )
-            tol = max(
-                TERMINATION_TOL_MV if tol_mv is None else float(tol_mv),
-                TERMINATION_TOL_SPREADS * spread * 1000.0,
-            )
-            short = d * (lim - T.at[idx, "v_end"]) * 1000.0
-            T.at[idx, "v_limit"] = lim
-            T.at[idx, "short_mV"] = short
-            T.at[idx, "reached"] = bool(short <= tol)
+            peer_v = v_end.iloc[peers]
+            lim = float(peer_v.median())
+            # A ROBUST SPREAD: the interquartile range of the peers survives up
+            # to a quarter of them being anomalous, which is the case this
+            # function exists for.
+            _v = pd.to_numeric(peer_v, errors="coerce").dropna()
+            if len(_v) >= 4:
+                spread = float(_v.quantile(0.75) - _v.quantile(0.25))
+            else:
+                spread = float(_v.max() - _v.min()) if len(_v) else 0.0
+            tol = max(tolerance, TERMINATION_TOL_SPREADS * spread * 1000.0)
+            short = d * (lim - float(v_end.iloc[i])) * 1000.0
+            v_limit[i] = lim
+            short_mv[i] = short
+            reached[i] = bool(short <= tol)
             # How long it ran, against its own peers. A half-cycle caught
             # mid-flight is SHORT; one that stopped on something other than
             # voltage ran a normal length and then stopped.
-            dpeers = pd.to_numeric(peers["duration_s"], errors="coerce").dropna()
-            dur = T.at[idx, "duration_s"]
+            dpeers = pd.to_numeric(duration.iloc[peers], errors="coerce").dropna()
+            dur = float(duration.iloc[i])
             if len(dpeers) >= 2 and np.isfinite(dur) and dpeers.median() > 0:
-                T.at[idx, "duration_frac"] = float(dur / dpeers.median())
+                duration_frac[i] = float(dur / dpeers.median())
+    table["v_limit"] = v_limit
+    table["short_mV"] = short_mv
+    table["duration_frac"] = duration_frac
+    table["reached"] = reached
 
-    T["termination_class"] = "reached the cut-off"
-    short_of = ~T["reached"].astype(bool)
-    frac = pd.to_numeric(T["duration_frac"], errors="coerce")
+    table["termination_class"] = "reached the cut-off"
+    short_of = ~table["reached"].astype(bool)
+    frac = pd.to_numeric(table["duration_frac"], errors="coerce")
     # SHORT and last in the file = the export caught it. Anything else that
     # stopped short of the cut-off ran a normal length of time and stopped on
     # something else, which is a finding about the experiment.
     caught = (
-        short_of & T["is_last"] & (frac.isna() | (frac < TERMINATION_DURATION_FRACTION))
+        short_of
+        & table["is_last"]
+        & (frac.isna() | (frac < TERMINATION_DURATION_FRACTION))
     )
-    T.loc[short_of, "termination_class"] = "terminated early, not on voltage"
-    T.loc[caught, "termination_class"] = "still running when exported"
+    table.loc[short_of, "termination_class"] = "terminated early, not on voltage"
+    table.loc[caught, "termination_class"] = "still running when exported"
     # The cycler's own answer wins wherever it wrote one.
-    if T["end_reason"].astype(str).str.len().gt(0).any():
-        known = T["end_reason"].astype(str).str.len() > 0
-        T.loc[known & short_of, "termination_class"] = (
-            "ended on: " + T.loc[known & short_of, "end_reason"]
+    if table["end_reason"].astype(str).str.len().gt(0).any():
+        known = table["end_reason"].astype(str).str.len() > 0
+        table.loc[known & short_of, "termination_class"] = (
+            "ended on: " + table.loc[known & short_of, "end_reason"]
         )
-    return T.drop(columns=["order"])
+    return table.drop(columns=["order"])
 
 
-def half_cycles_in_progress(dataset, *, tol_mv=None, checked=None):
+def half_cycles_in_progress(
+    dataset: Dataset,
+    *,
+    tol_mv: float | None = None,
+    checked: pd.DataFrame | None = None,
+) -> tuple[set[tuple[int, str]], str]:
     """
-    The half-cycle an export was written during, if there is one.
+    Find the half-cycle an export was written during, if there is one.
 
-    Returns `(keys, reason)` where `keys` is a set of `(cycle, step)` — at
-    most one, because only the last half-cycle in the file can still be
-    running.
+    A cycler export is routinely taken while the cell is CYCLING, so its final half-cycle is usually unfinished. That is
+    a snapshot of a running experiment, not a measurement: its curve is truncated, so fitting it invents a peak set that
+    changes with every re-export of the same cell, and its capacity is not the capacity of anything.
 
-    A cycler export is routinely taken while the cell is CYCLING, so its
-    final half-cycle is usually unfinished. That is a snapshot of a running
-    experiment, not a measurement: its curve is truncated, so fitting it
-    invents a peak set that changes with every re-export of the same cell,
-    and its capacity is not the capacity of anything.
+    The granularity is the HALF-CYCLE: the other half of the same cycle may have finished and is a perfectly good
+    measurement. Like `last_useful_cycle` this limits the FIT and not the plots.
 
-    The granularity is the HALF-CYCLE. On the LTO triplicate, cell B's export
-    was written during cycle 11's delithiation; the lithiation half of that
-    same cycle had already run to 1.2000 V and is a perfectly good
-    measurement. Dropping the whole cycle would throw it away.
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset.
+    tol_mv : float | None
+        Passed to `termination_check` when ``checked`` is None.
+    checked : pd.DataFrame | None
+        This dataset's `termination_check` frame, if already computed.
 
-    Like `last_useful_cycle` this limits the FIT and not the plots — the
-    partial curve still belongs in the heatmaps and the waterfall, because
-    seeing where the run has got to is the point.
+    Returns
+    -------
+    keys : set[tuple[int, str]]
+        The ``(cycle, step)`` caught mid-flight — at most one, because only the last half-cycle in the file can still be
+        running.
+    reason : str
+        Why, in a sentence.
     """
-    # `checked` is a frame this dataset's `termination_check` already
-    # produced. Cell 5 asks two questions of it — what was caught in flight,
-    # and what stopped early without being caught — and used to recompute the
-    # whole thing for each: 10.6 s a time on P3 cell A, 21 s per dataset, for
-    # one identical answer.
-    T = termination_check(dataset, tol_mv=tol_mv) if checked is None else checked
-    if T.empty:
+    table = termination_check(dataset, tol_mv=tol_mv) if checked is None else checked
+    if table.empty:
         return set(), "no half-cycles to judge"
-    last = T[T["is_last"]]
+    last = table[table["is_last"]]
     if last.empty or bool(last["reached"].iloc[0]):
         return set(), (
-            "the last half-cycle in the file reached its cut-off, "
-            "so nothing was caught mid-flight"
+            "the last half-cycle in the file reached its cut-off, so nothing was caught mid-flight"
         )
     r = last.iloc[0]
     if not np.isfinite(r["short_mV"]):
@@ -3929,51 +4119,182 @@ def half_cycles_in_progress(dataset, *, tol_mv=None, checked=None):
     )
 
 
-def early_terminations(dataset, *, tol_mv=None, checked=None) -> pd.DataFrame:
-    """
-    Half-cycles that stopped short of the cut-off but were NOT caught in
-    flight — a fault, not a snapshot. See TERMINATION_DURATION_FRACTION.
+EARLY_TERMINATION_COLUMNS = (
+    "cycle",
+    "step",
+    "v_end",
+    "v_limit",
+    "short_mV",
+    "duration_frac",
+    "termination_class",
+    "is_last",
+)
+"""The columns of `early_terminations`: what a reader needs to judge a half-cycle that stopped short."""
 
-    Returns the subset of `termination_check`'s frame worth reporting, with
-    the columns a reader needs to judge it: how far short, how long it ran
-    against its peers, and the cycler's own reason where it wrote one.
+
+def early_terminations(
+    dataset: Dataset,
+    *,
+    tol_mv: float | None = None,
+    checked: pd.DataFrame | None = None,
+) -> pd.DataFrame:
     """
-    T = termination_check(dataset, tol_mv=tol_mv) if checked is None else checked
-    if T.empty:
-        return T
-    bad = T[
-        ~T["reached"].astype(bool)
-        & ~T["termination_class"].astype(str).str.startswith("still running")
+    Find half-cycles that stopped short of the cut-off but were NOT caught in flight — a fault, not a snapshot.
+
+    See ``TERMINATION_DURATION_FRACTION``.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset.
+    tol_mv : float | None
+        Passed to `termination_check` when ``checked`` is None.
+    checked : pd.DataFrame | None
+        This dataset's `termination_check` frame, if already computed.
+
+    Returns
+    -------
+    pd.DataFrame
+        The rows of `termination_check` worth reporting, with the ``EARLY_TERMINATION_COLUMNS`` it has.
+    """
+    table = termination_check(dataset, tol_mv=tol_mv) if checked is None else checked
+    if table.empty:
+        return table
+    bad = table[
+        ~table["reached"].astype(bool)
+        & ~table["termination_class"].astype(str).str.startswith("still running")
     ]
-    cols = [
-        "cycle",
-        "step",
-        "v_end",
-        "v_limit",
-        "short_mV",
-        "duration_frac",
-        "termination_class",
-        "is_last",
-    ]
-    return bad[[c for c in cols if c in bad.columns]].reset_index(drop=True)
+    return bad[[c for c in EARLY_TERMINATION_COLUMNS if c in bad.columns]].reset_index(
+        drop=True
+    )
 
 
-def integrity_report(
-    signals, *, window, filename="", verbose=True, **kw
-) -> tuple[pd.DataFrame, Any]:
+def _log_integrity(report: pd.DataFrame, filename: str) -> None:
     """
-    Band every half-cycle, and return a lookup that `detect` can use.
+    Log a summary of an integrity report: the bands, the worst half-cycles and what the reversed charge was.
 
-    Returns (DataFrame, band) where `band(cycle, step) -> str` is exactly the
-    `integrity` callable `detect.detect_all` and `detect.choose_reference_cycle`
-    take. In 1.8.7 that callable was a notebook global; here it is a return
-    value, which is the whole difference between a testable selector and one
-    that was inert on every real run for a fortnight without anyone noticing.
+    Parameters
+    ----------
+    report : pd.DataFrame
+        The table from `integrity_report`.
+    filename : str
+        Name of the dataset, to label the messages.
     """
-    recs = {}
+    counts = report["band"].value_counts()
+    # Stable, so half-cycles with equal fractions stay in cycle order. The default sort leaves ties in an order that
+    # depends on the CPU, which changes the five reported below.
+    bad = report[report["band"] == "ANOMALOUS"].sort_values(
+        "parasitic_fraction", ascending=False, kind="stable"
+    )
+    over_flag = report["over_theoretical"].astype(bool)
+    over = report[over_flag]
+    sane = report[~over_flag]
+    summary = ", ".join(
+        f"{int(counts.get(k, 0))} {k}"
+        for k in ("clean", "suspect", "ANOMALOUS", "too few records", "unknown")
+        if counts.get(k, 0)
+    )
+    logger.info(f"[{filename}] : Half-cycles {len(report)}, {summary}")
+    if not bad.empty:
+        logger.warning(
+            f"[{filename}] : {bad['parasitic_charge'].sum():.0f} mAh/g unaccounted for across "
+            f"{len(bad)} half-cycle(s). First five..."
+        )
+        for r in bad.head(5).itertuples():
+            logger.warning(
+                f"[{filename}] :    Cycle {r.cycle} ({r.step}): "
+                f"{r.parasitic_charge:.0f} mAh/g of {r.capacity:.0f} ({r.parasitic_fraction:.0%})"
+            )
+    if len(over):
+        logger.warning(
+            f"[{filename}] : {len(over)} half-cycle(s) passed more charge than the material can hold."
+        )
+        logger.warning(
+            f"[{filename}] : up to {over['capacity_ratio'].max():.1f}x theoretical. A curve cannot vouch for charge "
+            "the material could not have held, so these are condemned whatever their shape."
+        )
+    if (sane["plateau_charge"] > 0).any():
+        p = sane.loc[sane["plateau_charge"] > 0, "plateau_charge"]
+        logger.warning(
+            f"[{filename}] : Plateau reversals {len(p)} of {len(sane)} median {p.median():.1f} mAh/g. A flat "
+            "two-phase feature, not a fault — counted over the half-cycles that stayed within the material's capacity."
+        )
+    # `> 0` let through holds carrying a thousandth of a mAh/g, which then
+    # printed as "median 0.0 mAh/g" — an alarm about zero. The floor is what a
+    # cycler can resolve.
+    if (report["cv_charge"] > CV_HOLD_REPORT_FLOOR).any():
+        c = report.loc[report["cv_charge"] > CV_HOLD_REPORT_FLOOR, "cv_charge"]
+        logger.info(
+            f"[{filename}] : Constant-voltage hold {len(c)} half-cycle(s) median {c.median():.3g} mAh/g — protocol, "
+            "not chemistry"
+        )
+
+
+def integrity_report(  # pylint: disable=too-many-arguments
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+    *,
+    window: tuple[float, float],
+    filename: str = "",
+    verbose: bool = True,
+    plateau_fraction: float = PLATEAU_DQDV_FRACTION,
+    limit_tol_mV: float = LIMIT_TOL_MV,  # pylint: disable=invalid-name
+    anomalous_fraction: float = PARASITIC_ANOMALOUS_FRACTION,
+    min_records: int = INTEGRITY_MIN_RECORDS,
+    theoretical_mAh_g: float | str | None = None,  # pylint: disable=invalid-name
+    over_theoretical: float = OVER_THEORETICAL_FRACTION,
+) -> tuple[pd.DataFrame, Callable[[int, str], str]]:
+    """
+    Band every half-cycle, and return a lookup that ``detect`` can use.
+
+    In 1.8.7 the lookup was a notebook global; here it is a return value, which is the whole difference between a
+    testable selector and one that was inert on every real run for a fortnight without anyone noticing.
+
+    Parameters
+    ----------
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        Every half-cycle's signal, keyed by ``(cycle, step)``.
+    window : tuple[float, float]
+        The dataset-wide voltage window the curves were computed on.
+    filename : str
+        Name of the dataset, written to the ``dataset`` column and used to label the log.
+    verbose : bool
+        Log a summary of the bands and the reversed charge.
+    plateau_fraction : float
+        Passed to `half_cycle_integrity`.
+    limit_tol_mV : float
+        Passed to `half_cycle_integrity`.
+    anomalous_fraction : float
+        Passed to `half_cycle_integrity`.
+    min_records : int
+        Passed to `half_cycle_integrity`.
+    theoretical_mAh_g : float | str | None
+        Passed to `half_cycle_integrity`.
+    over_theoretical : float
+        Passed to `half_cycle_integrity`.
+
+    Returns
+    -------
+    report : pd.DataFrame
+        One row per half-cycle, in key order: ``dataset``, ``cycle``, ``step``, ``capacity``, ``theoretical_mAh_g``,
+        ``capacity_ratio``, ``over_theoretical``, ``n_records``, ``n_reversals``, ``plateau_charge``, ``cv_charge``,
+        ``parasitic_charge``, ``parasitic_fraction``, ``band`` and ``reason``.
+    band : Callable[[int, str], str]
+        ``band(cycle, step)``, exactly the ``integrity`` callable ``detect.detect_all`` and
+        ``detect.choose_reference_cycle`` take; ``"unknown"`` for a half-cycle not in the report.
+    """
+    recs: dict[tuple[int, str], str] = {}
     rows = []
     for key in sorted(signals):
-        g = half_cycle_integrity(signals[key], window=window, **kw)
+        g = half_cycle_integrity(
+            signals[key],
+            window=window,
+            plateau_fraction=plateau_fraction,
+            limit_tol_mV=limit_tol_mV,
+            anomalous_fraction=anomalous_fraction,
+            min_records=min_records,
+            theoretical_mAh_g=theoretical_mAh_g,
+            over_theoretical=over_theoretical,
+        )
         recs[(int(g.cycle), str(g.step))] = g.band
         rows.append(
             {
@@ -3994,64 +4315,26 @@ def integrity_report(
                 "reason": g.reason,
             }
         )
-    R = pd.DataFrame(rows)
+    report = pd.DataFrame(rows)
 
-    def band(cycle, step):
+    def band(cycle: int, step: str) -> str:
+        """
+        Look up a half-cycle's integrity band.
+
+        Parameters
+        ----------
+        cycle : int
+            Cycle number.
+        step : str
+            Step label.
+
+        Returns
+        -------
+        str
+            The band, or ``"unknown"`` for a half-cycle not in the report.
+        """
         return recs.get((int(cycle), str(step)), "unknown")
 
-    if verbose and not R.empty:
-        counts = R["band"].value_counts()
-        # Stable, so half-cycles with equal fractions stay in cycle order. The default sort leaves ties in an order that
-        # depends on the CPU, which changes the five reported below.
-        bad = R[R["band"] == "ANOMALOUS"].sort_values(
-            "parasitic_fraction", ascending=False, kind="stable"
-        )
-        over = R[R["over_theoretical"] == True]
-        sane = R[R["over_theoretical"] != True]
-        summary = ", ".join(
-            f"{int(counts.get(k, 0))} {k}"
-            for k in ("clean", "suspect", "ANOMALOUS", "too few records.")
-            if counts.get(k, 0)
-        )
-        logger.info(f"[{filename}] : Half-cycles {len(R)}, {summary}")
-        if not bad.empty:
-            # ns-rse 2026-10-27 - Replace this with sensible logger.warning()
-            bad_charge = bad["parasitic_charge"].sum()
-            logger.warning(
-                f"{bad_charge:.0f} nAh/g unaccounted for across {len(bad)} half-cycles(s). First five..."
-            )
-            for r in bad.head(5).itertuples():
-                logger.warning(
-                    f"   Cycle {r.cycle} ({r.step}): "
-                    f"{r.parasitic_charge:.0f} mAh/g of "
-                    f"{r.capacity:.0f} ({r.parasitic_fraction:.0%})"
-                )
-            tot = bad["parasitic_charge"].sum()
-        if len(over):
-            logger.warning(
-                f"{len(over)} half-cycle(s) passed more charge than the material can hold."
-            )
-            logger.warning(
-                f"up to {over['capacity_ratio'].max():.1f}x theoretical. A curve cannot vouch for charge the material"
-                "could not have held, so these are condemned whatever their shape."
-            )
-
-        if (sane["plateau_charge"] > 0).any():
-            p = sane.loc[sane["plateau_charge"] > 0, "plateau_charge"]
-            logger.warning(
-                f"[{filename}] : Plateau reversals {len(p)} of {len(sane)} median {p.median():.1f} mAh/g"
-            )
-            logger.warning(
-                "A flat two-phase feature, not a fault — counted over the half-cycles that stayed within the material's capacity."
-            )
-        # `> 0` let through holds carrying a thousandth of a mAh/g, which
-        # then printed as "median 0.0 mAh/g" — an alarm about zero. The floor
-        # is what a cycler can resolve, and the number is printed to enough
-        # figures to be read.
-        if (R["cv_charge"] > CV_HOLD_REPORT_FLOOR).any():
-            c = R.loc[R["cv_charge"] > CV_HOLD_REPORT_FLOOR, "cv_charge"]
-            logger.info(
-                f"[{filename}] : Constant-voltage hold {len(c)} half-cycle(s) median {c.median():.3g} mAh/g — protocol, "
-                "not chemistry",
-            )
-    return R, band
+    if verbose and not report.empty:
+        _log_integrity(report, filename)
+    return report, band

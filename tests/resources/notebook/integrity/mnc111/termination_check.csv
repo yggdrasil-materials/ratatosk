@@ -1,0 +1,35 @@
+cycle,step,direction,v_end,duration_s,end_reason,is_last,v_limit,short_mV,duration_frac,reached,termination_class
+1,Charge,1.0,4.4995,37046.0,,False,4.4994,-0.10000000000065512,2.1243799638730394,True,reached the cut-off
+1,Discharge,-1.0,3.0,19279.0,,False,3.0,-0.0,1.1678580082384298,True,reached the cut-off
+2,Charge,1.0,4.4993,21319.0,,False,4.4994499999999995,0.1499999999996504,1.2225248731255556,True,reached the cut-off
+2,Discharge,-1.0,3.0,18535.0,,False,3.0,-0.0,1.1227889508117277,True,reached the cut-off
+3,Charge,1.0,4.4995,20076.0,,False,4.4994,-0.10000000000065512,1.1512458066920894,True,reached the cut-off
+3,Discharge,-1.0,3.0,18045.0,,False,3.0,-0.0,1.0931063726677974,True,reached the cut-off
+4,Charge,1.0,4.4995,19146.0,,False,4.4994,-0.10000000000065512,1.0979155317257792,True,reached the cut-off
+4,Discharge,-1.0,3.0,17596.0,,False,3.0,-0.0,1.065907438817543,True,reached the cut-off
+5,Charge,1.0,4.4994,18350.0,,False,4.4994499999999995,0.04999999999988347,1.0522694039051523,True,reached the cut-off
+5,Discharge,-1.0,3.0,17139.0,,False,3.0,-0.0,1.0382238914465713,True,reached the cut-off
+6,Charge,1.0,4.4994,17704.0,,False,4.4994499999999995,0.04999999999988347,0.9967626608113054,True,reached the cut-off
+6,Discharge,-1.0,3.0,16712.0,,False,3.0,-0.0,0.9994318691504949,True,reached the cut-off
+7,Charge,1.0,4.4994,17173.0,,False,4.4994,0.0,0.9978790784159912,True,reached the cut-off
+7,Discharge,-1.0,3.0,16304.0,,False,3.0,-0.0,0.9996627732303259,True,reached the cut-off
+8,Charge,1.0,4.4994,16715.0,,False,4.4994,0.0,0.9985363959496998,True,reached the cut-off
+8,Discharge,-1.0,3.0,15907.0,,False,3.0,-0.0,0.9984308310318856,True,reached the cut-off
+9,Charge,1.0,4.4994,16306.0,,False,4.4994,0.0,0.9991727687735531,True,reached the cut-off
+9,Discharge,-1.0,3.0,15560.0,,False,3.0,-0.0,1.0011259449895449,True,reached the cut-off
+10,Charge,1.0,4.4995,15924.0,,False,4.4994,-0.10000000000065512,1.0001256123602562,True,reached the cut-off
+10,Discharge,-1.0,3.0,15178.0,,False,3.0,-0.0,1.0003295327225994,True,reached the cut-off
+11,Charge,1.0,4.4995,15538.0,,False,4.4994,-0.10000000000065512,1.0013533543855127,True,reached the cut-off
+11,Discharge,-1.0,3.0,14786.0,,False,3.0,-0.0,1.0026106119681302,True,reached the cut-off
+12,Charge,1.0,4.4994,15110.0,,False,4.4995,0.10000000000065512,1.0028206404513025,True,reached the cut-off
+12,Discharge,-1.0,3.0,14317.0,,False,3.0,-0.0,0.9973528387321491,True,reached the cut-off
+13,Charge,1.0,4.4994,14597.0,,False,4.4995,0.10000000000065512,0.9525580788305925,True,reached the cut-off
+13,Discharge,-1.0,3.0,13924.0,,False,3.0,-0.0,0.9568772978730715,True,reached the cut-off
+14,Charge,1.0,4.4995,14180.0,,False,4.4994499999999995,-0.05000000000077165,0.9253458626990342,True,reached the cut-off
+14,Discharge,-1.0,3.0,13480.0,,False,3.0,-0.0,0.9263649795553723,True,reached the cut-off
+15,Charge,1.0,4.4995,13735.0,,False,4.4994499999999995,-0.05000000000077165,0.8963064474027669,True,reached the cut-off
+15,Discharge,-1.0,3.0,13050.0,,False,3.0,-0.0,0.8968147613648078,True,reached the cut-off
+16,Charge,1.0,4.4995,13297.0,,False,4.4994499999999995,-0.05000000000077165,0.8677238318976769,True,reached the cut-off
+16,Discharge,-1.0,3.0,12635.0,,False,3.0,-0.0,0.8682953647390304,True,reached the cut-off
+17,Charge,1.0,4.4997,12885.0,,False,4.4994499999999995,-0.25000000000030553,0.8408379013312451,True,reached the cut-off
+17,Discharge,-1.0,3.4496,9900.0,,True,3.0,449.60000000000025,0.6803422327595093,False,still running when exported

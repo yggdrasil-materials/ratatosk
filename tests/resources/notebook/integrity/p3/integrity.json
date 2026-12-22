@@ -1,0 +1,35 @@
+{
+ "last_useful_cycle": 128,
+ "last_useful_reason": "discharge capacity fell below 1.70 mAh/g (2% of this cell's working capacity, 85.0) for 3 consecutive cycles from cycle 129",
+ "in_progress": [],
+ "in_progress_reason": "the last half-cycle in the file reached its cut-off, so nothing was caught mid-flight",
+ "theoretical_mAh_g": 160.0,
+ "cell_integrity_verdict": {
+  "verdict": "clustered",
+  "n_flagged": 10,
+  "n_total": 440,
+  "first": 1,
+  "last": 69,
+  "span": 68,
+  "gaps": [
+   5,
+   3,
+   4,
+   6,
+   7,
+   8,
+   10,
+   10,
+   15
+  ],
+  "worst_ratio": 4.257125,
+  "worst_cycle": 1,
+  "steps": [
+   "Charge"
+  ],
+  "sentence": "10 cycles were flagged on charge \u2014 1, 6, 9, 13, 19, 26, 34, 44 ... \u2014 every 7 cycles or so and up to 4.26x the theoretical capacity (cycle 1), and then nothing for the remaining 151 cycles. 1 of them is over the theoretical capacity by less than the 20% allowed for uncertainty in that capacity and in the electrode mass, so it is flagged here and not counted as passing more charge than the material can hold. A run of events that stopped is not the same as a cell that is fine: something was happening and then was not. Worth knowing what changed at cycle 69.",
+  "n_over_theoretical": 10,
+  "n_over_theoretical_escalated": 9,
+  "n_over_theoretical_within_tolerance": 1
+ }
+}
