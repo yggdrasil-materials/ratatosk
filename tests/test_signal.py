@@ -58,6 +58,12 @@ MODERATE = np.concatenate(
     ],
 )
 def test_classify_dqdv_profile_class(voltages: np.ndarray, expected: str) -> None:
+    """
+    The spread of voltage within a half-cycle decides whether its profile is sharp, moderate or broad.
+
+    A plateau holds most records near one voltage (sharp), while a steady slope spreads them across the window
+    (broad).
+    """
     df = _profile_frame(
         {(c, s): voltages for c in (1, 2, 3) for s in ("Charge", "Discharge")}
     )
@@ -89,6 +95,11 @@ def test_classify_dqdv_profile_single_cycle() -> None:
 
 
 def test_classify_dqdv_profile_missing_columns() -> None:
+    """
+    A dataset without the required columns is called broad, and the description says why.
+
+    The fractions are NaN so that the fallback cannot be mistaken for a measured result.
+    """
     profile = signal.classify_dqdv_profile(
         pd.DataFrame({"Voltage": [1.0, 2.0]}), filename="test"
     )
@@ -106,6 +117,7 @@ def test_classify_dqdv_profile_missing_columns() -> None:
     ],
 )
 def test_classify_dqdv_profile_nothing_analysable(voltages: np.ndarray) -> None:
+    """Half-cycles too short or too narrow in voltage to judge fall back to broad, and the description says why."""
     df = _profile_frame({(c, "Charge"): voltages for c in (1, 2)})
     profile = signal.classify_dqdv_profile(df)
     assert profile["class"] == "broad"
@@ -128,12 +140,19 @@ def test_classify_dqdv_profile_nothing_analysable(voltages: np.ndarray) -> None:
 def test_histogram_bin_for_profile(
     profile: dict[str, str] | str | None, expected: float
 ) -> None:
+    """
+    Sharper profiles get narrower bins, so that narrow peaks are not averaged away.
+
+    The profile may be given as the full dictionary or just its class; anything unrecognised gets the standard
+    width.
+    """
     result = signal.histogram_bin_for_profile(profile)
     assert isinstance(result, float)
     assert result == expected
 
 
 def test_histogram_bin_for_profile_default() -> None:
+    """A caller can supply its own bin width for an unknown class, and an integer is converted to a float."""
     assert signal.histogram_bin_for_profile("unknown", default=7) == 7.0
 
 
@@ -151,12 +170,19 @@ def test_histogram_bin_for_profile_default() -> None:
 def test_histogram_smooth_for_profile(
     profile: dict[str, str] | str | None, expected: int
 ) -> None:
+    """
+    Sharper profiles get less smoothing, so that narrow peaks are not flattened.
+
+    The profile may be given as the full dictionary or just its class; anything unrecognised gets the standard
+    kernel.
+    """
     result = signal.histogram_smooth_for_profile(profile)
     assert isinstance(result, int)
     assert result == expected
 
 
 def test_histogram_smooth_for_profile_default() -> None:
+    """A caller can supply its own smoothing half-width for an unknown class."""
     assert signal.histogram_smooth_for_profile("unknown", default=4) == 4
 
 
@@ -203,6 +229,12 @@ PROFILE_KEYS = SAVGOL_KEYS | SPIKE_KEYS | {"rebin_width_mV"}
 def test_auto_preprocess_params_by_class(
     profile_class: str, expected: dict[str, object]
 ) -> None:
+    """
+    Each profile class gets its own smoothing, despiking and rebinning settings.
+
+    The histogram settings must agree with the individual lookup functions, and the profile that led to the choice
+    is recorded alongside the parameters.
+    """
     profile = {
         "class": profile_class,
         "description": "d",
@@ -266,6 +298,7 @@ def test_remove_spikes_replaces_spike() -> None:
 
 
 def test_remove_spikes_clean_series() -> None:
+    """Data without spikes pass through despiking unaltered, so genuine values are never replaced."""
     series = pd.Series(np.linspace(0.0, 1.0, 50))
     despiked, n_spikes = signal.remove_spikes(series)
     assert n_spikes == 0
@@ -293,6 +326,11 @@ SMOOTH_VALUES = np.sin(np.linspace(0.0, 2 * np.pi, 50)) + np.tile([0.1, -0.1], 2
 
 @pytest.mark.parametrize("window_size", [None, 0, 1])
 def test_smooth_dqdv_no_window(window_size: int | None) -> None:
+    """
+    Smoothing can be switched off with a window of None, 0 or 1.
+
+    The result is still a copy, so changing it later cannot alter the caller's data.
+    """
     smoothed, was_smoothed = signal.smooth_dqdv(SMOOTH_VALUES, window_size)
     assert not was_smoothed
     np.testing.assert_array_equal(smoothed, SMOOTH_VALUES)
@@ -300,24 +338,28 @@ def test_smooth_dqdv_no_window(window_size: int | None) -> None:
 
 
 def test_smooth_dqdv_applies_savgol() -> None:
+    """Smoothing gives exactly what SciPy's Savitzky-Golay filter gives for the same window and polynomial order."""
     smoothed, was_smoothed = signal.smooth_dqdv(SMOOTH_VALUES, 7, polyorder=2)
     assert was_smoothed
     np.testing.assert_array_equal(smoothed, savgol_filter(SMOOTH_VALUES, 7, 2))
 
 
 def test_smooth_dqdv_even_window_made_odd() -> None:
+    """An even window is widened by one, because the filter needs a central point."""
     smoothed, was_smoothed = signal.smooth_dqdv(SMOOTH_VALUES, 6, polyorder=2)
     assert was_smoothed
     np.testing.assert_array_equal(smoothed, savgol_filter(SMOOTH_VALUES, 7, 2))
 
 
 def test_smooth_dqdv_polyorder_reduced() -> None:
+    """A polynomial order too high for the window is lowered to one the filter accepts, rather than failing."""
     smoothed, was_smoothed = signal.smooth_dqdv(SMOOTH_VALUES, 5, polyorder=9)
     assert was_smoothed
     np.testing.assert_array_equal(smoothed, savgol_filter(SMOOTH_VALUES, 5, 4))
 
 
 def test_smooth_dqdv_too_few_points() -> None:
+    """A curve no longer than the window is returned unsmoothed, and reported as such."""
     values = np.arange(5.0)
     smoothed, was_smoothed = signal.smooth_dqdv(values, 5)
     assert not was_smoothed
@@ -348,6 +390,12 @@ def test_smooth_dqdv_filter_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     ],
 )
 def test_record_dv(voltage: list[float], expected: list[float]) -> None:
+    """
+    Each record is credited with half the voltage gap to each of its neighbours.
+
+    The end records have only one neighbour, and falling voltages still give positive spans. A lone record has no
+    gap to measure so it is given a weight of one.
+    """
     np.testing.assert_allclose(signal._record_dv(voltage), expected)
 
 
@@ -381,6 +429,11 @@ EDGES = np.array([0.0, 1.0, 2.0, 3.0])
 def test_charge_in_bins(
     v0: list[float], v1: list[float], dq: list[float], expected: list[float]
 ) -> None:
+    """
+    Each increment's charge is shared between bins in proportion to how much of its voltage span lies in each.
+
+    An increment that does not move in voltage puts all of its charge in one bin. No charge is lost in any case.
+    """
     result = signal._charge_in_bins(np.array(v0), np.array(v1), np.array(dq), EDGES)
     np.testing.assert_allclose(result, expected)
 
@@ -401,6 +454,11 @@ HIST_Q = np.linspace(0.0, 100.0, 101)
 
 
 def test_histogram_dqdv_linear_charge() -> None:
+    """
+    Charge passed at a constant rate per volt gives a flat curve at exactly that rate.
+
+    The answer is known in advance here (100 mAh/g over 1 V), so the diagnostics can be checked against it too.
+    """
     centres, dqdv, info = signal.histogram_dqdv(
         HIST_V, HIST_Q, bin_width_mV=20.0, window=(2.9, 4.1), smooth_kernel=0
     )
@@ -445,6 +503,7 @@ def test_histogram_dqdv_smoothing_conserves_interior_area() -> None:
 
 
 def test_histogram_dqdv_sign() -> None:
+    """The sign flips the curve so that discharges plot below zero, without changing its shape."""
     _c, positive, _i = signal.histogram_dqdv(HIST_V, HIST_Q, bin_width_mV=20.0)
     _c, negative, _i = signal.histogram_dqdv(
         HIST_V, HIST_Q, bin_width_mV=20.0, sign=-1.0
@@ -481,6 +540,11 @@ def test_histogram_dqdv_widened_by_occupancy() -> None:
 
 
 def test_histogram_dqdv_window() -> None:
+    """
+    Only charge passed inside the voltage window contributes to the curve.
+
+    The total is still reported in full, so the charge left out by the window can be calculated.
+    """
     centres, _y, info = signal.histogram_dqdv(
         HIST_V, HIST_Q, bin_width_mV=20.0, window=(3.2, 3.6), smooth_kernel=0
     )
@@ -500,6 +564,11 @@ def test_histogram_dqdv_unvisited_span() -> None:
 
 
 def test_histogram_dqdv_phase_shifts_grid() -> None:
+    """
+    The bin edges can be moved by a fraction of a bin without changing the bin width.
+
+    This is what allows a later check that a peak belongs to the cell and not to where the edges happened to fall.
+    """
     centres, _y, _i = signal.histogram_dqdv(
         HIST_V, HIST_Q, bin_width_mV=20.0, smooth_kernel=0
     )
@@ -518,6 +587,7 @@ def test_histogram_dqdv_kernel_trimmed_to_short_curve() -> None:
 
 
 def test_histogram_dqdv_drops_non_finite() -> None:
+    """A few NaN or infinite readings do not spread into the finished curve."""
     voltage, capacity = HIST_V.copy(), HIST_Q.copy()
     voltage[5] = np.nan
     capacity[6] = np.inf
@@ -538,6 +608,7 @@ def test_histogram_dqdv_drops_non_finite() -> None:
 def test_histogram_dqdv_no_curve(
     voltage: np.ndarray, capacity: np.ndarray, window: tuple[float, float] | None
 ) -> None:
+    """Data that cannot give a curve return empty arrays and a bin count of zero, rather than failing."""
     centres, dqdv, info = signal.histogram_dqdv(voltage, capacity, window=window)
     assert centres.size == dqdv.size == 0
     assert info["n_bins"] == 0
@@ -546,6 +617,11 @@ def test_histogram_dqdv_no_curve(
 def test_histogram_dqdv_reads_constants_at_call_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """
+    Changing the module's default bin width or kernel affects later calls.
+
+    Defaults written into the function signature would be fixed at import and silently ignore the change.
+    """
     monkeypatch.setattr(signal, "HISTOGRAM_BIN_MV", 25.0)
     monkeypatch.setattr(signal, "HISTOGRAM_SMOOTH_KERNEL", 0)
     _c, dqdv, info = signal.histogram_dqdv(HIST_V, HIST_Q)
@@ -571,11 +647,13 @@ def test_histogram_dqdv_counting_assignment(monkeypatch: pytest.MonkeyPatch) -> 
     ],
 )
 def test_binomial_kernel(half_width: int, expected: list[float]) -> None:
+    """The kernel weights are the binomial coefficients, and a half-width of zero does no smoothing."""
     np.testing.assert_allclose(signal.binomial_kernel(half_width), expected)
 
 
 @pytest.mark.parametrize("half_width", [3, 8, 16])
 def test_binomial_kernel_normalised_and_symmetric(half_width: int) -> None:
+    """The weights sum to one, so smoothing conserves charge, and are symmetric, so it does not shift peaks."""
     kernel = signal.binomial_kernel(half_width)
     assert kernel.size == 2 * half_width + 1
     assert kernel.sum() == pytest.approx(1.0)
@@ -599,6 +677,11 @@ RIPPLE_Y = np.full(101, 100.0)
 def test_quantisation_ripple_degenerate(
     dq_per_record: float, bin_width_v: float
 ) -> None:
+    """
+    No ripple is reported when it cannot be estimated.
+
+    Either the record charge or bin width is unusable, or the curve holds too few records to compare.
+    """
     ripple = signal.quantisation_ripple(
         RIPPLE_V,
         RIPPLE_Y,
@@ -610,6 +693,7 @@ def test_quantisation_ripple_degenerate(
 
 
 def test_quantisation_ripple_short_curve() -> None:
+    """No ripple is reported for a curve with too few bins to estimate it from."""
     ripple = signal.quantisation_ripple(
         RIPPLE_V[:7], RIPPLE_Y[:7], dq_per_record=0.1, bin_width_V=0.01, smooth_kernel=0
     )
@@ -718,6 +802,7 @@ def test_rebin_dqdv_single_voltage() -> None:
 
 
 def test_rebin_dqdv_non_finite_bin() -> None:
+    """A bin holding only NaN stays NaN, rather than becoming zero, and does not contaminate the other bins."""
     _v, y_binned = signal.rebin_dqdv(
         np.array([3.0, 3.0005, 3.0100]), np.array([np.nan, np.nan, 1.0])
     )
@@ -909,12 +994,14 @@ def test_orient_dqdv_target_from_total_when_few_forward() -> None:
     ],
 )
 def test_orient_dqdv_unchanged(df: pd.DataFrame) -> None:
+    """A half-cycle that needs no sign correction, or gives no basis for one, is handed back untouched."""
     out, n = signal.orient_dqdv(df, 1.0)
     assert n == 0
     assert out is df
 
 
 def test_orient_dqdv_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turning off ``ORIENT_PLATEAU_RECORDS`` leaves alone signs that would otherwise be corrected."""
     monkeypatch.setattr(signal, "ORIENT_PLATEAU_RECORDS", False)
     df = _plateau_charge(WOBBLE)
     out, n = signal.orient_dqdv(df, 1.0)
@@ -932,6 +1019,7 @@ def test_orient_dqdv_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     ],
 )
 def test_trailing_run(mask: list[bool], expected: int) -> None:
+    """Only the unbroken run of True values at the very end is counted, not True values earlier on."""
     assert signal._trailing_run(mask) == expected
 
 
@@ -963,6 +1051,7 @@ def _cv_step(
 
 
 def test_strip_cv_hold_current_decay() -> None:
+    """A constant-voltage hold is recognised by its falling current, and only those final records are removed."""
     df = _cv_step([0.1] * 7 + [0.08, 0.05, 0.02])
     out, n, how = signal.strip_cv_hold(df)
     assert (n, how) == (3, "current decay")
@@ -970,6 +1059,7 @@ def test_strip_cv_hold_current_decay() -> None:
 
 
 def test_strip_cv_hold_no_hold() -> None:
+    """A step at constant current throughout has no hold, so nothing is removed."""
     df = _cv_step([0.1] * 10)
     out, n, how = signal.strip_cv_hold(df)
     assert (n, how) == (0, "current decay")
@@ -992,6 +1082,7 @@ def test_strip_cv_hold_acquisition_order() -> None:
 
 
 def test_strip_cv_hold_voltage_stall() -> None:
+    """Without a current column, the hold is recognised by the voltage coming to a near standstill."""
     voltage = [3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.6001, 3.6002, 3.6003]
     out, n, how = signal.strip_cv_hold(_cv_step(None, voltage))
     assert (n, how) == (3, "voltage stall")
@@ -999,11 +1090,17 @@ def test_strip_cv_hold_voltage_stall() -> None:
 
 
 def test_strip_cv_hold_voltage_no_stall() -> None:
+    """Without a current column, a voltage that keeps moving to the end is not mistaken for a hold."""
     _out, n, how = signal.strip_cv_hold(_cv_step(None, list(np.linspace(3.0, 4.0, 10))))
     assert (n, how) == (0, "voltage stall")
 
 
 def test_strip_cv_hold_no_criterion() -> None:
+    """
+    Nothing is removed when there is no current and the voltage never moves.
+
+    A hold cannot be told apart from the rest of the step, and the method reported says so.
+    """
     df = _cv_step(None, [3.0] * 10)
     out, n, how = signal.strip_cv_hold(df)
     assert (n, how) == (0, "no criterion")
@@ -1062,12 +1159,18 @@ def _reversal(
 
 
 def test_reversal_fields() -> None:
+    """A reversal keeps the values it was given and converts to a dictionary, as needed to export it."""
     reversal = _reversal(0.5, 2.0, at_full_current=True)
     assert reversal.v_end == pytest.approx(2.998)
     assert dataclasses.asdict(reversal)["span_mV"] == 2.0
 
 
 def test_half_cycle_signal_defaults() -> None:
+    """
+    A half-cycle that has not been processed looks empty rather than measured.
+
+    Arrays are empty and measurements are NaN, so that a missing result cannot be read as a genuine zero.
+    """
     sig = signal.HalfCycleSignal(cycle=1, step="Charge", direction=1.0)
     for name in ("voltage", "dqdv_raw", "dqdv", "occupancy"):
         assert getattr(sig, name).size == 0
@@ -1089,6 +1192,7 @@ def test_half_cycle_signal_defaults_not_shared() -> None:
 
 
 def test_half_cycle_signal_reversal_summaries() -> None:
+    """Reversed charge counts only reversals at full current, but the widest reversal considers all of them."""
     sig = signal.HalfCycleSignal(
         cycle=1,
         step="Charge",
@@ -1130,6 +1234,12 @@ def _reversing_step(direction: float = 1.0) -> pd.DataFrame:
 
 @pytest.mark.parametrize("direction", [1.0, -1.0])
 def test_reversals(direction: float) -> None:
+    """
+    Each run of records moving the wrong way is reported once, with its charge, voltage span and duration.
+
+    Only the first run is at full current. Charge and discharge are both tested because the wrong way differs
+    between them.
+    """
     found = signal.reversals(
         _reversing_step(direction), direction, capacity_col="Charge_Capacity"
     )
@@ -1146,6 +1256,7 @@ def test_reversals(direction: float) -> None:
 
 
 def test_reversals_without_optional_columns() -> None:
+    """Reversals are found from voltage alone; what cannot be measured without the other columns is NaN."""
     df = _reversing_step()[["Voltage"]]
     found = signal.reversals(df, 1.0, capacity_col="Charge_Capacity")
     assert len(found) == 2
@@ -1156,6 +1267,7 @@ def test_reversals_without_optional_columns() -> None:
 
 
 def test_reversals_min_records() -> None:
+    """Reversals shorter than ``min_records`` are left out, so that single-record noise can be ignored."""
     found = signal.reversals(_reversing_step(), 1.0, min_records=2)
     assert [(r.i0, r.i1) for r in found] == [(6, 7)]
 
@@ -1179,6 +1291,7 @@ def test_reversals_acquisition_order() -> None:
     ],
 )
 def test_reversals_none(df: pd.DataFrame) -> None:
+    """A voltage that only moves the right way has no reversals, and nor does a step too short to judge."""
     assert not signal.reversals(df, 1.0)
 
 
@@ -1229,6 +1342,11 @@ def _rising_top() -> np.ndarray:
 
 
 def test_trim_terminals_fixed() -> None:
+    """
+    A fixed trim is taken only from the end where the half-cycle stopped.
+
+    That is the top of a charge and the bottom of a discharge; the opposite end must keep its full range.
+    """
     report = {
         (1, "Charge"): _curve(1, "Charge"),
         (1, "Discharge"): _curve(1, "Discharge"),
@@ -1274,6 +1392,7 @@ def test_trim_terminals_min_points() -> None:
 
 
 def test_trim_terminals_no_half_cycles() -> None:
+    """A dataset with no half-cycles gives no trims, rather than failing."""
     assert not signal.trim_terminals({}, terminal_trim_fixed_mv=75.0)
 
 
@@ -1290,6 +1409,7 @@ def test_terminal_trim_rising_bottom() -> None:
 
 
 def test_terminal_trim_flat() -> None:
+    """A curve that does not rise towards its ends has nothing to trim."""
     assert signal.terminal_trim(TRIM_V, np.full(TRIM_V.size, 100.0)) == (0.0, 0.0)
 
 
@@ -1301,6 +1421,7 @@ def test_terminal_trim_capped() -> None:
 
 
 def test_terminal_trim_options() -> None:
+    """The caller can change how steep a rise must be to count, and how finely it is measured."""
     assert signal.terminal_trim(TRIM_V, _rising_top(), factor=5.0) == (0.0, 0.0)
     # 30 mV bands: the first is all rise, the second only a third of it, so one band is trimmed.
     assert signal.terminal_trim(TRIM_V, _rising_top(), band_mV=30.0) == pytest.approx(
@@ -1321,10 +1442,17 @@ def test_terminal_trim_options() -> None:
 def test_terminal_trim_degenerate(
     voltage: np.ndarray, dqdv: np.ndarray, band: float | None
 ) -> None:
+    """Nothing is trimmed when the curve or the band width cannot support a measurement."""
     assert signal.terminal_trim(voltage, dqdv, band_mV=band) == (0.0, 0.0)
 
 
 def test_apply_terminal_trim() -> None:
+    """
+    Trimming shortens the curve at both ends but leaves the measured capacity alone.
+
+    The capacity is what the cell delivered, whether or not the curve still shows all of it. The original signal is
+    not modified.
+    """
     sig = _curve(1, "Charge", _rising_top())
     sig.capacity = 123.0
     trimmed = signal.apply_terminal_trim(sig, 0.1, 0.04)
@@ -1355,6 +1483,7 @@ def test_apply_terminal_trim_misaligned_raw() -> None:
     ],
 )
 def test_apply_terminal_trim_unchanged(low: float, high: float, empty: bool) -> None:
+    """The signal is returned as it was when there is nothing to trim or too little would be left."""
     sig = (
         signal.HalfCycleSignal(cycle=1, step="Charge", direction=1.0)
         if empty
@@ -1403,6 +1532,7 @@ def _half_cycle_rows(
 
 
 def test_voltage_window(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """The window is the full voltage range less a margin at each end, 50 mV unless the caller says otherwise."""
     dataset = make_dataset(_half_cycle_rows(1, "Charge", np.linspace(3.0, 4.0, 30)))
     assert signal.voltage_window(dataset) == pytest.approx((3.05, 3.95))
     assert signal.voltage_window(dataset, voltage_trim_mV=100) == pytest.approx(
@@ -1421,6 +1551,7 @@ def test_voltage_window_narrow_falls_back(
 def test_voltage_window_no_clean_frame(
     make_dataset: Callable[..., classes.Dataset],
 ) -> None:
+    """Asking for a window before the data have been cleaned gives a clear error."""
     dataset = make_dataset(_half_cycle_rows(1, "Charge", np.linspace(3.0, 4.0, 30)))
     dataset.clean_df = None
     with pytest.raises(ValueError, match="no cleaned data"):
@@ -1473,6 +1604,11 @@ DERIV_PARAMS: signal.PreprocessParams = {
 
 @pytest.mark.parametrize(("step", "sign"), [("Charge", 1.0), ("Discharge", -1.0)])
 def test_preprocess_half_cycle_histogram(step: str, sign: float) -> None:
+    """
+    The histogram path finds a known peak at 3.5 V, positive on charge and negative on discharge.
+
+    It should do so without despiking or re-signing any records, neither of which this path needs.
+    """
     direction = 1.0 if step == "Charge" else -1.0
     curve, info = signal.preprocess_half_cycle(
         _raw_step(step=step),
@@ -1523,6 +1659,7 @@ def test_preprocess_half_cycle_histogram_capacity_from_step() -> None:
 
 
 def test_preprocess_half_cycle_histogram_no_capacity() -> None:
+    """The histogram path cannot run without a capacity column, and the note names the one that is missing."""
     df = _raw_step().drop(columns="Charge_Capacity")
     curve, info = signal.preprocess_half_cycle(
         df, HIST_PARAMS, direction=1.0, window=(3.0, 4.0), step="Charge"
@@ -1532,6 +1669,7 @@ def test_preprocess_half_cycle_histogram_no_capacity() -> None:
 
 
 def test_preprocess_half_cycle_histogram_too_few_bins() -> None:
+    """A window too narrow to hold a useful number of bins gives no curve and a note saying why."""
     curve, info = signal.preprocess_half_cycle(
         _raw_step(), HIST_PARAMS, direction=1.0, window=(3.5, 3.51), step=None
     )
@@ -1540,6 +1678,7 @@ def test_preprocess_half_cycle_histogram_too_few_bins() -> None:
 
 
 def test_preprocess_half_cycle_derivative() -> None:
+    """The derivative path removes an obvious spike, smooths the curve and returns it in order of voltage."""
     df = _raw_step()
     df.loc[100, "dQ/dV"] = 1e6  # a spike
     curve, info = signal.preprocess_half_cycle(
@@ -1560,6 +1699,11 @@ def test_preprocess_half_cycle_derivative() -> None:
 
 
 def test_preprocess_half_cycle_derivative_rebin_and_second_smooth() -> None:
+    """
+    Rebinning sets the number of points on the curve, and a second smooth does not change it.
+
+    A 0.9 V window in 20 mV bins gives 45 points. Despiking is switched off, so no spikes may be reported.
+    """
     params: signal.PreprocessParams = {
         **DERIV_PARAMS,
         "spike_removal": False,
@@ -1575,6 +1719,7 @@ def test_preprocess_half_cycle_derivative_rebin_and_second_smooth() -> None:
 
 
 def test_preprocess_half_cycle_derivative_too_few_points() -> None:
+    """A window holding fewer than five records gives no curve and a note saying why."""
     curve, info = signal.preprocess_half_cycle(
         _raw_step(), DERIV_PARAMS, direction=1.0, window=(3.5, 3.505)
     )
@@ -1583,6 +1728,7 @@ def test_preprocess_half_cycle_derivative_too_few_points() -> None:
 
 
 def test_preprocess_half_cycle_default_method(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The module's ``DQDV_METHOD`` decides the path when the parameters do not name one."""
     monkeypatch.setattr(signal, "DQDV_METHOD", "derivative")
     _, info = signal.preprocess_half_cycle(
         _raw_step(), {}, direction=1.0, window=(3.05, 3.95)
@@ -1591,6 +1737,7 @@ def test_preprocess_half_cycle_default_method(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_preprocess_half_cycle_bad_method() -> None:
+    """A misspelt or unsupported method is an error, rather than silently using the default."""
     with pytest.raises(ValueError, match="dqdv_method must be one of"):
         signal.preprocess_half_cycle(
             _raw_step(), {"dqdv_method": "fourier"}, direction=1.0, window=(3.0, 4.0)
@@ -1621,6 +1768,11 @@ def _two_half_cycles(make_dataset: Callable[..., classes.Dataset]) -> classes.Da
 def test_half_cycle_report_histogram(
     step: str, direction: float, make_dataset: Callable[..., classes.Dataset]
 ) -> None:
+    """
+    A histogram report brings together the curve, its bin details and the facts about the half-cycle.
+
+    The window is not given, so it must be taken from the dataset. The sign of the curve must follow the step.
+    """
     dataset = _two_half_cycles(make_dataset)
     sig = signal.half_cycle_report(
         dataset, 1, step, {"dqdv_method": "histogram", "histogram_bin_mV": 10.0}
@@ -1642,6 +1794,7 @@ def test_half_cycle_report_histogram(
 def test_half_cycle_report_derivative(
     make_dataset: Callable[..., classes.Dataset],
 ) -> None:
+    """A derivative report keeps to the window it is given and leaves the histogram-only fields unset."""
     dataset = _two_half_cycles(make_dataset)
     sig = signal.half_cycle_report(
         dataset,
@@ -1662,6 +1815,7 @@ def test_half_cycle_report_derivative(
 def test_half_cycle_report_no_curve(
     make_dataset: Callable[..., classes.Dataset],
 ) -> None:
+    """A half-cycle with no curve is still reported, with its record count and the reason."""
     dataset = _two_half_cycles(make_dataset)
     sig = signal.half_cycle_report(
         dataset, 1, "Charge", {"dqdv_method": "derivative"}, window=(5.0, 6.0)
@@ -1674,6 +1828,7 @@ def test_half_cycle_report_no_curve(
 def test_half_cycle_report_reversals(
     make_dataset: Callable[..., classes.Dataset],
 ) -> None:
+    """A backwards step in the raw voltage is found and its position recorded in the report."""
     voltage = np.linspace(3.0, 4.0, 200)
     voltage[100] = voltage[98]  # one step backwards
     dataset = make_dataset(_half_cycle_rows(1, "Charge", voltage))
