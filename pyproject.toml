@@ -117,7 +117,8 @@ markers = [
 skip = 'uv.lock'
 count = ''
 quiet-level = 3
-# ignore-words-list = ''
+# A trough is the low point between two dQ/dV peaks.
+ignore-words-list = 'trough'
 
 [tool.coverage]
 run.source = ["ratatosk"]

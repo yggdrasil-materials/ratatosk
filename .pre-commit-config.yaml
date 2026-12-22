@@ -20,6 +20,8 @@ repos:
       - id: mixed-line-ending
       - id: name-tests-test
         args: ["--pytest-test-first"]
+        # Helper modules the tests import, not tests themselves.
+        exclude: ^tests/parity\.py$
       - id: requirements-txt-fixer
       - id: trailing-whitespace
 
