@@ -81,6 +81,7 @@ def test_residual_excess_regions() -> None:
 
 
 def test_residual_excess_regions_ignores_nan_and_negative() -> None:
+    """Missing or negative residual is never an excess region."""
     residual = -np.ones(VOLTAGE.size)
     residual[100:200] = np.nan
     assert not fitting.residual_excess_regions(VOLTAGE, residual)
@@ -96,10 +97,16 @@ def test_residual_excess_regions_ignores_nan_and_negative() -> None:
 def test_residual_excess_regions_unusable(
     voltage: np.ndarray, residual: np.ndarray
 ) -> None:
+    """Too few points, or a residual that does not match the voltages, gives no regions."""
     assert not fitting.residual_excess_regions(voltage, residual)
 
 
 def test_band_regions(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    A broad excess that recurs across the sampled half-cycles becomes a band region for each step, and is logged.
+
+    The region records its centre, extent, width and how often it was seen.
+    """
     regions = fitting.band_regions(_shelf_jobs())
     assert set(regions) == {"Charge", "Discharge"}
     (shelf,) = regions["Charge"]
@@ -124,6 +131,7 @@ def test_band_regions_sample() -> None:
 
 
 def test_band_regions_thresholds(caplog: pytest.LogCaptureFixture) -> None:
+    """A region seen too rarely, or carrying too little of the excess, is not kept, and the log says so."""
     assert fitting.band_regions(_shelf_jobs(), min_occupancy=1.01) == {
         "Charge": [],
         "Discharge": [],
@@ -167,6 +175,7 @@ def _region(centre: float, occupancy: float = 1.0) -> fitting.BandRegion:
 
 
 def test_describe_band_set() -> None:
+    """Each step's band regions are described in a line each, and a step without any says the peaks account for the curve."""
     lines = fitting.describe_band_set(
         {"Discharge": [], "Charge": [_region(3.95, 0.5), _region(4.2) | {"n_cells": 2}]}
     )
@@ -193,6 +202,11 @@ def test_reconcile_band_sets_unchanged() -> None:
 def test_reconcile_band_sets_pools_replicates(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """
+    A band region shared by enough replicates of the same material is given to a replicate that lacks it.
+
+    A replicate of another material gains nothing, and the pooling is logged.
+    """
     monkeypatch.setattr(fitting, "BAND_REGION_SHARED_OCCUPANCY", 0.5)
     sets = {
         "a": {"Charge": [_region(3.95), _region(4.25, 0.4)]},
@@ -224,6 +238,7 @@ def test_reconcile_band_sets_pools_replicates(
 def test_band_ceiling_volts(
     ceiling: float, voltage: list[float], expected: float
 ) -> None:
+    """The band width ceiling is a fraction of the curve's voltage span, ignoring missing voltages."""
     spec = fitting.FitSpec([3.5], band_ceiling=ceiling)
     assert fitting.band_ceiling_volts(spec, voltage) == pytest.approx(expected)
 
@@ -241,11 +256,13 @@ def test_band_ceiling_volts(
 def test_band_ceilings(
     band_width_max: float | list[float] | None, expected: list[float]
 ) -> None:
+    """The band width limit is given per component, from one value for all or a list padded or cut to fit."""
     spec = fitting.FitSpec([3.3, 3.5, 3.7], band_width_max=band_width_max)
     assert fitting._band_ceilings(spec).tolist() == expected
 
 
 def test_fit_spec_defaults() -> None:
+    """A specification holds the centres and the documented defaults for everything else."""
     spec = fitting.FitSpec([3.4, 3.6])
     assert spec.centres.tolist() == [3.4, 3.6]
     assert spec.baseline_degree == 3
@@ -273,6 +290,7 @@ def test_fit_spec_defaults() -> None:
 
 
 def test_fit_spec_coercion() -> None:
+    """Every setting is stored as its documented type: floats, integers, tuples and arrays."""
     spec = fitting.FitSpec(
         [3, 4],
         sigma_min=1,
@@ -310,6 +328,7 @@ def test_fit_spec_coercion() -> None:
 
 
 def test_fit_spec_replace() -> None:
+    """Replacing settings makes a new specification, leaves the original alone, and rejects unknown names."""
     spec = fitting.FitSpec([3.4, 3.6], shoulder_of=[None, 0])
     changed = spec.replace(fraction=0.4, band_seeds=[(3.9, 300.0)])
     assert changed.fraction == 0.4
@@ -322,6 +341,7 @@ def test_fit_spec_replace() -> None:
 
 
 def test_fit_spec_repr() -> None:
+    """The representation summarises the number of peaks, baseline, width range and any held shape."""
     assert (
         repr(fitting.FitSpec([3.4, 3.6]))
         == "FitSpec(n=2, deg=3, sigma=0.003-0.2, eta free)"
@@ -365,6 +385,7 @@ def test_rpv_area1_flat_top() -> None:
 
 
 def test_rpv_area1_sigma_floor() -> None:
+    """A zero width is floored, so the unit-area profile stays finite."""
     assert np.isfinite(fitting._rpv_area1(np.array([0.1]), 0.0, 0.0, 0.5)).all()
 
 
@@ -382,6 +403,7 @@ def test_rect_pseudo_voigt(width: float) -> None:
 
 
 def test_rect_pseudo_voigt_is_lmfit_pseudo_voigt() -> None:
+    """With no flat top the profile is lmfit's pseudo-Voigt, and the model names its parameters in that order."""
     model = fitting._LMModel(fitting.rect_pseudo_voigt)
     assert model.param_names == ["amplitude", "center", "width", "sigma", "fraction"]
     x = np.linspace(3.0, 4.0, 101)
@@ -392,6 +414,7 @@ def test_rect_pseudo_voigt_is_lmfit_pseudo_voigt() -> None:
 
 
 def test_asym_rect_pseudo_voigt_symmetric() -> None:
+    """With equal widths either side, the asymmetric profile is the symmetric one."""
     x = np.linspace(3.0, 4.0, 101)
     np.testing.assert_array_equal(
         fitting.asym_rect_pseudo_voigt(x, 2.0, 3.5, 0.1, 0.02, 0.02, 0.3),
@@ -430,6 +453,7 @@ def test_asym_rect_pseudo_voigt(width: float) -> None:
 def test_shoulder_parents(
     centres: list[float], is_shoulder: list[bool], expected: tuple[int | None, ...]
 ) -> None:
+    """Each shoulder is attached to its nearest primary; without a primary, or with mismatched inputs, none is."""
     assert fitting.shoulder_parents(centres, is_shoulder) == expected
 
 
@@ -471,10 +495,12 @@ def test_spec_for_profile_from_detection() -> None:
 def test_spec_for_profile_class(
     profile: dict[str, str] | str, sigma_max: float
 ) -> None:
+    """The width limit follows the profile class, given as a name or a mapping; anything unknown is broad."""
     assert fitting.spec_for_profile([3.3, 3.6], profile).sigma_max == sigma_max
 
 
 def test_spec_for_profile_bare_centres() -> None:
+    """From bare centres the specification has no shoulders and no starting widths or heights."""
     spec = fitting.spec_for_profile([3.3, 3.6], "broad")
     assert spec.shoulder_of == (None, None)
     assert spec.sigma0 is None
@@ -482,6 +508,11 @@ def test_spec_for_profile_bare_centres() -> None:
 
 
 def test_spec_for_profile_options() -> None:
+    """
+    The shape, band ceiling and evaluation limit can be set, and primaries_only drops the shoulders.
+
+    When every peak is a shoulder, primaries_only keeps them all.
+    """
     spec = fitting.spec_for_profile(
         DETECTED,
         "broad",
@@ -535,6 +566,7 @@ def test_spec_for_profile_unmeasured_widths() -> None:
 def test_resolved_shoulders(
     shoulder_of: list[int | None], expected: dict[int, int]
 ) -> None:
+    """Shoulder links resolve to a primary, collapsing chains and dropping links to itself, out of range or in a loop."""
     spec = fitting.FitSpec(
         [3.0 + 0.1 * k for k in range(len(shoulder_of))], shoulder_of=shoulder_of
     )
@@ -542,6 +574,7 @@ def test_resolved_shoulders(
 
 
 def test_resolved_shoulders_short_tuple() -> None:
+    """A shoulder list shorter than the centres covers only the peaks it names."""
     spec = fitting.FitSpec([3.3, 3.4, 3.5])
     spec.shoulder_of = (None, 0)
     assert fitting._resolved_shoulders(spec) == {1: 0}
@@ -574,6 +607,11 @@ def _shoulder_jobs(n_cycles: int = 4) -> list[fitting.FitJob]:
 
 
 def test_calibrate_shape(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    The peak shape is calibrated on the sampled shoulder fits: the median mixing fraction and shoulder width ratio.
+
+    Each is held for the dataset unless it is refined per half-cycle, and the calibration is logged.
+    """
     shape = fitting.calibrate_shape(_shoulder_jobs(), n=3)
     assert shape["n"] == 3
     assert shape["fraction_median"] is not None
@@ -593,6 +631,7 @@ def test_calibrate_shape(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_calibrate_shape_nothing() -> None:
+    """Without any fits there is nothing to calibrate."""
     shape = fitting.calibrate_shape([], verbose=False)
     assert (shape["fraction"], shape["sigma_ratio"], shape["n"]) == (None, None, 0)
     assert np.isnan(shape["fraction_spread"])
@@ -600,6 +639,7 @@ def test_calibrate_shape_nothing() -> None:
 
 
 def test_median_and_spread() -> None:
+    """The median and spread of a list; an empty list has no median."""
     median, spread = fitting._median_and_spread([float(x) for x in range(11)])
     assert (median, spread) == (5.0, pytest.approx(8.0))
     median, spread = fitting._median_and_spread([])
@@ -652,6 +692,7 @@ def test_log_shape_fraction(
     expected: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """The log says whether the mixing fraction was measured, held, pinned, undetermined or refined per half-cycle."""
     fitting._log_shape(eta, eta_spread, 8, None, float("nan"), 0)
     assert expected in _said(caplog)
     assert "shoulder ratio" not in caplog.text
@@ -669,6 +710,7 @@ def test_log_shape_fraction(
 def test_log_shape_ratio(
     k_spread: float, expected: str, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """The log says whether the shoulder width ratio was held or refined, and when it is pinned at a bound."""
     fitting._log_shape(None, float("nan"), 0, 0.99, k_spread, 8)
     assert "shoulder ratio k" in caplog.text
     assert "(pinned at a bound)" in _said(caplog)
@@ -721,6 +763,7 @@ def test_build_model_seeds_and_window() -> None:
 
 
 def test_build_model_shoulder_and_held_shape() -> None:
+    """A shoulder's width is tied to its primary's by a ratio, free unless held, and a held mixing fraction is fixed."""
     spec = fitting.FitSpec(
         [3.4, 3.46], baseline_degree=None, shoulder_of=[None, 0], fraction=0.3
     )
@@ -738,6 +781,7 @@ def test_build_model_shoulder_and_held_shape() -> None:
 
 
 def test_build_model_band() -> None:
+    """A band component gets a flat top that can grow up to its limit; a peak's is fixed at zero."""
     spec = fitting.FitSpec([3.4, 3.95], baseline_degree=None, band_width_max=[0.0, 0.3])
     model, params = fitting.build_model(GRID, _shelf_curve(), spec)
     assert "p1_width" in model.param_names
@@ -748,6 +792,7 @@ def test_build_model_band() -> None:
 
 @pytest.mark.parametrize("edge_only", [False, True])
 def test_build_model_asymmetry(edge_only: bool) -> None:
+    """Asymmetric peaks get a right-hand width, free only at the edges or tied by one shared ratio."""
     spec = fitting.FitSpec(
         [3.05, 3.6], baseline_degree=None, asymmetry=True, asymmetry_edge_only=edge_only
     )
@@ -762,6 +807,7 @@ def test_build_model_asymmetry(edge_only: bool) -> None:
 
 
 def test_build_model_no_centres() -> None:
+    """A model needs at least one centre."""
     with pytest.raises(ValueError, match="at least one centre"):
         fitting.build_model(GRID, _shelf_curve(), fitting.FitSpec([]))
 
@@ -772,6 +818,7 @@ def test_build_model_no_centres() -> None:
     "leaves Parameters lmfit refuses; kept as the 1.9.0.75 notebook behaves, for parity",
 )
 def test_fit_single_bare_peak() -> None:
+    """A single peak without a baseline cannot be fitted; this fails, as it does in the notebook."""
     spec = fitting.spec_for_profile([3.4], "broad")
     assert fitting.fit_half_cycle(GRID, _shelf_curve(), spec, key=(1, "Charge"))[
         "success"
@@ -794,6 +841,7 @@ def test_derived_symmetric(sigma_r: float | None) -> None:
     "so it reports the Gaussian part 15% low; kept as the 1.9.0.75 notebook behaves, for parity",
 )
 def test_derived_symmetric_height_is_the_curve_drawn() -> None:
+    """The derived height should be the height of the curve drawn; this fails, as it does in the notebook."""
     height = fitting._derived(0.02, 2.0, 0.3)[1]
     assert height == pytest.approx(
         pvoigt(np.array([0.0]), 2.0, 0.0, 0.02, 0.3)[0], rel=1e-3
@@ -842,6 +890,7 @@ def _component(
 
 
 def test_degenerate_component() -> None:
+    """A tiny component almost on top of a larger one is degenerate."""
     rows = [
         _component(0, 3.40, 100.0),
         _component(1, 3.405, 0.5),
@@ -870,6 +919,7 @@ def test_degenerate_component() -> None:
     ],
 )
 def test_degenerate_component_none(rows: list[dict[str, float]]) -> None:
+    """Components that are large enough, apart, alone, without area or without a width are not degenerate."""
     assert fitting._degenerate_component(rows) is None
 
 
@@ -884,6 +934,7 @@ def test_degenerate_component_none(rows: list[dict[str, float]]) -> None:
 def test_drop_shoulder_index(
     shoulder_of: list[int | None], drop: int, expected: tuple[int | None, ...]
 ) -> None:
+    """Dropping a component removes its shoulder links and shifts the indices after it."""
     spec = fitting.FitSpec(
         [3.0 + 0.1 * k for k in range(len(shoulder_of))], shoulder_of=shoulder_of
     )
@@ -897,6 +948,11 @@ SHELF_CURVE = TWO_PEAK_CURVE + 8.0 * ((GRID > 3.9) & (GRID < 4.15))
 
 
 def test_fit_half_cycle() -> None:
+    """
+    Two clean peaks are fitted at their centres and widths, and the result records the fit and its quality.
+
+    The components account for the whole curve.
+    """
     result = fitting.fit_half_cycle(
         GRID,
         TWO_PEAK_CURVE,
@@ -997,6 +1053,7 @@ def test_fit_half_cycle_band_seeds(centres: list[float]) -> None:
 
 
 def test_stderr_and_value() -> None:
+    """A parameter's value and standard error are read when it has them, and NaN when it does not."""
     params = fitting._LMModel(fitting.rect_pseudo_voigt).make_params(amplitude=2.0)
     params["amplitude"].stderr = 0.1
     assert fitting._stderr(params, "amplitude") == 0.1
@@ -1006,6 +1063,7 @@ def test_stderr_and_value() -> None:
 
 
 def test_runs_z() -> None:
+    """The runs test of the residual's signs is high when it alternates, low in blocks and near zero for noise."""
     alternating = np.array([1.0, -1.0] * 10)
     assert fitting._runs_z(alternating) > 3
     blocks = np.array([1.0] * 10 + [-1.0] * 10)
@@ -1023,10 +1081,12 @@ def test_runs_z() -> None:
     ],
 )
 def test_runs_z_unmeasurable(resid: list[float]) -> None:
+    """A residual too short, of one sign, or only zeros cannot be tested."""
     assert np.isnan(fitting._runs_z(resid))
 
 
 def test_fit_quality() -> None:
+    """The fit's peak height ratio, overshoot and largest residual are measured against the data above the baseline."""
     data = np.array([0.0, 1.0, 4.0, 1.0, 0.0])
     baseline = np.zeros(5)
     short = fitting.fit_quality(data, 0.5 * data, baseline)
@@ -1049,6 +1109,7 @@ def test_fit_quality() -> None:
     ],
 )
 def test_fit_quality_unmeasurable(data: list[float], total: list[float]) -> None:
+    """A curve too short, or one that does not match the fit, cannot be measured."""
     quality = fitting.fit_quality(data, total, np.zeros(len(total)))
     assert np.isnan(
         [
@@ -1110,12 +1171,14 @@ def test_evaluate_redraws_the_fit(curve: np.ndarray, spec: fitting.FitSpec) -> N
 
 
 def test_evaluate_nothing() -> None:
+    """Evaluating an empty fit gives a zero total."""
     curves = fitting.evaluate({}, GRID)
     assert list(curves) == ["total"]
     assert not curves["total"].any()
 
 
 def test_cpu_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker count is the one asked for, at least one, or one fewer than the cores when not given."""
     assert fitting._cpu_budget(4) == 4
     assert fitting._cpu_budget(0) == 1
     monkeypatch.setattr(fitting.os, "cpu_count", lambda: 8)
@@ -1213,6 +1276,7 @@ class _Executor:
 def test_measure_worker_cost_mb(
     monkeypatch: pytest.MonkeyPatch, fail: str, expected: float | None
 ) -> None:
+    """A worker's memory is measured from a probe, which is always shut down, and is None when the probe fails."""
     monkeypatch.setattr(fitting, "_WORKER_COST_MB", {})
     monkeypatch.setattr(
         fitting,
@@ -1225,6 +1289,7 @@ def test_measure_worker_cost_mb(
 
 
 def test_measure_worker_cost_mb_cached(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The measurement is cached unless forced, and the probe can be switched off."""
     monkeypatch.setattr(fitting, "_WORKER_COST_MB", {"rss": 99.0})
     monkeypatch.setattr(fitting, "ProcessPoolExecutor", _Executor)
     assert fitting.measure_worker_cost_mb() == 99.0
@@ -1234,6 +1299,7 @@ def test_measure_worker_cost_mb_cached(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_available_memory_mb(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Free memory is read from the system, and is None when it cannot be read."""
     free = fitting._available_memory_mb()
     assert free is not None
     assert free > 0
@@ -1274,6 +1340,7 @@ def test_memory_budget_workers(
     workers: int,
     how: str,
 ) -> None:
+    """The workers that fit in half the free memory are counted from the measured cost, clamped or assumed."""
     monkeypatch.setattr(fitting, "_available_memory_mb", lambda: free_mb)
     monkeypatch.setattr(fitting, "measure_worker_cost_mb", lambda: measured_mb)
     n, reason = fitting.memory_budget_workers()
@@ -1283,6 +1350,7 @@ def test_memory_budget_workers(
 
 
 def test_memory_budget_workers_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a reading of free memory, the workers are sized on the cores alone."""
     monkeypatch.setattr(fitting, "_available_memory_mb", lambda: None)
     n, reason = fitting.memory_budget_workers()
     assert n is None
@@ -1345,6 +1413,7 @@ class _Pool:
 def test_release_workers(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """A live worker pool is shut down and the release is logged."""
     pool = _Pool()
     monkeypatch.setattr(fitting.reusable_executor, "_executor", pool)
     assert fitting.release_workers(verbose=True)
@@ -1363,11 +1432,13 @@ def test_release_workers(
 def test_release_workers_nothing_released(
     monkeypatch: pytest.MonkeyPatch, pool: _Pool | None
 ) -> None:
+    """With no pool, one already shut down, or one that fails to shut down, nothing is released."""
     monkeypatch.setattr(fitting.reusable_executor, "_executor", pool)
     assert not fitting.release_workers()
 
 
 def test_plan_workers_serial(caplog: pytest.LogCaptureFixture) -> None:
+    """Too few fits, one worker asked for, or too little estimated time keeps the fitting serial."""
     jobs = _shoulder_jobs(6)
     assert fitting.plan_workers(jobs[:3], n_jobs=4) == (1, [], 0.0)
     assert "too few to parallelise" in caplog.text
@@ -1401,6 +1472,7 @@ def test_plan_workers_parallel(
     workers: int,
     said: str,
 ) -> None:
+    """Parallel fitting uses the cores, held back by memory or the worker ceiling, and the log says why."""
     monkeypatch.setattr(fitting, "PARALLEL_MIN_SECONDS", 0.0)
     monkeypatch.setattr(fitting, "memory_budget_workers", lambda: budget)
     if memory is not None:
@@ -1414,6 +1486,7 @@ def test_plan_workers_parallel(
 def test_fit_many_serial(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Every job is fitted in order, progress is logged, and no jobs give no results."""
     monkeypatch.setattr(fitting, "PROGRESS_MIN_JOBS", 1)
     monkeypatch.setattr(fitting, "PROGRESS_EVERY_SECONDS", 0.0)
     jobs = _shoulder_jobs(5)
@@ -1493,4 +1566,5 @@ def test_fit_many_lost_result(monkeypatch: pytest.MonkeyPatch) -> None:
     [((1, "Charge"), (1, "Charge")), ([1, "Charge"], "[1, 'Charge']"), (None, None)],
 )
 def test_hashable(key: object, expected: object) -> None:
+    """A fit's key is kept when hashable, written as text when not, and None stays None."""
     assert fitting._hashable(key) == expected

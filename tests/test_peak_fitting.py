@@ -107,6 +107,7 @@ def _checked(
 
 
 def test_reference_jobs() -> None:
+    """The reference cycle's half-cycles become the calibration jobs; a reference cycle without peaks gives none."""
     preprocessed, found = _stages()
     jobs, shoulder_fraction, n_primaries, n_components = peak_fitting.reference_jobs(
         preprocessed.signals, found, PROFILE
@@ -123,6 +124,7 @@ def test_reference_jobs() -> None:
 
 
 def test_fit_jobs() -> None:
+    """Every half-cycle with peaks becomes a fit job, up to the fit limit and leaving out the skipped ones."""
     preprocessed, found = _stages()
     model = {"band_ceiling_span_fraction": 0.3, "primaries_only": True}
     jobs = peak_fitting.fit_jobs(preprocessed.signals, found, PROFILE, model)
@@ -136,6 +138,7 @@ def test_fit_jobs() -> None:
 
 
 def test_resolvability(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """The verdict on the reference cycle is one of the three, with the model it implies."""
     preprocessed, found = _stages()
     verdict = peak_fitting.resolvability(
         make_dataset([{"Cycle": 1}]), preprocessed.signals, found, PROFILE
@@ -151,6 +154,11 @@ def test_resolvability(make_dataset: Callable[..., classes.Dataset]) -> None:
 def test_run(
     make_dataset: Callable[..., classes.Dataset], caplog: pytest.LogCaptureFixture
 ) -> None:
+    """
+    The stage calibrates the shape, then fits every half-cycle it should with it, and logs its progress.
+
+    A half-cycle the integrity stage says to skip is not fitted.
+    """
     preprocessed, found = _stages()
     result = peak_fitting.run(
         make_dataset([{"Cycle": 1}]),
@@ -204,6 +212,7 @@ def test_run_not_decomposed(
 
 
 def test_log_fits(caplog: pytest.LogCaptureFixture) -> None:
+    """The log counts the fits that succeeded and converged, and the ones that ran to the evaluation ceiling."""
     results = [
         {"success": True, "converged": True},
         {
