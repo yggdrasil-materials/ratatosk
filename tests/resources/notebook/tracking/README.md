@@ -9,7 +9,9 @@ from) on the histogram path, for both test files:
 | `mnc111` | `JQ_MNC111_3-4.5V_0.1C_B_08052026.xlsx`          | 278 mAh/g            |
 | `p3`     | `JQ-P3-NaNiMnO2-35_-2-4.2V-0.1C-A-20062025.xlsx` | 160 mAh/g            |
 
-The package must reproduce these exactly. The MNC111 parameter table is identical, column for column, to the
+The package must reproduce these on a matching machine: they depend on the fits, which reproduce exactly only where
+the arithmetic matches the machine they were made on. See "Reproducing these" in `../fitting/README.md`; the tests
+that read them run only with the `e2e` marker. The MNC111 parameter table is identical, column for column, to the
 `*_fitted_parameters.csv` of a full headless run of the notebook (which adds three columns from Cell 13).
 
 | File              | Contents                                                                                        |
@@ -19,8 +21,8 @@ The package must reproduce these exactly. The MNC111 parameter table is identica
 | `delta_v.csv`     | `DeltaV.df` from `analyse.delta_v`                                                              |
 | `coherence.csv`   | `analyse.coherence_audit`                                                                       |
 | `tracking.json`   | The tracking summary and its printed text, the low-fidelity and area-growth flags with the      |
-|                   | capacity retention they were judged against (from the Cell 6a cycling table), the redox pairs, |
-|                   | their changes and printed text, and the capacity attribution                                    |
+|                   | capacity retention they were judged against (from the Cell 6a cycling table), the redox         |
+|                   | pairs, their changes and printed text, and the capacity attribution                             |
 
 The four large P3 files are stored gzipped (`*.gz`); the tests read either form.
 

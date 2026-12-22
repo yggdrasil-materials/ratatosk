@@ -1,7 +1,11 @@
 """Parity of peak tracking, redox pairing, capacity attribution and the coherence audit with the 1.9.0.75 notebook.
 
 The notebook results in ``tests/resources/notebook/tracking`` were produced by the notebook's own code; see the
-``README.md`` there. P3 fits 430 half-cycles first, so it runs only with the ``e2e`` marker.
+``README.md`` there.
+
+Every test here runs only with the ``e2e`` marker, because everything tracked comes from fits, which reproduce exactly
+only on a machine whose arithmetic matches the one the notebook results were made on; see the ``README.md`` of the
+fitting results. Numbers are compared as ``parity`` compares them. P3 fits 430 half-cycles first.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from typing import Any, NamedTuple
 import numpy as np
 import pandas as pd
 import pytest
+from parity import assert_close, assert_table_matches
 
 from ratatosk import (
     assessment,
@@ -34,7 +39,9 @@ CELLS = {
     "mnc111": (XLS / "JQ_MNC111_3-4.5V_0.1C_B_08052026.xlsx", 278.0),
     "p3": (XLS / "JQ-P3-NaNiMnO2-35_-2-4.2V-0.1C-A-20062025.xlsx", 160.0),
 }
-PARAMS = [pytest.param("mnc111"), pytest.param("p3", marks=pytest.mark.e2e)]
+PARAMS = list(CELLS)
+
+pytestmark = pytest.mark.e2e
 
 
 def _plain(value: Any) -> Any:
@@ -264,31 +271,14 @@ def _notebook(name: str) -> dict[str, Any]:
     return json.loads(_read(name, "tracking.json"))
 
 
-def _same(ours: object, notebook: object) -> bool:
-    """
-    Compare two JSON-shaped values exactly, NaN included.
-
-    Parameters
-    ----------
-    ours : object
-        The package's value.
-    notebook : object
-        The notebook's.
-
-    Returns
-    -------
-    bool
-        Whether they write the same JSON.
-    """
-    return json.dumps(ours, sort_keys=True) == json.dumps(notebook, sort_keys=True)
-
-
 @pytest.mark.parametrize("name", PARAMS)
 @pytest.mark.parametrize(
     "table", ["parameters.csv", "tracked.csv", "delta_v.csv", "coherence.csv"]
 )
 def test_tables(name: str, table: str, tracked: dict[str, Tracked]) -> None:
-    assert _get(tracked, name).tables[table] == _read(name, table)
+    """The component, tracked-peak, redox-pair and coherence tables match the notebook's Cell 11."""
+    ours = pd.read_csv(_io.StringIO(_get(tracked, name).tables[table]))
+    assert_table_matches(ours, _read(name, table))
 
 
 @pytest.mark.parametrize("name", PARAMS)
@@ -304,4 +294,5 @@ def test_tables(name: str, table: str, tracked: dict[str, Tracked]) -> None:
     ],
 )
 def test_summary(name: str, part: str, tracked: dict[str, Tracked]) -> None:
-    assert _same(_get(tracked, name).summary[part], _notebook(name)[part])
+    """The retention, flags, tracking summary, redox pairs and attribution match the notebook's."""
+    assert_close(_get(tracked, name).summary[part], _notebook(name)[part], part)
