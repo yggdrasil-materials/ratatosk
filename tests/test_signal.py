@@ -630,6 +630,7 @@ def test_quantisation_ripple_scales_with_record_charge() -> None:
 
 
 def test_quantisation_ripple_ignores_sign() -> None:
+    """Test ``signal.quantisation_ripple()`` ignores the sign of second ripple."""
     positive = signal.quantisation_ripple(
         RIPPLE_V,
         RIPPLE_Y,
@@ -661,6 +662,7 @@ def test_quantisation_ripple_ignores_sign() -> None:
     ],
 )
 def test_dqdv_sign(step: object, expected: float) -> None:
+    """Test correct sign is returned by ``signal.dqdv_sign()``."""
     assert signal.dqdv_sign(step) == expected
 
 
@@ -677,6 +679,7 @@ def test_rebin_dqdv_weighted_mean() -> None:
 
 
 def test_rebin_dqdv_unweighted_mean() -> None:
+    """Test ``signal.rebin_dqdv()`` with unweighted mean."""
     voltage = np.array([3.000, 3.0001, 3.0002, 3.0012])
     dqdv = np.array([10.0, 1000.0, 1000.0, 10.0])
     _v, y_binned = signal.rebin_dqdv(voltage, dqdv, bin_width_mV=2.0, weighted=False)
@@ -684,6 +687,7 @@ def test_rebin_dqdv_unweighted_mean() -> None:
 
 
 def test_rebin_dqdv_uses_module_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test ``signal.rebin_dqdv()`` uses module defaults."""
     voltage = np.array([3.000, 3.0001, 3.0002, 3.0012])
     dqdv = np.array([10.0, 1000.0, 1000.0, 10.0])
     monkeypatch.setattr(signal, "REBIN_WEIGHTED", False)
@@ -691,6 +695,7 @@ def test_rebin_dqdv_uses_module_default(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_rebin_dqdv_drops_empty_bins() -> None:
+    """Test ``signa.rebin_dqdv()`` drops empty bins."""
     voltage = np.array([3.0, 3.001, 3.010, 3.011])
     v_binned, y_binned = signal.rebin_dqdv(voltage, np.ones(4), bin_width_mV=2.0)
     np.testing.assert_allclose(v_binned, [3.001, 3.011])
@@ -739,6 +744,7 @@ def _two_plateaux() -> tuple[np.ndarray, np.ndarray]:
 
 
 def test_plateau_structure_two_plateaux() -> None:
+    """Check ``flattest_V``, ``second_flattest_V`` and ``separation_mV`` are correct."""
     voltage, capacity = _two_plateaux()
     result = signal.plateau_structure(voltage, capacity)
     flattest = {round(result["flattest_V"], 1), round(result["second_flattest_V"], 1)}
@@ -775,6 +781,7 @@ def test_plateau_structure_counts_minima() -> None:
 
 
 def test_plateau_structure_too_few_records() -> None:
+    """Check return values are ``NaN``/``0`` when there are too few records."""
     voltage = np.linspace(3.0, 4.0, 25)
     voltage[:10] = np.nan
     result = signal.plateau_structure(voltage, np.linspace(0.0, 100.0, 25))
@@ -785,6 +792,7 @@ def test_plateau_structure_too_few_records() -> None:
 
 
 def test_rebin_sensitivity_real_peak_is_stable() -> None:
+    """Test sensitivity when peak is stable."""
     voltage = np.linspace(3.0, 4.0, 2001)
     dqdv = 100.0 * np.exp(-0.5 * ((voltage - 3.5) / 0.05) ** 2)
     result = signal.rebin_sensitivity(voltage, dqdv)
@@ -812,6 +820,7 @@ def test_rebin_sensitivity_unstable_apex() -> None:
 
 
 def test_rebin_sensitivity_too_few_bins() -> None:
+    """Test that ``NaN``/``0`` are returned when there are too few bins."""
     result = signal.rebin_sensitivity(np.array([3.0, 3.0005]), np.array([1.0, 2.0]))
     assert all(np.isnan(result["apex_V"]))
     assert np.isnan(result["apex_spread_mV"])
@@ -856,6 +865,7 @@ WOBBLE = [10.0, 10.0, -500.0, 10.0, -400.0, 10.0]
 
 
 def test_orient_dqdv_corrects_backward_records() -> None:
+    """Correction of dqdv when orientation is backwards."""
     df = _plateau_charge(WOBBLE)
     out, n = signal.orient_dqdv(df, 1.0, capacity_col="Charge_Capacity")
     assert n == 2
@@ -864,14 +874,15 @@ def test_orient_dqdv_corrects_backward_records() -> None:
 
 
 def test_orient_dqdv_current_reversal_is_kept() -> None:
-    out, n = signal.orient_dqdv(
-        _plateau_charge(WOBBLE, current=[0.1, 0.1, -0.1, 0.1, 0.1, 0.1]), 1.0
-    )
+    """Test orientation with current reversal."""
+    df = _plateau_charge(WOBBLE, current=[0.1, 0.1, -0.1, 0.1, 0.1, 0.1])
+    out, n = signal.orient_dqdv(df, 1.0)
     assert n == 1
     assert out["dQ/dV"][2] == -500.0
 
 
 def test_orient_dqdv_falling_capacity_is_kept() -> None:
+    """Test orientation when falling and capacity is kept."""
     df = _plateau_charge(WOBBLE, capacity=[0.0, 1.0, 2.0, 3.0, 2.5, 5.0])
     out, n = signal.orient_dqdv(df, 1.0, capacity_col="Charge_Capacity")
     assert n == 1
