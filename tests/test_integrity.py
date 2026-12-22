@@ -83,6 +83,7 @@ def _cell(
 
 
 def test_theoretical_capacity(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """The theoretical capacity is the dataset's own, and None when it was not given."""
     dataset, _signals, _window = _cell(make_dataset, [90.0] * 5)
     assert integrity.theoretical_capacity(dataset) is None
     dataset.theoretical_capacity.mah_g = 120.0
@@ -90,6 +91,7 @@ def test_theoretical_capacity(make_dataset: Callable[..., classes.Dataset]) -> N
 
 
 def test_termination_tolerance(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """The termination tolerance comes from the parameters, and None without any."""
     dataset, _signals, _window = _cell(make_dataset, [90.0] * 5)
     assert integrity.termination_tolerance(dataset) == 20.0
     dataset.parameters = None
@@ -97,6 +99,7 @@ def test_termination_tolerance(make_dataset: Callable[..., classes.Dataset]) -> 
 
 
 def test_fit_limit_dies(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """Fitting stops at the last useful cycle when the cell dies, and the reason says when."""
     dataset, signals, _window = _cell(make_dataset, [90.0] * 6 + [0.5] * 4)
     last, reason, limit = integrity.fit_limit(
         dataset, {k: s.capacity for k, s in signals.items()}
@@ -108,6 +111,7 @@ def test_fit_limit_dies(make_dataset: Callable[..., classes.Dataset]) -> None:
 def test_fit_limit_fits_whole_record_when_asked(
     make_dataset: Callable[..., classes.Dataset],
 ) -> None:
+    """With stop_fitting_at_death off, the last useful cycle is found but the whole record is fitted."""
     dataset, signals, _window = _cell(
         make_dataset, [90.0] * 6 + [0.5] * 4, stop_fitting_at_death=False
     )
@@ -120,6 +124,7 @@ def test_fit_limit_fits_whole_record_when_asked(
 def test_fit_limit_dead_cell_settings(
     make_dataset: Callable[..., classes.Dataset],
 ) -> None:
+    """The dead-cell capacity fraction and run length come from the dataset's parameters."""
     dataset, signals, _window = _cell(
         make_dataset,
         [90.0] * 6 + [40.0] * 4,
@@ -132,6 +137,7 @@ def test_fit_limit_dead_cell_settings(
 
 
 def test_fit_limit_never_dies(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """A cell that never dies is fitted to the end of the record."""
     dataset, signals, _window = _cell(make_dataset, [90.0] * 6)
     last, reason, limit = integrity.fit_limit(
         dataset, {k: s.capacity for k, s in signals.items()}
@@ -141,6 +147,12 @@ def test_fit_limit_never_dies(make_dataset: Callable[..., classes.Dataset]) -> N
 
 
 def test_run(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """
+    The stage reports every half-cycle's integrity, which are in progress, and how far to fit.
+
+    Charge beyond the theoretical capacity is banded, and the last half-cycle, caught by the export, is not a
+    measurement.
+    """
     dataset, signals, window = _cell(make_dataset, [90.0] * 6, last_end=3.6)
     dataset.theoretical_capacity.mah_g = 80.0
     result = integrity.run(dataset, signals, window)
@@ -157,6 +169,7 @@ def test_run(make_dataset: Callable[..., classes.Dataset]) -> None:
 
 
 def test_run_no_signals(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """Without any signals the stage reports nothing, and every half-cycle's band is unknown."""
     dataset, _signals, window = _cell(make_dataset, [90.0] * 5)
     result = integrity.run(dataset, {}, window)
     assert result.report.empty

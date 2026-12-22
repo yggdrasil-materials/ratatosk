@@ -101,6 +101,7 @@ def _notebook_csv(name: str, file: str) -> str:
 
 @pytest.mark.parametrize("name", CELLS)
 def test_integrity_report(name: str, cells: dict[str, Cell]) -> None:
+    """The integrity report and every half-cycle's band match the notebook's Cell 5."""
     cell = cells[name]
     report, band = analyse.integrity_report(
         cell.signals,
@@ -119,6 +120,7 @@ def test_integrity_report(name: str, cells: dict[str, Cell]) -> None:
 
 @pytest.mark.parametrize("name", CELLS)
 def test_termination(name: str, cells: dict[str, Cell]) -> None:
+    """The termination check, early terminations and half-cycles in progress match the notebook's."""
     cell = cells[name]
     checked = analyse.termination_check(cell.dataset)
     assert _csv(checked) == _notebook_csv(name, "termination_check.csv")
@@ -132,6 +134,7 @@ def test_termination(name: str, cells: dict[str, Cell]) -> None:
 
 @pytest.mark.parametrize("name", CELLS)
 def test_last_useful_cycle(name: str, cells: dict[str, Cell]) -> None:
+    """The last useful cycle and the reason for it match the notebook's."""
     cell = cells[name]
     last, reason = analyse.last_useful_cycle(
         {k: s.capacity for k, s in cell.signals.items()}

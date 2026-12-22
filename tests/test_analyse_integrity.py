@@ -1,6 +1,6 @@
 """Tests of the cycle-integrity functions in ``ratatosk.analyse``."""
 
-# pylint: disable=protected-access
+# pylint: disable=protected-access,too-many-lines
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 
 def test_integrity_defaults() -> None:
+    """A new record is unbanded, has no theoretical capacity to exceed and no parasitic charge."""
     record = analyse.Integrity(cycle=1, step="Charge", capacity=100.0, n_records=50)
     assert record.band == "unknown"
     assert record.over_theoretical_fraction == analyse.OVER_THEORETICAL_FRACTION
@@ -37,6 +38,11 @@ def test_integrity_defaults() -> None:
 def test_integrity_over_theoretical(
     ratio: float, threshold: float, expected: bool
 ) -> None:
+    """
+    A record is over the theoretical capacity only when its ratio exceeds the record's own threshold.
+
+    A missing ratio (no theoretical capacity given) is never over.
+    """
     record = analyse.Integrity(
         cycle=1,
         step="Charge",
@@ -59,6 +65,7 @@ def test_integrity_over_theoretical(
 def test_integrity_parasitic_fraction(
     capacity: float, parasitic: float, expected: float
 ) -> None:
+    """The parasitic fraction is the parasitic charge's share of the capacity, and NaN without a capacity."""
     record = analyse.Integrity(
         cycle=1,
         step="Charge",
@@ -176,6 +183,13 @@ def _signal(
     ],
 )
 def test_classify_reversals(reversal: signal.Reversal, mechanism: str) -> None:
+    """
+    Each reversal is classified by where it sits on the curve and whether the current was still at full strength.
+
+    On the peak it is a plateau, on the shelf it is parasitic, at or beyond the voltage limit it is a constant-voltage
+    hold, and away from the limit with the current tapering it is the taper. Every event keeps the reversal's own fields
+    and gains its mid voltage.
+    """
     (event,) = analyse.classify_reversals(_signal([reversal]), window=WINDOW)
     assert event["mechanism"] == mechanism
     assert event["voltage"] == pytest.approx(0.5 * (reversal.v_start + reversal.v_end))
@@ -184,6 +198,7 @@ def test_classify_reversals(reversal: signal.Reversal, mechanism: str) -> None:
 
 
 def test_classify_reversals_share() -> None:
+    """The dQ/dV share is the curve's height at the reversal as a fraction of its peak."""
     (peak,) = analyse.classify_reversals(_signal([_reversal(3.5)]), window=WINDOW)
     (shelf,) = analyse.classify_reversals(_signal([_reversal(3.3)]), window=WINDOW)
     assert peak["dqdv_share"] == pytest.approx(1.0)
@@ -221,6 +236,7 @@ def test_classify_reversals_thresholds() -> None:
     ],
 )
 def test_classify_reversals_none(sig: signal.HalfCycleSignal) -> None:
+    """A half-cycle with no reversals, no curve or a flat curve has nothing to classify."""
     assert not analyse.classify_reversals(sig, window=WINDOW)
 
 
@@ -275,6 +291,12 @@ def test_classify_reversals_none(sig: signal.HalfCycleSignal) -> None:
 def test_half_cycle_integrity_bands(
     sig: signal.HalfCycleSignal, band: str, reason: str
 ) -> None:
+    """
+    Each half-cycle gets the band its evidence supports, and the reason says why.
+
+    Too few records or no curve cannot be read; charge reversed on a plateau is normal; parasitic charge is suspect, or
+    ANOMALOUS above the threshold; without a charge figure or a counter capacity the band is unknown.
+    """
     record = analyse.half_cycle_integrity(sig, window=WINDOW)
     assert record.band == band
     assert reason in record.reason
@@ -282,6 +304,7 @@ def test_half_cycle_integrity_bands(
 
 
 def test_half_cycle_integrity_charges() -> None:
+    """Reversed charge is totalled by mechanism, and only the parasitic charge counts towards the fraction."""
     sig = _signal(
         [
             _reversal(3.5, charge=2.0),
@@ -300,6 +323,7 @@ def test_half_cycle_integrity_charges() -> None:
 
 
 def test_half_cycle_integrity_outside_window_charge() -> None:
+    """Charge reversed outside the curve's window is recorded separately and does not condemn the half-cycle."""
     sig = _signal(
         [_reversal(3.3, charge=2.0)], voltage=CURVE_V[100:], dqdv=CURVE_Y[100:]
     )
@@ -331,6 +355,11 @@ def test_half_cycle_integrity_outside_window_charge() -> None:
 def test_half_cycle_integrity_theoretical(
     theoretical: float, band: str, reason: str
 ) -> None:
+    """
+    Passing more charge than the theoretical capacity is ANOMALOUS beyond the tolerance and suspect within it.
+
+    The ratio to the theoretical capacity is recorded either way.
+    """
     record = analyse.half_cycle_integrity(
         _signal([]), window=WINDOW, theoretical_mAh_g=theoretical
     )
@@ -341,6 +370,7 @@ def test_half_cycle_integrity_theoretical(
 
 
 def test_half_cycle_integrity_suspect_names_reversed_charge() -> None:
+    """A suspect over-theoretical half-cycle also says how much of its charge passed backwards."""
     record = analyse.half_cycle_integrity(
         _signal([_reversal(3.5, charge=5.0)]), window=WINDOW, theoretical_mAh_g=90.0
     )
@@ -362,6 +392,7 @@ def test_half_cycle_integrity_unusable_theoretical(
 
 
 def test_half_cycle_integrity_thresholds() -> None:
+    """The anomalous fraction, minimum record count and over-theoretical tolerance can each be set."""
     sig = _signal([_reversal(3.3, charge=1.0)])
     assert (
         analyse.half_cycle_integrity(sig, window=WINDOW, anomalous_fraction=0.005).band
@@ -418,12 +449,14 @@ def _table(flagged: dict[int, float], n_cycles: int = 100) -> pd.DataFrame:
 def test_cell_integrity_verdict_unknown(
     integrity: pd.DataFrame | None, sentence: str
 ) -> None:
+    """Without a usable integrity table the cell cannot be judged, and the sentence says why."""
     verdict = analyse.cell_integrity_verdict(integrity)
     assert verdict["verdict"] == "unknown"
     assert sentence in verdict["sentence"]
 
 
 def test_cell_integrity_verdict_sound() -> None:
+    """A cell with no flagged half-cycle is sound."""
     verdict = analyse.cell_integrity_verdict(_table({}))
     assert verdict["verdict"] == "sound"
     assert verdict["n_total"] == 100
@@ -432,6 +465,11 @@ def test_cell_integrity_verdict_sound() -> None:
 
 
 def test_cell_integrity_verdict_formation() -> None:
+    """
+    Flags confined to the first cycles are put down to formation.
+
+    The verdict records where they start and end, the gaps between them, and the worst over-theoretical ratio.
+    """
     verdict = analyse.cell_integrity_verdict(_table({1: 1.5, 3: 0.9}))
     assert verdict["verdict"] == "formation"
     assert (verdict["first"], verdict["last"], verdict["span"], verdict["gaps"]) == (
@@ -446,6 +484,7 @@ def test_cell_integrity_verdict_formation() -> None:
 
 
 def test_cell_integrity_verdict_recurring() -> None:
+    """Flags spread regularly across most of the cell's life are recurring, and the sentence gives their spacing."""
     verdict = analyse.cell_integrity_verdict(_table({10: 0.9, 40: 0.9, 70: 0.9}))
     assert verdict["verdict"] == "recurring"
     assert (
@@ -455,12 +494,14 @@ def test_cell_integrity_verdict_recurring() -> None:
 
 
 def test_cell_integrity_verdict_clustered() -> None:
+    """Flags close together, with clean cycles after them, are a cluster."""
     verdict = analyse.cell_integrity_verdict(_table({10: 0.9, 12: 0.9, 14: 0.9}))
     assert verdict["verdict"] == "clustered"
     assert "for the remaining 86 cycles" in verdict["sentence"]
 
 
 def test_cell_integrity_verdict_isolated() -> None:
+    """A single flagged half-cycle is isolated, and the sentence names its cycle."""
     verdict = analyse.cell_integrity_verdict(_table({50: 0.9}))
     assert verdict["verdict"] == "isolated"
     assert "at cycle(s) 50" in verdict["sentence"]
@@ -510,6 +551,7 @@ def _capacities(discharge: list[float]) -> dict[tuple[int, str], float]:
 
 
 def test_last_useful_cycle_dies() -> None:
+    """The last useful cycle is the one before the discharge capacity stays below the floor, and the reason says when."""
     last, reason = analyse.last_useful_cycle(_capacities([100.0] * 10 + [1.0] * 5))
     assert last == 10
     assert reason == (
@@ -519,6 +561,7 @@ def test_last_useful_cycle_dies() -> None:
 
 
 def test_last_useful_cycle_never_dies() -> None:
+    """A brief dip below the floor, shorter than the run, does not end the cell's useful life."""
     last, reason = analyse.last_useful_cycle(
         _capacities([100.0, 90.0, 80.0, 1.0, 1.0, 70.0])
     )
@@ -535,6 +578,7 @@ def test_last_useful_cycle_dead_from_the_start() -> None:
 
 
 def test_last_useful_cycle_ignores_non_finite() -> None:
+    """A missing discharge capacity is skipped rather than read as a dead cycle."""
     capacities = _capacities([100.0] * 10 + [1.0] * 5)
     capacities[(5, "Discharge")] = np.nan
     assert analyse.last_useful_cycle(capacities)[0] == 10
@@ -548,10 +592,12 @@ def test_last_useful_cycle_ignores_non_finite() -> None:
     ],
 )
 def test_last_useful_cycle_undecided(discharge: list[float], reason: str) -> None:
+    """Too few cycles, or no capacity to measure against, leaves the question undecided, and the reason says why."""
     assert analyse.last_useful_cycle(_capacities(discharge)) == (None, reason)
 
 
 def test_last_useful_cycle_options() -> None:
+    """The capacity fraction and run length can each be set."""
     capacities = _capacities([100.0] * 10 + [30.0, 30.0] + [100.0] * 5)
     assert analyse.last_useful_cycle(capacities)[0] is None
     assert analyse.last_useful_cycle(capacities, fraction=0.5, run=2)[0] == 10
@@ -569,6 +615,7 @@ def test_last_useful_cycle_options() -> None:
     ],
 )
 def test_clock_to_seconds(value: str, expected: float) -> None:
+    """Clock times in every format the cyclers write are converted to seconds, and anything else to NaN."""
     np.testing.assert_equal(analyse._clock_to_seconds(value), expected)
 
 
@@ -582,6 +629,7 @@ def test_clock_to_seconds(value: str, expected: float) -> None:
     ],
 )
 def test_to_seconds(values: list[object], expected: list[float]) -> None:
+    """A column of numbers or clock times is converted to float seconds, with unreadable entries as NaN."""
     result = analyse._to_seconds(values)
     assert result.dtype == float
     np.testing.assert_array_equal(result.to_numpy(), expected)
@@ -593,6 +641,7 @@ def test_to_seconds(values: list[object], expected: list[float]) -> None:
     "is never reached; kept as the 1.9.0.75 notebook behaves, for parity",
 )
 def test_to_seconds_days() -> None:
+    """Clock times with a day count are converted to seconds; this fails, as it does in the notebook."""
     np.testing.assert_array_equal(
         analyse._to_seconds(["1-00:00:10", "1-00:01:00"]).to_numpy(), [86410.0, 86460.0]
     )
@@ -623,6 +672,12 @@ def test_to_seconds_days() -> None:
     ],
 )
 def test_half_cycle_seconds(frame: pd.DataFrame, expected: float) -> None:
+    """
+    A half-cycle's duration is read from the first time column that has one.
+
+    A step time that resets is read from its span, a cumulative time from its maximum; one reading or no time column
+    gives NaN.
+    """
     np.testing.assert_equal(analyse._half_cycle_seconds(frame), expected)
 
 
@@ -643,6 +698,7 @@ def test_half_cycle_seconds(frame: pd.DataFrame, expected: float) -> None:
     ],
 )
 def test_step_end_reason(frame: pd.DataFrame, expected: str) -> None:
+    """The cycler's reason for ending a step is its last recorded value, and placeholders count as no reason."""
     assert analyse._step_end_reason(frame) == expected
 
 
@@ -694,6 +750,12 @@ def _cycling_rows(
 def test_termination_check_all_reached(
     make_dataset: Callable[..., classes.Dataset],
 ) -> None:
+    """
+    Every half-cycle of a cell that always reaches its cut-off is marked as reaching it.
+
+    The cut-off is measured from the half-cycle's peers in the same direction, and only the last half-cycle is marked
+    as the last.
+    """
     table = analyse.termination_check(make_dataset(_cycling_rows()))
     assert list(table.columns) == [
         "cycle",
@@ -750,6 +812,7 @@ def test_termination_check_terminated_early(
 def test_termination_check_end_reason(
     make_dataset: Callable[..., classes.Dataset],
 ) -> None:
+    """A half-cycle that stopped short is classed by the cycler's own reason when it recorded one."""
     rows = _cycling_rows(ends={(2, "Charge"): 4.0})
     for row in rows:
         row["Step end reason"] = (
@@ -762,6 +825,7 @@ def test_termination_check_end_reason(
 def test_termination_check_tolerance(
     make_dataset: Callable[..., classes.Dataset],
 ) -> None:
+    """A shortfall within the tolerance counts as reaching the cut-off."""
     rows = _cycling_rows(ends={(2, "Charge"): 4.17})
     assert not analyse.termination_check(make_dataset(rows))["reached"].all()
     assert analyse.termination_check(make_dataset(rows), tol_mv=50.0)["reached"].all()
@@ -779,6 +843,7 @@ def test_termination_check_too_few_peers(
 def test_half_cycles_in_progress_caught(
     make_dataset: Callable[..., classes.Dataset],
 ) -> None:
+    """The last half-cycle, short of its cut-off after a short time, was caught by the export, and the reason says so."""
     dataset = make_dataset(
         _cycling_rows(ends={(4, "Discharge"): 3.6}, records={(4, "Discharge"): 10})
     )
@@ -793,6 +858,7 @@ def test_half_cycles_in_progress_caught(
 def test_half_cycles_in_progress_finished(
     make_dataset: Callable[..., classes.Dataset],
 ) -> None:
+    """When every half-cycle reached its cut-off, nothing was caught mid-flight."""
     keys, reason = analyse.half_cycles_in_progress(make_dataset(_cycling_rows()))
     assert keys == set()
     assert reason.endswith("so nothing was caught mid-flight")
@@ -815,6 +881,7 @@ def test_half_cycles_in_progress_stopped_not_caught(
 def test_half_cycles_in_progress_no_reference(
     make_dataset: Callable[..., classes.Dataset],
 ) -> None:
+    """Without enough half-cycles to establish the cut-off, none can be called caught."""
     rows = _cycling_rows(
         n_cycles=2, ends={(2, "Discharge"): 3.6}, records={(2, "Discharge"): 10}
     )
@@ -829,6 +896,7 @@ def test_half_cycles_in_progress_no_reference(
 def test_half_cycles_in_progress_empty(
     make_dataset: Callable[..., classes.Dataset],
 ) -> None:
+    """With no half-cycles there is nothing to judge."""
     dataset = make_dataset(_cycling_rows())
     assert analyse.half_cycles_in_progress(dataset, checked=pd.DataFrame()) == (
         set(),
@@ -847,6 +915,7 @@ def test_early_terminations(make_dataset: Callable[..., classes.Dataset]) -> Non
 
 
 def test_early_terminations_none(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """A cell that always reached its cut-off, or an empty termination check, has no early terminations."""
     dataset = make_dataset(_cycling_rows())
     assert analyse.early_terminations(dataset).empty
     assert analyse.early_terminations(dataset, checked=pd.DataFrame()).empty
@@ -872,6 +941,13 @@ def _signals() -> dict[tuple[int, str], signal.HalfCycleSignal]:
 
 
 def test_integrity_report(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    The report has one row per half-cycle, in cycle order, with its band, and logs a summary.
+
+    The band lookup it returns answers for every half-cycle and is unknown for any other. The log counts each band,
+    totals the unaccounted charge, and reports the half-cycles over the theoretical capacity and the constant-voltage
+    holds.
+    """
     report, band = analyse.integrity_report(
         _signals(), window=WINDOW, filename="cell", theoretical_mAh_g=150.0
     )
@@ -918,6 +994,7 @@ def test_integrity_report(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_integrity_report_plateau_log(caplog: pytest.LogCaptureFixture) -> None:
+    """Reversals on a plateau are logged with their median charge."""
     analyse.integrity_report(
         {(1, "Charge"): _signal([_reversal(3.5, charge=2.0)])},
         window=WINDOW,
@@ -944,6 +1021,7 @@ def test_integrity_report_options(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_integrity_report_empty() -> None:
+    """No signals give an empty report, and every half-cycle's band is unknown."""
     report, band = analyse.integrity_report({}, window=WINDOW)
     assert report.empty
     assert band(1, "Charge") == "unknown"
