@@ -1,42 +1,36 @@
 """
-Q, V, I, t  ->  a dQ/dV curve, and whether it can be trusted.
+Turn Q, V, I and t into a dQ/dV curve, and record whether it can be trusted.
 
-What is ported and what is new
-------------------------------
-PORTED VERBATIM from 1.8.7 Module 1, extracted programmatically rather than
-retyped, because 1.9.0 must reproduce every fitted value bit for bit:
+Two paths build the curve: the histogram path (`histogram_dqdv`, the default) bins the charge each record carried by
+voltage and needs no derivative; the derivative path cleans the cycler's own dQ/dV column by sorting, rebinning,
+despiking and smoothing it. `half_cycle_report` runs either on one half-cycle and records what was measured on the way.
 
-    classify_dqdv_profile   auto_preprocess_params   remove_spikes
-    smooth_dqdv             rebin_dqdv               _strip_cv_hold
+Notes
+-----
+PORTED VERBATIM from 1.8.7 Module 1, extracted programmatically rather than retyped, because 1.9.0 must reproduce
+every fitted value bit for bit: `classify_dqdv_profile`, `auto_preprocess_params`, `remove_spikes`, `smooth_dqdv`,
+`rebin_dqdv` and `strip_cv_hold`.
 
-NEW, and measurement only — nothing here changes a processed curve:
+NEW, and measurement only — nothing here changes a processed curve: `reversals` inventories every contiguous run where
+the potential moves against the applied current (how much charge passed, over what voltage band, at what current), and
+`half_cycle_report` assembles that per half-cycle.
 
-    reversals()             every contiguous run where the potential moves
-                            against the applied current: how much charge
-                            passed, over what voltage band, at what current
-    half_cycle_report()     assembles the above per half-cycle
-
-Why reversals are inventoried rather than judged
-------------------------------------------------
-dQ/dV < 0 during charge means dV/dt < 0: the potential is moving backwards
-while current flows. Three different things do that, and 1.8.x conflated them
-under one threshold:
-
-    at a redox peak, at full current, every cycle   a two-phase plateau
-    at the voltage limit, current tapering          a constant-voltage hold
-    away from any peak, at full current, sporadic   charge going elsewhere
-
-Only the third is a fault. Telling them apart needs the peak list, which lives
-downstream — so this module measures, records where and how much, and leaves
-the classification to `analyse`. The numbers it records are the ones that
-distinguish the three: on the P3 cells a healthy half-cycle passes 0 mAh/g
-backwards at full current away from a peak, and a sick one passes 34-103.
+Reversals are inventoried rather than judged. dQ/dV < 0 during charge means dV/dt < 0: the potential is moving
+backwards while current flows. Three different things do that, and 1.8.x conflated them under one threshold: at a redox
+peak, at full current, every cycle (a two-phase plateau); at the voltage limit with the current tapering (a
+constant-voltage hold); and away from any peak, at full current, sporadically (charge going elsewhere). Only the third
+is a fault. Telling them apart needs the peak list, which lives downstream — so this module measures, records where and
+how much, and leaves the classification to `analyse`. On the P3 cells a healthy half-cycle passes 0 mAh/g backwards at
+full current away from a peak, and a sick one passes 34-103.
 """
+
+# pylint: disable=too-many-lines
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -45,7 +39,9 @@ from loguru import logger
 from scipy.signal import savgol_filter
 
 from .compat import trapezoid
-from .style import entry
+
+if TYPE_CHECKING:
+    from .classes import Dataset
 
 __all__ = [
     "CV_CURRENT_FRACTION",
@@ -63,7 +59,14 @@ __all__ = [
     "TERMINAL_TRIM_FACTOR",
     "TERMINAL_TRIM_FIXED_MV",
     "TERMINAL_TRIM_MAX_FRACTION",
+    "Curve",
+    "DqDvProfile",
     "HalfCycleSignal",
+    "HistogramInfo",
+    "PlateauStructure",
+    "PreprocessInfo",
+    "PreprocessParams",
+    "RebinSensitivity",
     "Reversal",
     "apply_terminal_trim",
     "auto_preprocess_params",
@@ -101,56 +104,61 @@ _SHARP_IQR_FRACTION = 0.08  # IQR < 8% of range  -> two-phase plateau
 _MODERATE_IQR_FRACTION = 0.20  # IQR < 20% of range -> moderate
 
 
-def classify_dqdv_profile(df: pd.DataFrame, filename: str) -> dict[str, str | float]:
+DqDvProfile = TypedDict(
+    "DqDvProfile",
+    {
+        "class": str,
+        "iqr_fraction": float,
+        "plateau_fraction": float,
+        "description": str,
+    },
+)
+"""The profile classification returned by `classify_dqdv_profile`."""
+
+
+def classify_dqdv_profile(df: pd.DataFrame, filename: str = "") -> DqDvProfile:
     """
-    Classify the electrochemical profile of a dataset to guide dQ/dV
-    preprocessing.
+    Classify the electrochemical profile of a dataset to guide dQ/dV preprocessing.
 
-    Examines the voltage profile shape across representative half-cycles
-    to determine whether the material exhibits sharp two-phase behaviour
-    (e.g. LTO, LFP), moderate peaks, or broad solid-solution behaviour
-    (e.g. NMC, NNM layered oxides).
+    Examines the voltage profile shape across representative half-cycles to determine whether the material exhibits
+    sharp two-phase behaviour (e.g. LTO, LFP), moderate peaks, or broad solid-solution behaviour (e.g. NMC, NNM layered
+    oxides).
 
-    The classification uses the voltage interquartile range (IQR) as a
-    fraction of the total voltage window, averaged across the first few
-    stable half-cycles. This approach is robust because:
+    The classification uses the voltage interquartile range (IQR) as a fraction of the total voltage window, averaged
+    across the first few stable half-cycles. This approach is robust because:
 
-    1. Two-phase materials spend most of their capacity at a nearly
-       constant voltage (the plateau), so the IQR of voltage values
-       within a half-cycle is small — typically <5% of the window.
+    1. Two-phase materials spend most of their capacity at a nearly constant voltage (the plateau), so the IQR of
+       voltage values within a half-cycle is small — typically <5% of the window.
+    2. Solid-solution materials have continuously varying voltage, so the IQR spans a substantial fraction of the
+       window — typically 30-50%.
+    3. Unlike dQ/dV statistics, this method doesn't suffer from the problem of the "peak" being the bulk of the data
+       distribution. The voltage profile is the ground truth that dQ/dV is derived from.
 
-    2. Solid-solution materials have continuously varying voltage, so
-       the IQR spans a substantial fraction of the window — typically
-       30-50%.
-
-    3. Unlike dQ/dV statistics, this method doesn't suffer from the
-       problem of the "peak" being the bulk of the data distribution.
-       The voltage profile is the ground truth that dQ/dV is derived
-       from.
+    Cycles 2-5 are used where available, to avoid first-cycle formation effects; a half-cycle with fewer than 20
+    voltages or a range under 10 mV is skipped. The profile class is the only decision this function makes and it sets
+    the smoothing window, spike removal, rebin width, histogram bin width and kernel, and downstream the baseline degree
+    and sigma bounds, so it is always logged.
 
     Parameters
     ----------
     df : pd.DataFrame
-        Raw electrochemical data with 'Voltage', 'Cycle', and 'Step'
-        columns.
-    verbose : bool
-        Print classification diagnostics.
+        Raw electrochemical data with ``Voltage``, ``Cycle`` and ``Step`` columns.
+    filename : str
+        Name of the dataset, used only to label the log message.
 
     Returns
     -------
-    profile : dict
-        {
-            'class': str ('sharp', 'moderate', or 'broad'),
-            'iqr_fraction': float (mean IQR/range across half-cycles),
-            'plateau_fraction': float (fraction of points within
-                                       +/-20mV of median voltage),
-            'description': str (human-readable summary)
-        }
+    DqDvProfile
+        Dictionary with ``class`` (``"sharp"``, ``"moderate"`` or ``"broad"``), ``iqr_fraction`` (mean IQR/range across
+        half-cycles), ``plateau_fraction`` (mean fraction of points within +/-20 mV of the median voltage) and
+        ``description`` (a human-readable summary). When the columns are missing or no half-cycle can be analysed the
+        class is ``"broad"`` and both fractions are NaN.
     """
     required = ["Voltage", "Cycle", "Step"]
     if not all(c in df.columns for c in required):
-        if verbose:
-            print(entry("profile", "broad", "assumed — no Voltage/Cycle/Step column"))
+        logger.debug(
+            f"[{filename}] : profile broad, assumed — no Voltage/Cycle/Step column"
+        )
         return {
             "class": "broad",
             "iqr_fraction": np.nan,
@@ -204,11 +212,7 @@ def classify_dqdv_profile(df: pd.DataFrame, filename: str) -> dict[str, str | fl
 
     if not iqr_fractions:
         logger.debug(
-            f"\n[{filename}]\n"
-            f"profile          : {profile_class}\n"
-            f"IQR/range        : {mean_iqr_frac:.3f}\n"
-            f"plateau fraction : {mean_plat_frac:.2f}\n"
-            f"description      : {description}"
+            f"[{filename}] : profile broad, assumed — no analysable half-cycles"
         )
         return {
             "class": "broad",
@@ -217,8 +221,8 @@ def classify_dqdv_profile(df: pd.DataFrame, filename: str) -> dict[str, str | fl
             "description": "No analysable half-cycles; using default (broad) profile",
         }
 
-    mean_iqr_frac = np.mean(iqr_fractions)
-    mean_plat_frac = np.mean(plateau_fractions)
+    mean_iqr_frac = float(np.mean(iqr_fractions))
+    mean_plat_frac = float(np.mean(plateau_fractions))
 
     # --- Classify ---
     # Primary criterion: IQR fraction
@@ -245,18 +249,6 @@ def classify_dqdv_profile(df: pd.DataFrame, filename: str) -> dict[str, str | fl
             "Standard preprocessing applied."
         )
 
-    out = {
-        "class": profile_class,
-        "iqr_fraction": mean_iqr_frac,
-        "plateau_fraction": mean_plat_frac,
-        "description": description,
-    }
-    # `verbose` was accepted, documented, and never read. The profile class
-    # is the ONLY decision this function makes and it sets the smoothing
-    # window, the spike removal, the rebin width, the histogram bin width and
-    # kernel, and downstream the baseline degree and the sigma bounds — so a
-    # run that does not say which class it chose does not say how any of its
-    # numbers were produced. It was silent for four releases.
     logger.debug(
         f"\n[{filename}]\n"
         f"profile          : {profile_class}\n"
@@ -264,65 +256,88 @@ def classify_dqdv_profile(df: pd.DataFrame, filename: str) -> dict[str, str | fl
         f"plateau fraction : {mean_plat_frac:.2f}\n"
         f"description      : {description}"
     )
-    return out
+    return {
+        "class": profile_class,
+        "iqr_fraction": mean_iqr_frac,
+        "plateau_fraction": mean_plat_frac,
+        "description": description,
+    }
+
+
+class PreprocessParams(TypedDict, total=False):
+    """
+    The dQ/dV preprocessing parameter set, as built by `auto_preprocess_params`.
+
+    The derivative path reads the Savitzky-Golay, spike-removal and rebin keys; the histogram path reads only
+    ``histogram_bin_mV`` and ``histogram_smooth_bins``. ``dqdv_method`` selects the path and is added by the caller.
+    """
+
+    smoothing_window: int | None
+    polyorder: int
+    spike_removal: bool
+    spike_window_size: int
+    spike_threshold_multiplier: float
+    second_smooth_window: int | None
+    rebin_width_mV: float | None
+    histogram_bin_mV: float | None
+    histogram_smooth_bins: int | None
+    auto_detected: bool
+    profile_class: str
+    profile_description: str
+    iqr_fraction: float
+    plateau_fraction: float
+    dqdv_method: str
 
 
 def auto_preprocess_params(
-    profile: dict[str, str | float],
-    user_params: dict[str, int | float | bool] | None = None,
-) -> dict[str, str | bool | float]:
+    profile: Mapping[str, object],
+    user_params: Mapping[str, object] | None = None,
+) -> PreprocessParams:
     """
-    Select preprocessing parameters based on voltage profile classification.
+    Select preprocessing parameters based on the voltage profile classification.
 
-    Returns a complete set of preprocessing parameters appropriate for the
-    detected profile type. User-supplied non-'auto' values override the
-    auto-selected defaults, allowing fine-tuning without losing the
-    benefit of auto-detection.
+    Returns a complete set of preprocessing parameters appropriate for the detected profile type. User-supplied values
+    other than ``"auto"`` override the auto-selected defaults, allowing fine-tuning without losing the benefit of
+    auto-detection.
 
     Parameter logic by profile class:
 
-    sharp (LTO, LFP):
-        - Spike removal OFF: the genuine dQ/dV peaks are so extreme
-          relative to the background that any MAD-based despiking will
-          treat them as outliers. With dQ/dV values of thousands at the
-          plateau and near-zero elsewhere, there is no local context
-          for the rolling window to use.
-        - Smoothing window 5: the peaks are very narrow in voltage
-          space, so a wide window attenuates the peak height and
-          distorts the shape. Window 5 with polyorder 3 preserves
-          the peak while removing point-to-point noise.
+    sharp (LTO, LFP)
+        Spike removal OFF: the genuine dQ/dV peaks are so extreme relative to the background that any MAD-based
+        despiking will treat them as outliers. With dQ/dV values of thousands at the plateau and near-zero elsewhere,
+        there is no local context for the rolling window to use. Smoothing window 5: the peaks are very narrow in
+        voltage space, so a wide window attenuates the peak height and distorts the shape. Window 5 with polyorder 3
+        preserves the peak while removing point-to-point noise.
+    moderate
+        Spike threshold raised to 6.0 (from default 3.0): protects sharper peaks while still catching genuine noise
+        spikes. Smoothing window 9: compromise between peak preservation and noise reduction.
+    broad (NMC, NNM)
+        Original defaults: window 15, spike threshold 3.0. These were tuned for layered oxide cathodes and work well.
 
-    moderate:
-        - Spike threshold raised to 6.0 (from default 3.0): protects
-          sharper peaks while still catching genuine noise spikes.
-        - Smoothing window 9: compromise between peak preservation and
-          noise reduction.
-
-    broad (NMC, NNM):
-        - Original defaults: window 15, spike threshold 3.0.
-        - These were tuned for layered oxide cathodes and work well.
+    The histogram path's bin width and smoothing half-width are chosen from the profile class in the same way.
 
     Parameters
     ----------
-    profile : dict[str, str | float]
-        Output from classify_dqdv_profile().
-    user_params : dict or None
-        User-supplied parameters from Cell 3. Any value that is not 'auto'
-        overrides the auto-selected value.
+    profile : Mapping[str, object]
+        Output from `classify_dqdv_profile`; a missing ``class`` is treated as ``"broad"``.
+    user_params : Mapping[str, object] | None
+        User-supplied parameters. Any of the profile-dependent keys whose value is not ``"auto"`` overrides the
+        auto-selected value; other keys are ignored.
 
     Returns
     -------
-    params : dict[str, str | bool | float]
-        Complete preprocessing parameter set with keys:
-        smoothing_window, polyorder, spike_removal, spike_window_size,
-        spike_threshold_multiplier, auto_detected (bool), profile_class (str)
+    PreprocessParams
+        Complete preprocessing parameter set: the Savitzky-Golay, spike-removal and rebin keys, the histogram bin width
+        and smoothing, and the metadata ``auto_detected``, ``profile_class``, ``profile_description``,
+        ``iqr_fraction`` and ``plateau_fraction``.
     """
     if user_params is None:
         user_params = {}
 
-    profile_class = profile.get("class", "broad")
+    profile_class = str(profile.get("class", "broad"))
 
     # --- Auto-selected defaults by profile class ---
+    auto: dict[str, Any]
     if profile_class == "sharp":
         auto = {
             "smoothing_window": 5,
@@ -355,21 +370,15 @@ def auto_preprocess_params(
         }
 
     # --- Apply user overrides (non-'auto' values take priority) ---
-    final = {}
-    for key in auto:
+    final: dict[str, Any] = {}
+    for key, value in auto.items():
         user_val = user_params.get(key, "auto")
-        if user_val == "auto":
-            final[key] = auto[key]
-        else:
-            final[key] = user_val
+        final[key] = value if user_val == "auto" else user_val
 
     # The histogram path's one parameter, chosen the same way everything else
-    # here is: from the measured profile class. Only set if the caller has
-    # not already fixed it.
-    final.setdefault("histogram_bin_mV", histogram_bin_for_profile(profile_class))
-    final.setdefault(
-        "histogram_smooth_bins", histogram_smooth_for_profile(profile_class)
-    )
+    # here is: from the measured profile class.
+    final["histogram_bin_mV"] = histogram_bin_for_profile(profile_class)
+    final["histogram_smooth_bins"] = histogram_smooth_for_profile(profile_class)
 
     # --- Metadata ---
     final["auto_detected"] = True
@@ -378,7 +387,7 @@ def auto_preprocess_params(
     final["iqr_fraction"] = profile.get("iqr_fraction", np.nan)
     final["plateau_fraction"] = profile.get("plateau_fraction", np.nan)
 
-    return final
+    return cast("PreprocessParams", final)
 
 
 # --- Preprocessing functions (defined once, used everywhere) ---
@@ -439,27 +448,27 @@ def remove_spikes(
 
 
 def smooth_dqdv(
-    values: npt.NDArray, window_size: int | None, polyorder: int = 3
-) -> tuple[npt.NDArray, bool]:
+    values: npt.NDArray[np.float64], window_size: int | None, polyorder: int = 3
+) -> tuple[npt.NDArray[np.float64], bool]:
     """
     Apply Savitzky-Golay smoothing to dQ/dV data.
 
-    Handles edge cases: None/small window sizes, even windows (auto-corrected
-    to odd), insufficient data points, and polyorder >= window_size.
+    Handles edge cases: None/small window sizes, even windows (auto-corrected to odd), insufficient data points, and
+    polyorder >= window_size. If the filter itself fails a warning is logged and the data are returned unsmoothed.
 
     Parameters
     ----------
-    values : npt.NDArray
+    values : npt.NDArray[np.float64]
         The dQ/dV values to smooth.
-    window_size : int or None
-        Savitzky-Golay window length. If None or <= 1, no smoothing applied.
+    window_size : int | None
+        Savitzky-Golay window length. If None or <= 1, no smoothing is applied; an even value is increased by one.
     polyorder : int
-        Polynomial order for the filter.
+        Polynomial order for the filter, reduced to ``window_size - 1`` if it is not smaller than the window.
 
     Returns
     -------
-    smoothed : npt.NDArray
-        Smoothed values (or original if smoothing not applicable).
+    smoothed : npt.NDArray[np.float64]
+        Smoothed values, or a copy of the original if smoothing was not applicable.
     was_smoothed : bool
         Whether smoothing was actually applied.
     """
@@ -473,15 +482,13 @@ def smooth_dqdv(
     if len(values) <= window_size:
         return values.copy(), False
 
-    if polyorder >= window_size:
-        polyorder = window_size - 1
+    polyorder = min(polyorder, window_size - 1)
 
     try:
         return savgol_filter(values, window_size, polyorder), True
-    except Exception as e:
-        print(
-            f"  Warning: Savitzky-Golay smoothing failed ({e}). "
-            f"Returning unsmoothed data."
+    except (ValueError, np.linalg.LinAlgError) as e:
+        logger.warning(
+            f"Savitzky-Golay smoothing failed ({e}). Returning unsmoothed data."
         )
         return values.copy(), False
 
@@ -507,8 +514,22 @@ def smooth_dqdv(
 REBIN_WEIGHTED = True
 
 
-def _record_dv(voltage: npt.NDArray[np.float64]):
-    """The voltage span each record stands for, by the mid-point rule."""
+def _record_dv(voltage: npt.ArrayLike) -> npt.NDArray[np.float64]:
+    """
+    Calculate the voltage span each record stands for, by the mid-point rule.
+
+    Each record is credited with half the gap to each neighbour; the first and last records take only the inward half.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        Voltages of the records, in order.
+
+    Returns
+    -------
+    npt.NDArray[np.float64]
+        Absolute voltage span of each record. With fewer than two records every span is 1.
+    """
     v = np.asarray(voltage, float)
     if v.size < 2:
         return np.ones_like(v)
@@ -577,10 +598,26 @@ HISTOGRAM_BIN_BY_PROFILE = {"sharp": 1.0, "moderate": 2.0, "broad": 5.0}
 
 
 def histogram_bin_for_profile(
-    profile: dict[str, str | float], default: float = HISTOGRAM_BIN_MV
+    profile: Mapping[str, object] | str | None, default: float = HISTOGRAM_BIN_MV
 ) -> float:
-    """Bin width in mV for a measured profile class. See the table above."""
-    cls = profile.get("class") if isinstance(profile, dict) else profile
+    """
+    Look up the histogram bin width for a measured profile class.
+
+    The width should be a small fraction of the narrowest feature to be resolved; see ``HISTOGRAM_BIN_BY_PROFILE``.
+
+    Parameters
+    ----------
+    profile : Mapping[str, object] | str | None
+        A profile from `classify_dqdv_profile` or its ``class`` string.
+    default : float
+        Width in mV returned for an unknown class.
+
+    Returns
+    -------
+    float
+        Bin width in mV.
+    """
+    cls = profile.get("class") if isinstance(profile, Mapping) else profile
     return float(HISTOGRAM_BIN_BY_PROFILE.get(str(cls), default))
 
 
@@ -636,9 +673,27 @@ HISTOGRAM_SMOOTH_KERNEL = 1
 HISTOGRAM_SMOOTH_BY_PROFILE = {"sharp": 1, "moderate": 3, "broad": 16}
 
 
-def histogram_smooth_for_profile(profile, default=HISTOGRAM_SMOOTH_KERNEL):
-    """Smoothing half-width in bins for a measured profile class."""
-    cls = profile.get("class") if isinstance(profile, dict) else profile
+def histogram_smooth_for_profile(
+    profile: Mapping[str, object] | str | None, default: int = HISTOGRAM_SMOOTH_KERNEL
+) -> int:
+    """
+    Look up the histogram smoothing half-width for a measured profile class.
+
+    See ``HISTOGRAM_SMOOTH_BY_PROFILE`` for how each value was measured.
+
+    Parameters
+    ----------
+    profile : Mapping[str, object] | str | None
+        A profile from `classify_dqdv_profile` or its ``class`` string.
+    default : int
+        Half-width in bins returned for an unknown class.
+
+    Returns
+    -------
+    int
+        Binomial kernel half-width in bins.
+    """
+    cls = profile.get("class") if isinstance(profile, Mapping) else profile
     return int(HISTOGRAM_SMOOTH_BY_PROFILE.get(str(cls), default))
 
 
@@ -769,37 +824,56 @@ HISTOGRAM_MIN_OCCUPANCY = 1.0
 HISTOGRAM_EXACT_CHARGE = True
 
 
-def _charge_in_bins(v0, v1, dq, edges):
+def _charge_in_bins(
+    v0: npt.NDArray[np.floating],
+    v1: npt.NDArray[np.floating],
+    dq: npt.NDArray[np.floating],
+    edges: npt.NDArray[np.floating],
+) -> npt.NDArray[np.float64]:
     """
-    Charge in each bin, spreading each increment over the span it covers.
+    Calculate the charge in each bin, spreading each increment over the span it covers.
 
-    `v0`/`v1` are the voltages either side of an increment carrying `dq`; the
-    order of the pair does not matter. Returns one total per bin.
+    Built as a cumulative: G(e) is the charge that passed below voltage ``e``, so the charge in a bin is a difference of
+    two values of G and the total over all bins telescopes to the charge that entered the calculation. An increment
+    whose two voltages are equal carries its whole charge at one voltage and goes into the bin containing it.
 
-    Built as a cumulative: G(e) is the charge that passed below voltage `e`,
-    so the charge in a bin is a difference of two values of G and the total
-    over all bins telescopes to the charge that entered the calculation.
+    Parameters
+    ----------
+    v0 : npt.NDArray[np.floating]
+        Voltage at one side of each increment.
+    v1 : npt.NDArray[np.floating]
+        Voltage at the other side of each increment; the order of the pair does not matter.
+    dq : npt.NDArray[np.floating]
+        Charge carried by each increment.
+    edges : npt.NDArray[np.floating]
+        Monotonically increasing bin edges.
+
+    Returns
+    -------
+    npt.NDArray[np.float64]
+        Charge in each of the ``edges.size - 1`` bins.
     """
     lo = np.minimum(v0, v1)
     hi = np.maximum(v0, v1)
     span = hi - lo
     moving = span > 0
-    G = np.zeros(edges.size, dtype=float)
+    cumulative = np.zeros(edges.size, dtype=float)
 
     if np.any(moving):
-        l = lo[moving]
-        h = hi[moving]
-        w = dq[moving]
+        lo_moving = lo[moving]
+        hi_moving = hi[moving]
+        dq_moving = dq[moving]
         # Chunked so a long half-cycle cannot build a huge intermediate.
         chunk = max(1, int(4_000_000 // max(edges.size, 1)))
-        for a in range(0, l.size, chunk):
-            b = min(a + chunk, l.size)
+        for a in range(0, lo_moving.size, chunk):
+            b = min(a + chunk, lo_moving.size)
             frac = np.clip(
-                (edges[None, :] - l[a:b, None]) / (h[a:b, None] - l[a:b, None]),
+                (edges[None, :] - lo_moving[a:b, None])
+                / (hi_moving[a:b, None] - lo_moving[a:b, None]),
                 0.0,
                 1.0,
             )
-            G += (w[a:b, None] * frac).sum(axis=0)
+            cumulative += (dq_moving[a:b, None] * frac).sum(axis=0)
 
     if np.any(~moving):
         # A stationary increment is all at one voltage: it belongs to the bin
@@ -808,33 +882,86 @@ def _charge_in_bins(v0, v1, dq, edges):
         k = np.clip(k, 1, edges.size - 1)
         add = np.zeros(edges.size, dtype=float)
         np.add.at(add, k, dq[~moving])
-        G += np.cumsum(add)
+        cumulative += np.cumsum(add)
 
-    return np.diff(G)
+    return np.diff(cumulative)
 
 
-def histogram_dqdv(
-    voltage,
-    capacity,
-    *,
-    bin_width_mV=None,
-    window=None,
-    smooth_kernel=None,
-    sign=1.0,
-    phase=0.0,
-):
+class HistogramInfo(TypedDict, total=False):
     """
-    dQ/dV without differentiating anything. See the block comment above.
+    Diagnostics returned by `histogram_dqdv`; how to tell a good binning from a bad one.
 
-    `voltage` and `capacity` are one half-cycle IN ACQUISITION ORDER — the
-    order matters, because each record's charge increment is the difference
-    from the record before it. `sign` is applied at the end and is Ratatosk's
-    display convention (+1 on the half-cycle labelled Charge, -1 on
-    Discharge); the magnitude does not depend on it.
+    ``bin_width_mV`` to ``unvisited_mV`` are always present; the occupancy keys and ``dq_per_record`` only once a curve
+    has been built.
+    """
 
-    Returns `(centres, dqdv, info)`. `info` carries the bin width actually
-    used, the number of empty bins, and the charge that fell outside `window`
-    — all three are how you tell a good binning from a bad one.
+    bin_width_mV: float
+    n_bins: int
+    n_empty: int
+    charge_in_window: float
+    charge_total: float
+    widened: bool
+    widened_by: str
+    unvisited_mV: float
+    occupancy: npt.NDArray[np.float64]
+    occupancy_median: float
+    dq_per_record: float
+
+
+def histogram_dqdv(  # pylint: disable=too-many-locals,too-many-statements
+    voltage: npt.ArrayLike,
+    capacity: npt.ArrayLike,
+    *,
+    bin_width_mV: float | None = None,  # pylint: disable=invalid-name
+    window: Sequence[float] | None = None,
+    smooth_kernel: int | None = None,
+    sign: float = 1.0,
+    phase: float = 0.0,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], HistogramInfo]:
+    """
+    Calculate dQ/dV without differentiating anything, by binning charge by voltage.
+
+    Each record carries the charge passed since the previous one; the charge that passed inside each voltage bin,
+    divided by the bin width, is dQ/dV over that bin, so the curve integrates back to the delivered capacity by
+    construction. See the block comment above for the method and its measured behaviour.
+
+    The grid covers only the span the half-cycle actually visited, clipped to ``window``. The requested width is
+    widened where it is finer than the records (the median record spacing, or one record per bin on average), and the
+    result is smoothed with a binomial kernel that is trimmed to fit short curves and conserves area exactly.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        Voltages of one half-cycle IN ACQUISITION ORDER; each record's charge increment is the difference from the
+        record before it.
+    capacity : npt.ArrayLike
+        Cumulative capacity of the same records, in mAh/g.
+    bin_width_mV : float | None
+        Requested bin width in mV; ``HISTOGRAM_BIN_MV`` when None.
+    window : Sequence[float] | None
+        ``(low, high)`` voltage window to bin within; the visited span when None.
+    smooth_kernel : int | None
+        Binomial kernel half-width in bins, 0 for none; ``HISTOGRAM_SMOOTH_KERNEL`` when None.
+    sign : float
+        Display convention applied at the end (+1 on the half-cycle labelled Charge, -1 on Discharge); the magnitude
+        does not depend on it.
+    phase : float
+        Fraction of a bin by which to offset the grid; used to test whether a feature is a property of the grid.
+
+    Returns
+    -------
+    centres : npt.NDArray[np.float64]
+        Bin centres in V; empty when there are too few records or no charge in the window.
+    dqdv : npt.NDArray[np.float64]
+        The dQ/dV in each bin, in mAh/g/V, with ``sign`` applied.
+    info : HistogramInfo
+        The bin width actually used, the number of bins and empty bins, the charge in and outside the window, whether
+        and why the width was widened, the unvisited span, the occupancy per bin and the charge per record.
+
+    Raises
+    ------
+    AssertionError
+        If the voltages and dQ/dV values differ in length, which the construction makes impossible.
     """
     # READ THE MODULE CONSTANTS AT CALL TIME, not as default arguments. A
     # default is evaluated once when the function is defined, so
@@ -852,16 +979,16 @@ def histogram_dqdv(
     q = np.asarray(capacity, float)
     m = np.isfinite(v) & np.isfinite(q)
     v, q = v[m], q[m]
-    info = dict(
-        bin_width_mV=float(bin_width_mV),
-        n_bins=0,
-        n_empty=0,
-        charge_in_window=np.nan,
-        charge_total=np.nan,
-        widened=False,
-        widened_by="",
-        unvisited_mV=0.0,
-    )
+    info: HistogramInfo = {
+        "bin_width_mV": float(bin_width_mV),
+        "n_bins": 0,
+        "n_empty": 0,
+        "charge_in_window": np.nan,
+        "charge_total": np.nan,
+        "widened": False,
+        "widened_by": "",
+        "unvisited_mV": 0.0,
+    }
     if v.size < 5:
         return np.empty(0), np.empty(0), info
 
@@ -1042,16 +1169,29 @@ def histogram_dqdv(
     # above — but a curve whose two halves disagree in length is the kind of
     # thing that should never leave this function silently.
     if y.size != centres.size:  # pragma: no cover
-        raise AssertionError(
+        msg = (
             f"histogram_dqdv produced {centres.size} voltages and {y.size} "
             f"dQ/dV values; they are built from one set of bin edges and "
             f"cannot differ."
         )
+        raise AssertionError(msg)
     return centres, sign * y, info
 
 
-def binomial_kernel(half_width):
-    """The discrete Gaussian used to smooth a histogram, normalised to 1."""
+def binomial_kernel(half_width: int) -> npt.NDArray[np.float64]:
+    """
+    Build the discrete Gaussian used to smooth a histogram, normalised to 1.
+
+    Parameters
+    ----------
+    half_width : int
+        Half-width of the kernel in bins; the kernel has ``2 * half_width + 1`` taps.
+
+    Returns
+    -------
+    npt.NDArray[np.float64]
+        Binomial coefficients of order ``2 * half_width``, summing to 1.
+    """
     k = np.array([1.0])
     for _ in range(2 * int(half_width)):
         k = np.convolve(k, [0.5, 0.5])
@@ -1059,32 +1199,52 @@ def binomial_kernel(half_width):
 
 
 def quantisation_ripple(
-    centres, dqdv, *, dq_per_record, bin_width_V, smooth_kernel, window_bins=None
-):
+    centres: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    *,
+    dq_per_record: float,
+    bin_width_V: float,  # pylint: disable=invalid-name
+    smooth_kernel: int | None,
+    window_bins: int | None = None,
+) -> npt.NDArray[np.float64]:
     """
-    How much structure would this binning invent on a perfectly smooth curve?
+    Estimate how much structure this binning would invent on a perfectly smooth curve.
 
-    THE NULL MODEL. A histogram dQ/dV counts records into voltage bins, and
-    each record carries the same charge, so a bin's value before smoothing can
-    only be an integer multiple of `dq_per_record / bin_width`. Where the bins
-    hold one record or none that quantum is the SIZE OF THE CURVE — on NMC111
-    cell A cycle 5 charge, 0.77 mAh/g into a 7.2 mV bin is 107 mAh/g/V against
-    a shelf standing at 118 — and the bins alternate between 0, one quantum
-    and two. Smoothing damps that telegraph signal but cannot remove it: what
-    comes out is a ripple at the beat period between the record spacing and
-    the bin width, which moves between cycles because the record spacing does.
+    THE NULL MODEL. A histogram dQ/dV counts records into voltage bins, and each record carries the same charge, so a
+    bin's value before smoothing can only be an integer multiple of ``dq_per_record / bin_width``. Where the bins hold
+    one record or none that quantum is the SIZE OF THE CURVE — on NMC111 cell A cycle 5 charge, 0.77 mAh/g into a
+    7.2 mV bin is 107 mAh/g/V against a shelf standing at 118 — and the bins alternate between 0, one quantum and two.
+    Smoothing damps that telegraph signal but cannot remove it: what comes out is a ripple at the beat period between
+    the record spacing and the bin width, which moves between cycles because the record spacing does.
 
-    So: take the delivered curve as the truth, work out where records WOULD
-    have landed if it were exactly that smooth (equal charge intervals along
-    its own integral), bin and smooth them the same way, and compare. The
-    difference is structure this binning manufactures from a smooth input.
+    So: take the delivered curve as the truth, work out where records WOULD have landed if it were exactly that smooth
+    (equal charge intervals along its own integral), bin and smooth them the same way, and compare. The difference is
+    structure this binning manufactures from a smooth input.
 
-    Nothing here is fitted or tuned. The inputs are this half-cycle's own bin
-    width, its own smoothing kernel and its own charge per record; the output
-    is in the same units as the curve, so detection can ask the only question
-    that matters — is this maximum bigger than what the binning invents?
+    Nothing here is fitted or tuned. The inputs are this half-cycle's own bin width, its own smoothing kernel and its
+    own charge per record; the output is in the same units as the curve, so detection can ask the only question that
+    matters — is this maximum bigger than what the binning invents?
 
-    Returns a per-bin ripple amplitude (local RMS), aligned with `centres`.
+    Parameters
+    ----------
+    centres : npt.ArrayLike
+        Bin centres of the delivered curve, in V.
+    dqdv : npt.ArrayLike
+        The delivered dQ/dV; only its magnitude is used.
+    dq_per_record : float
+        Charge one record carries, in mAh/g.
+    bin_width_V : float
+        Bin width actually used, in V.
+    smooth_kernel : int | None
+        Binomial kernel half-width in bins applied to the curve; 0 or None for none.
+    window_bins : int | None
+        Width in bins of the local RMS; by default wide enough to contain a beat period.
+
+    Returns
+    -------
+    npt.NDArray[np.float64]
+        Per-bin ripple amplitude (local RMS), aligned with ``centres``; zeros when the curve is too short, the inputs
+        are not positive and finite, or fewer than four records would be needed.
     """
     y = np.abs(np.asarray(dqdv, float))
     v = np.asarray(centres, float)
@@ -1101,7 +1261,7 @@ def quantisation_ripple(
     # Where the records would fall on a curve exactly this smooth.
     q = np.concatenate(([0.0], np.cumsum(0.5 * (y[1:] + y[:-1]) * np.diff(v))))
     q_tot = float(q[-1])
-    n_rec = int(round(q_tot / float(dq_per_record)))
+    n_rec = round(q_tot / float(dq_per_record))
     if n_rec < 4:
         return np.zeros(n)
     q_rec = (np.arange(1, n_rec + 1) - 0.5) * float(dq_per_record)
@@ -1143,51 +1303,78 @@ def quantisation_ripple(
     return np.sqrt(np.maximum(ms[:n], 0.0))
 
 
-def dqdv_sign(step):
+def dqdv_sign(step: object) -> float:
     """
-    Ratatosk's display convention: +1 on Charge, -1 on Discharge.
+    Return Ratatosk's display sign for a half-cycle: +1 on Charge, -1 on Discharge.
 
-    Read off the STEP LABEL, not the direction of travel — on an anode with
-    swapped labels the half-cycle called Charge is the one whose voltage
-    falls, and it still carries a positive dQ/dV. Verified against both the
-    LTO (labels swapped) and P3 (not swapped) exports.
+    Read off the STEP LABEL, not the direction of travel — on an anode with swapped labels the half-cycle called Charge
+    is the one whose voltage falls, and it still carries a positive dQ/dV. Verified against both the LTO (labels
+    swapped) and P3 (not swapped) exports.
+
+    Parameters
+    ----------
+    step : object
+        Step label; anything whose string form starts with ``charge`` (any case) is a charge.
+
+    Returns
+    -------
+    float
+        ``1.0`` for a charge step, ``-1.0`` otherwise.
     """
     return 1.0 if str(step).lower().startswith("charge") else -1.0
 
 
-def rebin_dqdv(voltage, dqdv, bin_width_mV=2.0, weighted=None):
+def rebin_dqdv(
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    bin_width_mV: float = 2.0,  # pylint: disable=invalid-name
+    weighted: bool | None = None,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     """
     Re-bin dQ/dV onto a uniform voltage grid.
 
-    On flat-plateau materials (LTO, LFP) the cycler records many points at
-    near-identical voltages, because the voltage barely changes between
-    successive capacity increments. That produces duplicate and
-    near-duplicate voltages carrying wildly different dQ/dV, depending on
-    whether a sub-resolution dV rounded up or down. Savitzky-Golay cannot
-    repair it, because it works on point index and the voltage spacing is
-    grossly uneven; binning onto a regular grid is what makes the curve a
-    function of voltage again.
+    On flat-plateau materials (LTO, LFP) the cycler records many points at near-identical voltages, because the voltage
+    barely changes between successive capacity increments. That produces duplicate and near-duplicate voltages carrying
+    wildly different dQ/dV, depending on whether a sub-resolution dV rounded up or down. Savitzky-Golay cannot repair
+    it, because it works on point index and the voltage spacing is grossly uneven; binning onto a regular grid is what
+    makes the curve a function of voltage again.
 
-    The bin's value is the |dV|-weighted mean of the records in it, which is
-    sum(dQ)/sum(|dV|) — the charge that bin actually passed, per volt. See
-    REBIN_WEIGHTED for what the unweighted mean did instead.
+    The bin's value is the |dV|-weighted mean of the records in it, which is sum(dQ)/sum(|dV|) — the charge that bin
+    actually passed, per volt. See ``REBIN_WEIGHTED`` for what the unweighted mean did instead. Where every record in a
+    bin sits at one voltage there is no span to weight by and the plain mean is used.
 
-    Returns `(v_binned, dqdv_binned)`; bins holding no record are dropped.
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        Voltages of the records, sorted by voltage.
+    dqdv : npt.ArrayLike
+        The cycler's dQ/dV for each record.
+    bin_width_mV : float
+        Width of the grid in mV, starting at the lowest voltage.
+    weighted : bool | None
+        Weight by each record's voltage span; ``REBIN_WEIGHTED`` when None.
+
+    Returns
+    -------
+    v_binned : npt.NDArray[np.float64]
+        Centres of the bins that hold at least one record.
+    dqdv_binned : npt.NDArray[np.float64]
+        The dQ/dV of each of those bins; NaN where no record in it is finite.
     """
     if weighted is None:
         weighted = REBIN_WEIGHTED
-    bin_width_V = bin_width_mV / 1000.0
+    bin_width = bin_width_mV / 1000.0
     voltage = np.asarray(voltage, float)
     dqdv = np.asarray(dqdv, float)
     v_min, v_max = voltage.min(), voltage.max()
 
-    bin_edges = np.arange(v_min, v_max + bin_width_V, bin_width_V)
+    bin_edges = np.arange(v_min, v_max + bin_width, bin_width)
     bin_indices = np.digitize(voltage, bin_edges) - 1
     bin_indices = np.clip(bin_indices, 0, len(bin_edges) - 2)
     w = _record_dv(voltage) if weighted else np.ones_like(voltage)
 
-    v_binned = []
-    dqdv_binned = []
+    v_binned: list[float] = []
+    dqdv_binned: list[float] = []
 
     for i in range(len(bin_edges) - 1):
         mask = bin_indices == i
@@ -1207,38 +1394,50 @@ def rebin_dqdv(voltage, dqdv, bin_width_mV=2.0, weighted=None):
     return np.array(v_binned), np.array(dqdv_binned)
 
 
-def plateau_structure(voltage, capacity, n=40):
+class PlateauStructure(TypedDict):
+    """The plateaux of V(Q) found by `plateau_structure`."""
+
+    flattest_V: float
+    second_flattest_V: float
+    separation_mV: float
+    n_minima: int
+
+
+def plateau_structure(
+    voltage: npt.ArrayLike, capacity: npt.ArrayLike, n: int = 40
+) -> PlateauStructure:
     """
-    Read the voltage curve directly: is there really a second plateau?
+    Read the voltage curve directly to test whether there really is a second plateau.
 
-    A second dQ/dV peak REQUIRES a second plateau in V(Q) — the voltage must
-    flatten, steepen, and flatten again. This asks that question of V(Q)
-    rather than of dQ/dV, and needs no smoothing, binning or orientation to
-    do it, because Q is a monotonic integral where V is a quantised
-    measurement. It is therefore free of every processing choice that could
-    manufacture the feature being tested.
+    A second dQ/dV peak REQUIRES a second plateau in V(Q) — the voltage must flatten, steepen, and flatten again. This
+    asks that question of V(Q) rather than of dQ/dV, and needs no smoothing, binning or orientation to do it, because Q
+    is a monotonic integral where V is a quantised measurement. It is therefore free of every processing choice that
+    could manufacture the feature being tested.
 
-    `voltage` and `capacity` are the RAW records of one half-cycle.
+    How to read it, from the LTO triplicate: cell B's charge plateau is flattest at 1.546 +/- 1 mV in cycles 3-10, with
+    the second-flattest 1-3 mV away — ONE plateau, sampled twice. ``n_minima`` runs 2-8 per half-cycle at different
+    voltages every cycle and every cell. A phase transition does not move, so those are the cycler's 0.1 mV voltage
+    resolution showing through 1/(dV/dQ), not chemistry.
 
-    Returns a dict with `flattest_V` (where |dV/dQ| is smallest — the peak),
-    `second_flattest_V` (the flattest point at least 15 mAh/g away), their
-    separation, and `n_minima`, the count of interior local minima of
-    |dV/dQ|.
+    Two further tests no function can do for you, and both matter more than anything above: does the feature recur at
+    the SAME voltage in later cycles, and does it appear in the other cells of the triplicate? A feature that fails
+    either is not a property of the material.
 
-    How to read it, from the LTO triplicate:
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The RAW voltages of one half-cycle.
+    capacity : npt.ArrayLike
+        The RAW capacities of the same records, in mAh/g.
+    n : int
+        Number of points on the uniform capacity grid V(Q) is interpolated onto.
 
-      * cell B's charge plateau is flattest at 1.546 +/- 1 mV in cycles
-        3-10, with the second-flattest 1-3 mV away. ONE plateau, sampled
-        twice.
-      * `n_minima` runs 2-8 per half-cycle at different voltages every cycle
-        and every cell. A phase transition does not move, so those are the
-        cycler's 0.1 mV voltage resolution showing through 1/(dV/dQ), not
-        chemistry.
-
-    Two further tests no function can do for you, and both matter more than
-    anything above: does the feature recur at the SAME voltage in later
-    cycles, and does it appear in the other cells of the triplicate? A
-    feature that fails either is not a property of the material.
+    Returns
+    -------
+    PlateauStructure
+        ``flattest_V`` (where |dV/dQ| is smallest — the peak), ``second_flattest_V`` (the flattest point at least
+        15 mAh/g away), their separation in mV and ``n_minima``, the count of interior local minima of |dV/dQ|. With
+        fewer than 20 finite records the voltages are NaN and ``n_minima`` is 0.
     """
     v = np.asarray(voltage, float)
     q = np.asarray(capacity, float)
@@ -1272,43 +1471,86 @@ def plateau_structure(voltage, capacity, n=40):
     }
 
 
-def rebin_sensitivity(voltage, dqdv, widths=(1.0, 2.0, 4.0)):
-    """
-    Does a feature survive a change of bin width, or is it the binning?
+class RebinSensitivity(TypedDict):
+    """The apex and area of a curve at several bin widths, from `rebin_sensitivity`."""
 
-    A peak in the material is a property of the cell and does not care what
-    grid it was put on. A notch or a shoulder that appears at one bin width
-    and not at another is the grid. Returns a dict with the apex voltage and
-    height at each width, their spreads, and `apex_stable` / `area_stable`.
+    widths: list[float]
+    apex_V: list[float]
+    apex_height: list[float]
+    area: list[float]
+    apex_spread_mV: float
+    area_spread_frac: float
+    apex_stable: bool
+    area_stable: bool
 
-    This is NECESSARY AND NOT SUFFICIENT, and the distinction cost a
-    version. It rules out the binning; it says nothing about any other fixed
-    stage of the pipeline, so a feature can be perfectly grid-stable and
-    still be manufactured. Use `plateau_structure` to settle it.
+
+def rebin_sensitivity(
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    widths: Sequence[float] = (1.0, 2.0, 4.0),
+) -> RebinSensitivity:
     """
-    out = {"widths": list(widths), "apex_V": [], "apex_height": [], "area": []}
+    Test whether a feature survives a change of bin width, or is the binning.
+
+    A peak in the material is a property of the cell and does not care what grid it was put on. A notch or a shoulder
+    that appears at one bin width and not at another is the grid.
+
+    This is NECESSARY AND NOT SUFFICIENT, and the distinction cost a version. It rules out the binning; it says nothing
+    about any other fixed stage of the pipeline, so a feature can be perfectly grid-stable and still be manufactured.
+    Use `plateau_structure` to settle it.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        Voltages of the records, sorted by voltage.
+    dqdv : npt.ArrayLike
+        The dQ/dV of each record.
+    widths : Sequence[float]
+        Bin widths to try, in mV.
+
+    Returns
+    -------
+    RebinSensitivity
+        The apex voltage, apex height and area at each width (NaN where fewer than three bins are filled), the apex
+        spread in mV, the area spread as a fraction of the median area, and ``apex_stable`` (spread within 10 mV) and
+        ``area_stable`` (within 10%).
+    """
+    apex_v: list[float] = []
+    apex_height: list[float] = []
+    area: list[float] = []
     for w in widths:
         v, y = rebin_dqdv(voltage, dqdv, bin_width_mV=w)
         if v.size < 3:
-            out["apex_V"].append(np.nan)
-            out["apex_height"].append(np.nan)
-            out["area"].append(np.nan)
+            apex_v.append(np.nan)
+            apex_height.append(np.nan)
+            area.append(np.nan)
             continue
         j = int(np.nanargmax(np.abs(y)))
-        out["apex_V"].append(float(v[j]))
-        out["apex_height"].append(float(y[j]))
-        out["area"].append(float(trapezoid(np.abs(y), v)))
-    a = np.array(out["apex_V"], float)
-    ar = np.array(out["area"], float)
-    out["apex_spread_mV"] = float(np.nanmax(a) - np.nanmin(a)) * 1000.0
-    out["area_spread_frac"] = (
-        float((np.nanmax(ar) - np.nanmin(ar)) / np.nanmedian(ar))
-        if np.isfinite(np.nanmedian(ar)) and np.nanmedian(ar)
+        apex_v.append(float(v[j]))
+        apex_height.append(float(y[j]))
+        area.append(float(trapezoid(np.abs(y), v)))
+    a = np.array(apex_v, float)
+    ar = np.array(area, float)
+    # Guarded so a curve too short for any width returns NaN without an all-NaN RuntimeWarning.
+    apex_spread_mv = (
+        float(np.nanmax(a) - np.nanmin(a)) * 1000.0 if np.isfinite(a).any() else np.nan
+    )
+    median_area = float(np.nanmedian(ar)) if np.isfinite(ar).any() else np.nan
+    area_spread_frac = (
+        float((np.nanmax(ar) - np.nanmin(ar)) / median_area)
+        if np.isfinite(median_area) and median_area
         else np.nan
     )
-    out["apex_stable"] = bool(out["apex_spread_mV"] <= 10.0)
-    out["area_stable"] = bool(out["area_spread_frac"] <= 0.10)
-    return out
+    return {
+        "widths": list(widths),
+        "apex_V": apex_v,
+        "apex_height": apex_height,
+        "area": area,
+        "apex_spread_mV": apex_spread_mv,
+        "area_spread_frac": area_spread_frac,
+        "apex_stable": bool(apex_spread_mv <= 10.0),
+        "area_stable": bool(area_spread_frac <= 0.10),
+    }
 
 
 # Orient the plateau records that the voltage record sends backwards.
@@ -1341,12 +1583,39 @@ def rebin_sensitivity(voltage, dqdv, widths=(1.0, 2.0, 4.0)):
 ORIENT_PLATEAU_RECORDS = True
 
 
-def orient_dqdv(df_step, direction, *, capacity_col=None, current_col="Current(A)"):
+def orient_dqdv(
+    df_step: pd.DataFrame,
+    direction: float,
+    *,
+    capacity_col: str | None = None,
+    current_col: str = "Current(A)",
+) -> tuple[pd.DataFrame, int]:
     """
     Give every record the sign its own half-cycle's honest records carry.
 
-    Returns `(df, n_oriented)`. Operates in ACQUISITION order, before any
-    sort, because it is the sort that mixes the two populations.
+    The target sign is that of the median dQ/dV of the records whose voltage moved the way the half-cycle is going (or
+    of the summed dQ/dV if fewer than three did). A record whose voltage stepped backwards is re-signed only if the
+    current has not reversed and the capacity has not decreased, so a genuine reversal is never rectified into a peak.
+    Operates in ACQUISITION order, before any sort, because it is the sort that mixes the two populations. Disabled by
+    ``ORIENT_PLATEAU_RECORDS``.
+
+    Parameters
+    ----------
+    df_step : pd.DataFrame
+        One half-cycle's records with ``Voltage`` and ``dQ/dV`` columns, in acquisition order.
+    direction : float
+        Measured direction of the half-cycle, +1 rising or -1 falling.
+    capacity_col : str | None
+        Capacity column; a record where it decreases is not re-signed.
+    current_col : str
+        Current column; a record whose current sign differs from the median's is not re-signed.
+
+    Returns
+    -------
+    df : pd.DataFrame
+        A copy with corrected ``dQ/dV`` if any record was re-signed, otherwise ``df_step`` itself.
+    n_oriented : int
+        Number of records re-signed.
     """
     if not ORIENT_PLATEAU_RECORDS or len(df_step) < 3:
         return df_step, 0
@@ -1389,43 +1658,79 @@ def orient_dqdv(df_step, direction, *, capacity_col=None, current_col="Current(A
     return out, n
 
 
-def strip_cv_hold(df_step):
-    """Drop the trailing constant-voltage hold. Returns (df, n_removed, how).
+def _trailing_run(mask: npt.ArrayLike) -> int:
+    """
+    Count how many entries at the end of ``mask`` are true, stopping at the first false.
 
-    Operates in ACQUISITION order (the frame's own index), because the hold is
-    defined by what happened last in time, not by where it sits in voltage.
+    Parameters
+    ----------
+    mask : npt.ArrayLike
+        Boolean values in order.
+
+    Returns
+    -------
+    int
+        Length of the trailing run of true values.
+    """
+    values = np.asarray(mask, dtype=bool)
+    k, n = len(values) - 1, 0
+    while k >= 0 and bool(values[k]):
+        n += 1
+        k -= 1
+    return n
+
+
+def strip_cv_hold(df_step: pd.DataFrame) -> tuple[pd.DataFrame, int, str]:
+    """
+    Drop the trailing constant-voltage hold.
+
+    Operates in ACQUISITION order (the frame's own index), because the hold is defined by what happened last in time,
+    not by where it sits in voltage. Where a current column exists the hold is the trailing run of records whose
+    current has decayed below ``CV_CURRENT_FRACTION`` of the step median; otherwise it is the trailing run whose
+    voltage step is below ``CV_DV_FRACTION`` of the median non-zero step. Runs shorter than ``CV_MIN_POINTS`` are left
+    alone, and the whole step is disabled by ``EXCLUDE_CV_HOLD``.
+
+    Parameters
+    ----------
+    df_step : pd.DataFrame
+        One half-cycle's records with a ``Voltage`` column and optionally a current column (``Current(A)``,
+        ``Current`` or ``current(A)``).
+
+    Returns
+    -------
+    df : pd.DataFrame
+        The records without the hold, sorted by index; ``df_step`` itself when nothing is removed.
+    n_removed : int
+        Number of records removed.
+    how : str
+        The criterion used: ``"current decay"``, ``"voltage stall"``, ``"no criterion"`` or ``"off"``.
     """
     if not EXCLUDE_CV_HOLD or len(df_step) < 2 * CV_MIN_POINTS:
         return df_step, 0, "off"
     d = df_step.sort_index()
 
-    def _trailing(mask):
-        k, n = len(mask) - 1, 0
-        while k >= 0 and bool(mask[k]):
-            n += 1
-            k -= 1
-        return n
-
     cur_col = next(
         (c for c in ("Current(A)", "Current", "current(A)") if c in d.columns), None
     )
     if cur_col is not None:
-        i = pd.to_numeric(d[cur_col], errors="coerce").abs().values
+        i = pd.to_numeric(d[cur_col], errors="coerce").abs().to_numpy()
         if np.isfinite(i).sum() >= CV_MIN_POINTS:
             med = np.nanmedian(i)
             if np.isfinite(med) and med > 0:
-                n = _trailing(np.nan_to_num(i, nan=np.inf) < med * CV_CURRENT_FRACTION)
+                n = _trailing_run(
+                    np.nan_to_num(i, nan=np.inf) < med * CV_CURRENT_FRACTION
+                )
                 if n >= CV_MIN_POINTS:
                     return d.iloc[: len(d) - n], n, "current decay"
                 return df_step, 0, "current decay"
 
-    v = pd.to_numeric(d["Voltage"], errors="coerce").values
+    v = pd.to_numeric(d["Voltage"], errors="coerce").to_numpy()
     dv = np.abs(np.diff(v))
     pos = dv[dv > 0]
     if pos.size == 0:
         return df_step, 0, "no criterion"
     med = np.median(pos)
-    n = _trailing(np.r_[False, dv < med * CV_DV_FRACTION])
+    n = _trailing_run(np.r_[False, dv < med * CV_DV_FRACTION])
     if n >= CV_MIN_POINTS:
         return d.iloc[: len(d) - n], n, "voltage stall"
     return df_step, 0, "voltage stall"
@@ -1437,113 +1742,211 @@ def strip_cv_hold(df_step):
 
 
 @dataclass
-class Reversal:
-    """One contiguous run where the potential moved the wrong way."""
+class Reversal:  # pylint: disable=invalid-name
+    """
+    One contiguous run where the potential moved the wrong way.
+
+    Attributes
+    ----------
+    i0 : int
+        Index of the first reversed step, in acquisition order.
+    i1 : int
+        Inclusive index of the last reversed step.
+    charge : float
+        Charge passed during the run, in mAh/g.
+    v_start : float
+        Voltage at the start of the run.
+    v_end : float
+        Voltage at the end of the run.
+    span_mV : float
+        Widest excursion, ``|v_end - v_start|``, in mV.
+    seconds : float
+        Duration of the run; NaN without a ``Time`` column.
+    at_full_current : bool
+        Whether |I| was still at the step median, i.e. not a constant-voltage taper.
+    n_records : int
+        Number of reversed steps.
+    """
 
     i0: int
-    i1: int  # inclusive index of the last reversed step
-    charge: float  # mAh/g passed during it
+    i1: int
+    charge: float
     v_start: float
     v_end: float
-    span_mV: float  # widest excursion, |v_end - v_start|
+    span_mV: float
     seconds: float
-    at_full_current: bool  # |I| still at the step median -> not a CV taper
+    at_full_current: bool
     n_records: int
 
 
 @dataclass
-class HalfCycleSignal:
-    """Everything one half-cycle contributes, measured and processed."""
+class HalfCycleSignal:  # pylint: disable=invalid-name,too-many-instance-attributes
+    """
+    Everything one half-cycle contributes, measured and processed.
+
+    Attributes
+    ----------
+    cycle : int
+        Cycle number.
+    step : str
+        Step label, ``Charge`` or ``Discharge``.
+    direction : float
+        +1 if the voltage rose, -1 if it fell. MEASURED, never read off the label.
+    voltage : npt.NDArray[np.float64]
+        Voltage axis of the processed curve.
+    dqdv_raw : npt.NDArray[np.float64]
+        The dQ/dV before despiking and smoothing (the same as ``dqdv`` on the histogram path).
+    dqdv : npt.NDArray[np.float64]
+        The processed dQ/dV.
+    capacity : float
+        Capacity from the cycler's counter, in mAh/g.
+    n_records_raw : int
+        Number of raw records in the half-cycle.
+    cv_points_removed : int
+        Records removed as a constant-voltage hold.
+    cv_method : str
+        How the hold was identified; see `strip_cv_hold`.
+    n_spikes : int
+        Spikes replaced on the derivative path.
+    n_oriented : int
+        Records whose dQ/dV sign was corrected because the plateau sent the recorded voltage backwards while the cell
+        kept charging; see `orient_dqdv`. A large number is a flat plateau, not a fault.
+    dqdv_method : str
+        Which path produced the curve, ``histogram`` or ``derivative``.
+    bin_width_mV : float
+        Histogram bin width actually used (it is widened where the records are sparser than requested).
+    n_empty_bins : int
+        Histogram bins that came back empty. With ``bin_width_mV``, how to tell a well-chosen binning from one too fine.
+    charge_outside_window : float
+        HOW MUCH CHARGE THE ANALYSIS WINDOW LEFT OUT, in mAh/g. The first thing to look at when integral fidelity is
+        below one: it separates "the curve cannot represent this charge" from "this charge is outside the voltage range
+        analysed", and only the second is something the operator can do anything about.
+    occupancy : npt.NDArray[np.float64]
+        Raw records per bin, aligned with ``voltage``; empty on the derivative path. Says whether a wiggle is a
+        measurement.
+    rebin_at_phase : Callable[[float], tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]] | None
+        Rebuilds the curve with the bin edges moved by a fraction of a bin; None off the histogram path. See
+        ``detect.PHASE_INVARIANCE``.
+    smoothed : bool
+        Whether smoothing was applied.
+    reversals : list[Reversal]
+        Every contiguous run where the potential moved against the half-cycle's direction.
+    note : str
+        Why no curve was produced, if none was.
+    """
 
     cycle: int
     step: str
-    direction: float  # +1 rising, -1 falling. MEASURED.
-    voltage: np.ndarray = field(default_factory=lambda: np.empty(0))
-    dqdv_raw: np.ndarray = field(default_factory=lambda: np.empty(0))
-    dqdv: np.ndarray = field(default_factory=lambda: np.empty(0))
-    capacity: float = float("nan")  # from the cycler's counter
+    direction: float
+    voltage: npt.NDArray[np.float64] = field(default_factory=lambda: np.empty(0))
+    dqdv_raw: npt.NDArray[np.float64] = field(default_factory=lambda: np.empty(0))
+    dqdv: npt.NDArray[np.float64] = field(default_factory=lambda: np.empty(0))
+    capacity: float = float("nan")
     n_records_raw: int = 0
     cv_points_removed: int = 0
     cv_method: str = "off"
     n_spikes: int = 0
-    # Records whose dQ/dV sign was corrected because the plateau sent the
-    # recorded voltage backwards while the cell kept charging. See
-    # `orient_dqdv`; a large number is a flat plateau, not a fault.
     n_oriented: int = 0
-    # Which path produced this curve, and — on the histogram path — the bin
-    # width actually used (it is widened where the records are sparser than
-    # the requested bin) and how many bins came back empty. Both are how you
-    # tell a well-chosen binning from one that is too fine.
     dqdv_method: str = ""
     bin_width_mV: float = float("nan")
     n_empty_bins: int = 0
-    # HOW MUCH CHARGE THE ANALYSIS WINDOW LEFT OUT, in mAh/g.
-    # `preprocess_half_cycle` has computed this since the histogram rewrite —
-    # `charge_total - charge_in_window` — and dropped it on the floor: no
-    # field held it, nothing read the key. It is the first thing to look at
-    # when integral fidelity is below one, because it separates "the curve
-    # cannot represent this charge" (a flat plateau, no dV to divide by) from
-    # "this charge is outside the voltage range we chose to analyse", and only
-    # the second is something the operator can do anything about.
     charge_outside_window: float = float("nan")
-    # Raw records per bin, aligned with `voltage`. Empty on the derivative
-    # path, where there are no bins. See the occupancy note in
-    # `histogram_dqdv`: this is what says whether a wiggle is a measurement.
-    occupancy: np.ndarray = field(default_factory=lambda: np.empty(0))
-    # Rebuilds this half-cycle's curve with the bin EDGES moved by a fraction
-    # of a bin: same records, same width, same kernel. `None` off the
-    # histogram path, where there are no edges to move. See
-    # `detect.PHASE_INVARIANCE` for what detection does with it.
-    rebin_at_phase: object = None
+    occupancy: npt.NDArray[np.float64] = field(default_factory=lambda: np.empty(0))
+    rebin_at_phase: (
+        Callable[[float], tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]]
+        | None
+    ) = None
     smoothed: bool = False
-    reversals: list = field(default_factory=list)
+    reversals: list[Reversal] = field(default_factory=list)
     note: str = ""
 
     @property
     def reversed_charge_at_current(self) -> float:
-        """mAh/g passed backwards while the current was still at full CC."""
+        """
+        Charge passed backwards while the current was still at full constant current.
+
+        Returns
+        -------
+        float
+            Total charge of the reversals at full current, in mAh/g.
+        """
         return float(sum(r.charge for r in self.reversals if r.at_full_current))
 
     @property
     def widest_reversal_mV(self) -> float:
+        """
+        Widest voltage excursion of any reversal.
+
+        Returns
+        -------
+        float
+            Largest ``span_mV`` of the reversals, or 0 if there are none.
+        """
         return float(max((r.span_mV for r in self.reversals), default=0.0))
 
 
-def reversals(df_step, direction, *, capacity_col=None, min_records=1):
+def reversals(
+    df_step: pd.DataFrame,
+    direction: float,
+    *,
+    capacity_col: str | None = None,
+    min_records: int = 1,
+) -> list[Reversal]:
     """
-    Inventory every contiguous run where the voltage moves against `direction`.
+    Inventory every contiguous run where the voltage moves against ``direction``.
 
-    Works in ACQUISITION order. `direction` must come from
-    `Dataset.step_direction` — measured — never from the step label.
+    Works in ACQUISITION order. ``direction`` must come from ``Dataset.step_direction`` — measured — never from the step
+    label. This measures and records; classifying a run as a plateau, a constant-voltage hold or a fault is left to
+    ``analyse``.
+
+    Parameters
+    ----------
+    df_step : pd.DataFrame
+        One half-cycle's records with a ``Voltage`` column and optionally a current column (``Current(A)``,
+        ``Current`` or ``current(A)``) and ``Time``.
+    direction : float
+        Measured direction of the half-cycle, +1 rising or -1 falling.
+    capacity_col : str | None
+        Capacity column used to measure the charge passed during each run; NaN without it.
+    min_records : int
+        Shortest run, in reversed steps, to report.
+
+    Returns
+    -------
+    list[Reversal]
+        One entry per run, in order; empty with fewer than three records.
     """
     d = df_step.sort_index()
-    v = pd.to_numeric(d["Voltage"], errors="coerce").values.astype(float)
+    v = pd.to_numeric(d["Voltage"], errors="coerce").to_numpy(dtype=float)
     n = v.size
     if n < 3:
         return []
 
-    q = None
+    q: npt.NDArray[np.float64] | None = None
     if capacity_col and capacity_col in d.columns:
-        q = pd.to_numeric(d[capacity_col], errors="coerce").values.astype(float)
+        q = pd.to_numeric(d[capacity_col], errors="coerce").to_numpy(dtype=float)
 
     cur_col = next(
         (c for c in ("Current(A)", "Current", "current(A)") if c in d.columns), None
     )
-    i_abs = pd.to_numeric(d[cur_col], errors="coerce").abs().values if cur_col else None
+    i_abs = (
+        pd.to_numeric(d[cur_col], errors="coerce").abs().to_numpy() if cur_col else None
+    )
     med_i = (
         float(np.nanmedian(i_abs[np.isfinite(i_abs)]))
         if i_abs is not None and np.isfinite(i_abs).any()
         else np.nan
     )
 
-    secs = None
+    secs: npt.NDArray[np.floating] | None = None
     if "Time" in d.columns:
         t = pd.to_timedelta(d["Time"].astype(str), errors="coerce")
         if t.notna().any():
-            secs = t.dt.total_seconds().values
+            secs = t.dt.total_seconds().to_numpy(dtype=float)
 
     back = (np.diff(v) * direction) < 0
-    out, k = [], 0
+    out: list[Reversal] = []
+    k = 0
     while k < back.size:
         if not back[k]:
             k += 1
@@ -1551,7 +1954,6 @@ def reversals(df_step, direction, *, capacity_col=None, min_records=1):
         j = k
         while j + 1 < back.size and back[j + 1]:
             j += 1
-        idx = slice(k, j + 1)
         charge = (
             float(np.nansum(np.abs(np.diff(q[k : j + 2]))))
             if q is not None
@@ -1674,89 +2076,119 @@ TERMINAL_TRIM_BAND_MV = 20.0
 TERMINAL_TRIM_INTERIOR = (0.2, 0.8)
 
 
-def trim_terminals(
-    signal_report: dict[tuple[int, str], signal.HalfCycleSignal],
+def trim_terminals(  # pylint: disable=too-many-arguments
+    signal_report: dict[tuple[int, str], HalfCycleSignal],
     terminal_trim_fixed_mv: float | None,
-    states: tuple[str, str] = ("Charge", "Discharge"),
-    voltage_threshold: float = 20.0,
-) -> Any:
+    states: tuple[str, ...] = ("Charge", "Discharge"),
+    min_points: int = 20,
+    *,
+    factor: float | None = None,
+    max_fraction: float | None = None,
+    band_mV: float | None = None,  # pylint: disable=invalid-name
+) -> dict[str, tuple[float, float]]:
     """
-    Trim the fixed span off each half-cycle's terminating end (high for charge, low for discharge).
+    Trim the cut-off approach off each half-cycle's terminating end, per step, in place.
 
-    This function corresponds to the "Cell 4 - Q, V, I, t -> dQ/dV" (in the `1.9.075
-    inline.ipynb`), specifically the section after `TRIM THE CUT-OFF APPROACH`.
+    A half-cycle ends on a voltage, and as the cell reaches it dV/dQ collapses so dQ/dV climbs; that rise is protocol,
+    not chemistry. Charge terminates high and discharge low, so the trim is decided per step. With a fixed span that
+    span is removed from the terminating end; otherwise `terminal_trim` is measured on every half-cycle with more than
+    ``min_points`` points and the step's MEDIAN is applied to all of them, so the voltage axis stays common within a
+    step. This is Cell 4 of the notebook, after ``TRIM THE CUT-OFF APPROACH``; see ``TERMINAL_TRIM`` for why it is off
+    by default.
 
     Parameters
     ----------
-    signal_report : dict[tuple[int, str], signal.HalfCycleSignal]
-        Dictionary of `HalfCycleSignal` reports.
-    terminal_trim_fixed_mv : float
-        Quantity to trim by.
-    states: tuple[str, str]
-        The states over which to perform trimming, default is `("Charge", "Discharge")` and shouldn't need changing.
-    voltage_threshold: float
-        Voltage threshold.
+    signal_report : dict[tuple[int, str], HalfCycleSignal]
+        Signals keyed by ``(cycle, step)``; trimmed signals replace the originals.
+    terminal_trim_fixed_mv : float | None
+        Fixed span to trim in mV; None or 0 to measure it.
+    states : tuple[str, ...]
+        Steps to trim.
+    min_points : int
+        A half-cycle needs more than this many points to contribute to the measured trim.
+    factor : float | None
+        Passed to `terminal_trim`.
+    max_fraction : float | None
+        Passed to `terminal_trim`.
+    band_mV : float | None
+        Passed to `terminal_trim`.
+
+    Returns
+    -------
+    dict[str, tuple[float, float]]
+        The ``(low, high)`` span in V trimmed for each step that has half-cycles and, when measuring, at least one long
+        enough to measure.
     """
-    trimmed_cycles = {}
-    # Mapping from notebook
-    #
-    # |Notebook | Here      | Comment
-    # | _st     | state     |
-    # | _mine   | something | Rename : subset of signal_report that matches state, state_matches?
-    # | _fx (= TERMINAL_TRIM_FIXED_MV)    | terminal_trim_fixed_mv |
-    # | _lo     | low_v     | Low voltage
-    # | _lo     | high_v     | High voltage
-    # | _m      | _tmp      | Rename : trimmed voltages above threshold
-    # | dict comp | _subset | Easier to read by assigning first
-    # |
+    trims: dict[str, tuple[float, float]] = {}
     for state in states:
-        something = [
-            _signal
-            for cycle_step, _signal in signal_report.items()
-            if cycle_step[1] == state
-        ]
+        mine = [sig for (_cycle, step), sig in signal_report.items() if step == state]
+        if not mine:
+            continue
         if terminal_trim_fixed_mv:
-            low_v = (terminal_trim_fixed_mv / 1000) if state == "Discharge" else 0.0
-            high_v = (terminal_trim_fixed_mv / 1000) if state == "Charge" else 0.0
+            low_v = (terminal_trim_fixed_mv / 1000.0) if state == "Discharge" else 0.0
+            high_v = (terminal_trim_fixed_mv / 1000.0) if state == "Charge" else 0.0
         else:
-            _tmp = [
-                terminal_trim(x.voltage, x.dqdv)
-                for x in something
-                if np.size(x.voltage) > voltage_threshold
+            measured = [
+                terminal_trim(
+                    sig.voltage,
+                    sig.dqdv,
+                    factor=factor,
+                    max_fraction=max_fraction,
+                    band_mV=band_mV,
+                )
+                for sig in mine
+                if np.size(sig.voltage) > min_points
             ]
-            if not _tmp:
+            if not measured:
                 continue
-            low_v = np.median([low_volt for low_volt, _ in _tmp])
-            high_v = np.median([high_volt for _, high_volt in _tmp])
-        trimmed_cycles[state] = (low_v, high_v)
+            low_v = float(np.median([low for low, _ in measured]))
+            high_v = float(np.median([high for _, high in measured]))
+        trims[state] = (low_v, high_v)
         if low_v <= 0.0 and high_v <= 0.0:
             continue
-        _subset = {
-            cycle_step: _signal
-            for cycle_step, _signal in signal_report.items()
-            if cycle_step[1] == state
-        }
-        for cycle_step, _signal in _subset.items():
-            signal_report[cycle_step] = apply_terminal_trim(
-                sig=_signal, low_V=low_v, high_V=high_v
-            )
+        for key in [key for key in signal_report if key[1] == state]:
+            signal_report[key] = apply_terminal_trim(signal_report[key], low_v, high_v)
+    return trims
 
 
 def terminal_trim(
-    voltage, dqdv, *, factor=None, max_fraction=None, band_mV=None
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    *,
+    factor: float | None = None,
+    max_fraction: float | None = None,
+    band_mV: float | None = None,  # pylint: disable=invalid-name
 ) -> tuple[float, float]:
-    """How far in from each end the curve is still the cut-off approach.
+    """
+    Measure how far in from each end the curve is still the cut-off approach.
 
-    Returns `(low_V, high_V)` — the span to remove at the bottom and top of
-    this half-cycle's voltage axis. Steps inward in `band_mV` bands while the
-    band's MEDIAN stands above `factor` x the interior median, and stops at
-    the first band that does not.
+    Steps inward in ``band_mV`` bands while the band's MEDIAN |dQ/dV| stands above ``factor`` x the interior median (the
+    middle ``TERMINAL_TRIM_INTERIOR`` of the points), and stops at the first band that does not, or at ``max_fraction``
+    of the voltage span.
 
-    The rule TARGETS ITSELF, which is the reason to trust it: a half-cycle has
-    only one cut-off, so only the terminating end trims. On the NNM triplicate
-    it returns (0, 120 mV) on CHARGE and (150 mV, 0) on DISCHARGE — the high
-    end for charge, the low end for discharge — and (0, 0) on every LTO
-    half-cycle, which has no such rise. Neither was put in by hand.
+    The rule TARGETS ITSELF, which is the reason to trust it: a half-cycle has only one cut-off, so only the terminating
+    end trims. On the NNM triplicate it returns (0, 120 mV) on CHARGE and (150 mV, 0) on DISCHARGE — the high end for
+    charge, the low end for discharge — and (0, 0) on every LTO half-cycle, which has no such rise. Neither was put in
+    by hand. See ``TERMINAL_TRIM`` for why its median across a whole run is not used by default.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        Voltage axis of the curve, rising.
+    dqdv : npt.ArrayLike
+        The dQ/dV on that axis; only its magnitude is used.
+    factor : float | None
+        Elevation above the interior median that still counts as the approach; ``TERMINAL_TRIM_FACTOR`` when None.
+    max_fraction : float | None
+        Most of the span that may be removed at either end; ``TERMINAL_TRIM_MAX_FRACTION`` when None.
+    band_mV : float | None
+        Width of each band in mV; ``TERMINAL_TRIM_BAND_MV`` when None.
+
+    Returns
+    -------
+    tuple[float, float]
+        ``(low, high)``: the span in V to remove at the bottom and top of the axis. ``(0, 0)`` with fewer than 40 points,
+        mismatched lengths, a non-positive band, interior or span.
     """
     factor = TERMINAL_TRIM_FACTOR if factor is None else factor
     max_fraction = TERMINAL_TRIM_MAX_FRACTION if max_fraction is None else max_fraction
@@ -1777,6 +2209,19 @@ def terminal_trim(
     thr = factor * interior
 
     def _walk(from_low: bool) -> float:
+        """
+        Step inward from one end while each band stays elevated.
+
+        Parameters
+        ----------
+        from_low : bool
+            Walk up from the lowest voltage if True, down from the highest otherwise.
+
+        Returns
+        -------
+        float
+            Span in V found to be elevated.
+        """
         d = (v - v[0]) if from_low else (v[-1] - v)
         step, out = band, 0.0
         while step <= cap:
@@ -1792,24 +2237,39 @@ def terminal_trim(
     return _walk(True), _walk(False)
 
 
-def apply_terminal_trim(sig, low_V, high_V):
-    """A copy of `sig` with the cut-off approach removed from its curve.
-
-    `capacity` is NOT changed. It is the cycler's count of what the cell
-    delivered, and the whole point of trimming is that some of that charge is
-    no longer represented in the curve — which is exactly what
-    `quality.integral_fidelity` then reports. Silently reducing the capacity
-    to match would hide the thing this is meant to surface.
+def apply_terminal_trim(
+    sig: HalfCycleSignal, low_v: float, high_v: float
+) -> HalfCycleSignal:
     """
-    import dataclasses
+    Remove the cut-off approach from a half-cycle's curve.
 
+    ``capacity`` is NOT changed. It is the cycler's count of what the cell delivered, and the whole point of trimming is
+    that some of that charge is no longer represented in the curve — which is exactly what
+    ``quality.integral_fidelity`` then reports. Silently reducing the capacity to match would hide the thing this is
+    meant to surface.
+
+    Parameters
+    ----------
+    sig : HalfCycleSignal
+        The half-cycle to trim.
+    low_v : float
+        Span in V to remove above the lowest voltage.
+    high_v : float
+        Span in V to remove below the highest voltage.
+
+    Returns
+    -------
+    HalfCycleSignal
+        A copy with ``voltage``, ``dqdv`` and (when aligned) ``dqdv_raw`` trimmed; ``sig`` itself when it has no curve,
+        both spans are non-positive, or fewer than 10 points would be left.
+    """
     v = np.asarray(sig.voltage, float)
-    if v.size == 0 or (low_V <= 0 and high_V <= 0):
+    if v.size == 0 or (low_v <= 0 and high_v <= 0):
         return sig
-    keep = (v >= v.min() + low_V) & (v <= v.max() - high_V)
+    keep = (v >= v.min() + low_v) & (v <= v.max() - high_v)
     if keep.sum() < 10:  # nothing usable would be left
         return sig
-    out = dataclasses.replace(
+    return replace(
         sig,
         voltage=v[keep],
         dqdv=np.asarray(sig.dqdv, float)[keep],
@@ -1819,25 +2279,42 @@ def apply_terminal_trim(sig, low_V, high_V):
             else sig.dqdv_raw
         ),
     )
-    return out
 
 
 def voltage_window(
-    dataset, voltage_trim_mV=50, required=("Voltage", "Cycle", "Step", "dQ/dV")
-):
+    dataset: Dataset,
+    voltage_trim_mV: float = 50,  # pylint: disable=invalid-name
+) -> tuple[float, float]:
     """
-    The trimmed voltage window, computed ONCE PER DATASET.
+    Calculate the trimmed voltage window, ONCE PER DATASET.
 
-    This is not a detail. 1.8.7 takes the min and max over the whole cleaned
-    frame and trims 50 mV from each end, then clips every half-cycle to that
-    one window. Computing it per half-cycle instead — the obvious-looking
-    thing — trims 50 mV off each half-cycle's own extremes and silently
-    removes real data from every one of them.
+    This is not a detail. 1.8.7 takes the min and max over the whole cleaned frame and trims 50 mV from each end, then
+    clips every half-cycle to that one window. Computing it per half-cycle instead — the obvious-looking thing — trims
+    50 mV off each half-cycle's own extremes and silently removes real data from every one of them.
 
-    Verified against the 1.8.7 output: P3 cell A spans 1.9972-4.2517, giving a
-    window of 2.0472-4.2017, and the reference processed_dqdv.csv spans
-    2.0472-4.2013.
+    Verified against the 1.8.7 output: P3 cell A spans 1.9972-4.2517, giving a window of 2.0472-4.2017, and the
+    reference processed_dqdv.csv spans 2.0472-4.2013.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset; its ``clean_df`` ``Voltage`` column is read.
+    voltage_trim_mV : float
+        Trim in mV off each end. If that would leave no window, 1.8.7's 10 mV is used instead.
+
+    Returns
+    -------
+    tuple[float, float]
+        ``(low, high)`` voltage window.
+
+    Raises
+    ------
+    ValueError
+        If the dataset has no cleaned frame.
     """
+    if dataset.clean_df is None:
+        msg = f"{dataset.name}: no cleaned data to take a voltage window from."
+        raise ValueError(msg)
     v = pd.to_numeric(dataset.clean_df["Voltage"], errors="coerce")
     lo, hi = float(v.min()), float(v.max())
     trim = voltage_trim_mV / 1000.0
@@ -1861,31 +2338,103 @@ DQDV_METHOD = "histogram"
 DQDV_METHODS = ("derivative", "histogram")
 
 
-def preprocess_half_cycle(
-    df_step, params, *, direction, window, capacity_col=None, step=None
-):
+class Curve(TypedDict, total=False):
     """
-    One half-cycle, from raw records to a curve ready for detection.
+    A processed half-cycle curve, as returned by `preprocess_half_cycle`.
 
-    Two paths, selected by `params["dqdv_method"]` or `DQDV_METHOD`.
+    ``occupancy`` and ``rebin_at_phase`` are present only on the histogram path.
+    """
 
-    DERIVATIVE. The order of operations is 1.8.7's exactly — strip the
-    constant-voltage hold in acquisition order, THEN sort by voltage, trim,
-    rebin, despike, smooth — because changing it would change every fitted
-    value.
+    voltage: npt.NDArray[np.float64]
+    dqdv_raw: npt.NDArray[np.float64]
+    dqdv: npt.NDArray[np.float64]
+    occupancy: npt.NDArray[np.float64] | None
+    rebin_at_phase: Callable[
+        [float], tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]
+    ]
 
-    HISTOGRAM. Strip the constant-voltage hold, then bin the charge by
-    voltage. No sort (a histogram is order-free), no rebin (the bin IS the
-    rebin), no despike and no smoothing beyond a fixed three-point kernel,
-    and no `orient_dqdv` — a record's charge lands in the bin for the voltage
-    it was measured at whichever way the voltage happened to be moving.
+
+class PreprocessInfo(TypedDict, total=False):
+    """
+    What `preprocess_half_cycle` did to a half-cycle, and why it returned no curve if it did not.
+
+    The histogram keys (``bin_width_mV``, ``n_empty_bins``, ``charge_outside_window``) are present only on that path, and
+    ``n_spikes`` and ``smoothed`` only when a curve was produced.
+    """
+
+    n_cv: int
+    cv_method: str
+    raw_n: int
+    n_spikes: int
+    n_oriented: int
+    smoothed: bool
+    dqdv_method: str
+    note: str
+    bin_width_mV: float
+    n_empty_bins: int
+    charge_outside_window: float
+
+
+def preprocess_half_cycle(  # pylint: disable=too-many-locals
+    df_step: pd.DataFrame,
+    params: PreprocessParams,
+    *,
+    direction: float,
+    window: tuple[float, float],
+    capacity_col: str | None = None,
+    step: str | None = None,
+) -> tuple[Curve | None, PreprocessInfo]:
+    """
+    Process one half-cycle from raw records to a curve ready for detection.
+
+    Two paths, selected by ``params["dqdv_method"]`` or ``DQDV_METHOD``.
+
+    DERIVATIVE. The order of operations is 1.8.7's exactly — strip the constant-voltage hold in acquisition order, THEN
+    sort by voltage, trim, rebin, despike, smooth — because changing it would change every fitted value. Plateau records
+    whose voltage stepped backwards are re-signed first (`orient_dqdv`), and the sort is stable so that tied voltages
+    keep acquisition order.
+
+    HISTOGRAM. Strip the constant-voltage hold, then bin the charge by voltage. No sort (a histogram is order-free), no
+    rebin (the bin IS the rebin), no despike and no smoothing beyond the binomial kernel, and no `orient_dqdv` — a
+    record's charge lands in the bin for the voltage it was measured at whichever way the voltage happened to be moving.
+
+    Parameters
+    ----------
+    df_step : pd.DataFrame
+        One half-cycle's records in acquisition order, with ``Voltage``, ``dQ/dV`` (derivative path) and the capacity
+        column (histogram path).
+    params : PreprocessParams
+        Preprocessing parameters, as from `auto_preprocess_params` plus ``dqdv_method``.
+    direction : float
+        Measured direction of the half-cycle, +1 rising or -1 falling.
+    window : tuple[float, float]
+        Dataset-wide voltage window from `voltage_window`.
+    capacity_col : str | None
+        Capacity column; chosen from ``step`` when None.
+    step : str | None
+        Step label, which sets the sign of the histogram curve; +1 when None.
+
+    Returns
+    -------
+    curve : Curve | None
+        The processed curve, or None if there was not enough data for one.
+    info : PreprocessInfo
+        What was done: records removed as a constant-voltage hold and how, the raw record count, spikes replaced,
+        records re-signed, whether smoothing was applied, the path, histogram diagnostics, and a note saying why no
+        curve was produced.
+
+    Raises
+    ------
+    ValueError
+        If ``dqdv_method`` is not one of ``DQDV_METHODS``.
     """
     raw_n = len(df_step)
     stripped, n_cv, how = strip_cv_hold(df_step)
 
     method = str(params.get("dqdv_method") or DQDV_METHOD).lower()
     if method not in DQDV_METHODS:
-        raise ValueError(f"dqdv_method must be one of {DQDV_METHODS}, not {method!r}")
+        msg = f"dqdv_method must be one of {DQDV_METHODS}, not {method!r}"
+        raise ValueError(msg)
 
     if method == "histogram":
         qcol = capacity_col or (
@@ -1894,14 +2443,14 @@ def preprocess_half_cycle(
             else "Charge_Capacity"
         )
         if qcol not in stripped.columns:
-            return None, dict(
-                n_cv=n_cv,
-                cv_method=how,
-                raw_n=raw_n,
-                n_oriented=0,
-                dqdv_method=method,
-                note=f"no {qcol} column for the histogram path",
-            )
+            return None, {
+                "n_cv": n_cv,
+                "cv_method": how,
+                "raw_n": raw_n,
+                "n_oriented": 0,
+                "dqdv_method": method,
+                "note": f"no {qcol} column for the histogram path",
+            }
         bw = (
             params.get("histogram_bin_mV")
             or params.get("rebin_width_mV")
@@ -1918,14 +2467,14 @@ def preprocess_half_cycle(
             sign=dqdv_sign(step) if step is not None else 1.0,
         )
         if centres.size < 5:
-            return None, dict(
-                n_cv=n_cv,
-                cv_method=how,
-                raw_n=raw_n,
-                n_oriented=0,
-                dqdv_method=method,
-                note="too few filled bins for a curve",
-            )
+            return None, {
+                "n_cv": n_cv,
+                "cv_method": how,
+                "raw_n": raw_n,
+                "n_oriented": 0,
+                "dqdv_method": method,
+                "note": "too few filled bins for a curve",
+            }
         # A closure that rebuilds this curve with the bin EDGES shifted by a
         # fraction of a bin. Everything else is held: the same records, the
         # same width actually used, the same kernel, the same sign. Detection
@@ -1938,13 +2487,43 @@ def preprocess_half_cycle(
         _kern = params.get("histogram_smooth_bins")
         _sign = dqdv_sign(step) if step is not None else 1.0
 
-        def _rebin_at_phase(
-            frac, _v=v_all, _q=q_all, _w=_w_used, _win=window, _k=_kern, _s=_sign
-        ):
-            # `phase=` rather than a shifted window: see the note beside the
-            # grid anchor in `histogram_dqdv`. Shifting the window was undone
-            # by the visited-span clip on exactly the half-cycles this test
-            # matters for.
+        def _rebin_at_phase(  # pylint: disable=too-many-arguments
+            frac: float,
+            _v: npt.NDArray[np.float64] = v_all,
+            _q: npt.NDArray[np.float64] = q_all,
+            _w: float = _w_used,
+            _win: tuple[float, float] = window,
+            _k: int | None = _kern,
+            _s: float = _sign,
+        ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+            """
+            Rebuild this half-cycle's curve with the bin grid offset by a fraction of a bin.
+
+            ``phase=`` rather than a shifted window: see the note beside the grid anchor in `histogram_dqdv`. Shifting
+            the window was undone by the visited-span clip on exactly the half-cycles this test matters for.
+
+            Parameters
+            ----------
+            frac : float
+                Offset as a fraction of the bin width used.
+            _v : npt.NDArray[np.float64]
+                Voltages, bound at definition.
+            _q : npt.NDArray[np.float64]
+                Capacities, bound at definition.
+            _w : float
+                Bin width used, bound at definition.
+            _win : tuple[float, float]
+                Voltage window, bound at definition.
+            _k : int | None
+                Smoothing kernel, bound at definition.
+            _s : float
+                Sign, bound at definition.
+
+            Returns
+            -------
+            tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]
+                Bin centres and dQ/dV.
+            """
             c2, y2, _i2 = histogram_dqdv(
                 _v,
                 _q,
@@ -1957,30 +2536,30 @@ def preprocess_half_cycle(
             return c2, y2
 
         return (
-            dict(
-                voltage=centres,
-                dqdv_raw=y,
-                dqdv=y,
-                occupancy=hinfo.get("occupancy"),
-                rebin_at_phase=_rebin_at_phase,
-            ),
-            dict(
-                n_cv=n_cv,
-                cv_method=how,
-                raw_n=raw_n,
-                n_spikes=0,
-                n_oriented=0,
-                smoothed=bool(HISTOGRAM_SMOOTH_KERNEL),
-                dqdv_method=method,
-                note="",
-                bin_width_mV=hinfo["bin_width_mV"],
-                n_empty_bins=hinfo["n_empty"],
-                charge_outside_window=float(
-                    hinfo["charge_total"] - hinfo["charge_in_window"]
-                )
-                if np.isfinite(hinfo["charge_total"])
-                else np.nan,
-            ),
+            {
+                "voltage": centres,
+                "dqdv_raw": y,
+                "dqdv": y,
+                "occupancy": hinfo.get("occupancy"),
+                "rebin_at_phase": _rebin_at_phase,
+            },
+            {
+                "n_cv": n_cv,
+                "cv_method": how,
+                "raw_n": raw_n,
+                "n_spikes": 0,
+                "n_oriented": 0,
+                "smoothed": bool(HISTOGRAM_SMOOTH_KERNEL),
+                "dqdv_method": method,
+                "note": "",
+                "bin_width_mV": hinfo["bin_width_mV"],
+                "n_empty_bins": hinfo["n_empty"],
+                "charge_outside_window": (
+                    float(hinfo["charge_total"] - hinfo["charge_in_window"])
+                    if np.isfinite(hinfo["charge_total"])
+                    else np.nan
+                ),
+            },
         )
 
     # --- the derivative path -------------------------------------------
@@ -2008,17 +2587,21 @@ def preprocess_half_cycle(
     lo, hi = window
     d = d[(d["Voltage"] >= lo) & (d["Voltage"] <= hi)]
     if len(d) < 5:
-        return None, dict(
-            n_cv=n_cv,
-            cv_method=how,
-            raw_n=raw_n,
-            n_oriented=n_oriented,
-            dqdv_method=method,
-            note="fewer than 5 points after trimming",
-        )
+        return None, {
+            "n_cv": n_cv,
+            "cv_method": how,
+            "raw_n": raw_n,
+            "n_oriented": n_oriented,
+            "dqdv_method": method,
+            "note": "fewer than 5 points after trimming",
+        }
 
-    voltage = pd.to_numeric(d["Voltage"], errors="coerce").values.copy()
-    dqdv_raw = pd.to_numeric(d["dQ/dV"], errors="coerce").values.copy()
+    voltage = pd.to_numeric(d["Voltage"], errors="coerce").to_numpy(
+        dtype=float, copy=True
+    )
+    dqdv_raw = pd.to_numeric(d["dQ/dV"], errors="coerce").to_numpy(
+        dtype=float, copy=True
+    )
 
     rebin = params.get("rebin_width_mV")
     if rebin:
@@ -2034,36 +2617,68 @@ def preprocess_half_cycle(
         )
 
     smoothed, was = smooth_dqdv(
-        work.values, params.get("smoothing_window"), params.get("polyorder", 3)
+        np.asarray(work.to_numpy(), dtype=np.float64),
+        params.get("smoothing_window"),
+        params.get("polyorder", 3),
     )
     second = params.get("second_smooth_window")
     if second:
         smoothed, _ = smooth_dqdv(smoothed, second, params.get("polyorder", 3))
 
     return (
-        dict(voltage=voltage, dqdv_raw=dqdv_raw, dqdv=smoothed),
-        dict(
-            n_cv=n_cv,
-            cv_method=how,
-            raw_n=raw_n,
-            n_spikes=n_spikes,
-            n_oriented=n_oriented,
-            smoothed=bool(was),
-            dqdv_method=method,
-            note="",
-        ),
+        {"voltage": voltage, "dqdv_raw": dqdv_raw, "dqdv": smoothed},
+        {
+            "n_cv": n_cv,
+            "cv_method": how,
+            "raw_n": raw_n,
+            "n_spikes": n_spikes,
+            "n_oriented": n_oriented,
+            "smoothed": bool(was),
+            "dqdv_method": method,
+            "note": "",
+        },
     )
 
 
-def half_cycle_report(dataset, cycle, step, params, *, window=None, voltage_trim_mV=50):
+def half_cycle_report(  # pylint: disable=too-many-arguments
+    dataset: Dataset,
+    cycle: int,
+    step: str,
+    params: PreprocessParams,
+    *,
+    window: tuple[float, float] | None = None,
+    voltage_trim_mV: float = 50,  # pylint: disable=invalid-name
+) -> HalfCycleSignal:
     """
     Assemble a `HalfCycleSignal`: the curve, plus what was measured on it.
 
-    `window` should be computed once with `voltage_window(dataset)` and
-    reused for every half-cycle — see that function for why.
+    ``window`` should be computed once with `voltage_window` and reused for every half-cycle — see that function for
+    why. The reversals are read from the raw records before any processing.
+
+    Parameters
+    ----------
+    dataset : Dataset
+        The dataset the half-cycle belongs to.
+    cycle : int
+        Cycle number.
+    step : str
+        ``Charge`` or ``Discharge``.
+    params : PreprocessParams
+        Preprocessing parameters, as from `auto_preprocess_params` plus ``dqdv_method``.
+    window : tuple[float, float] | None
+        Dataset-wide voltage window; computed from ``dataset`` when None.
+    voltage_trim_mV : float
+        Trim used when ``window`` has to be computed.
+
+    Returns
+    -------
+    HalfCycleSignal
+        The half-cycle's curve and measurements; with empty arrays and a ``note`` when no curve could be made.
     """
     if window is None:
         window = voltage_window(dataset, voltage_trim_mV)
+    # Dataset exposes its per half-cycle accessors only as private bound functions.
+    # pylint: disable=protected-access
     df = dataset._extract_cycle_step_fn(cycle, step)
     direction = dataset._step_direction_fn(cycle, step)
     cap_col = (

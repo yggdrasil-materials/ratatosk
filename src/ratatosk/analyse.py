@@ -4001,8 +4001,10 @@ def integrity_report(
 
     if verbose and not R.empty:
         counts = R["band"].value_counts()
+        # Stable, so half-cycles with equal fractions stay in cycle order. The default sort leaves ties in an order that
+        # depends on the CPU, which changes the five reported below.
         bad = R[R["band"] == "ANOMALOUS"].sort_values(
-            "parasitic_fraction", ascending=False
+            "parasitic_fraction", ascending=False, kind="stable"
         )
         over = R[R["over_theoretical"] == True]
         sane = R[R["over_theoretical"] != True]

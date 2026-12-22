@@ -1,21 +1,37 @@
 """Fixtures for the test suite."""
 
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
 import pytest
+from loguru import logger
 
 from ratatosk import classes
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 BASE_DIR = Path.cwd()
 RESOURCES = BASE_DIR / "tests" / "resources"
 CSV_DIR = RESOURCES / "csv"
 XLS_DIR = RESOURCES / "xls"
 YAML_DIR = RESOURCES / "yaml"
+
+
+@pytest.fixture(autouse=True)
+def reset_loguru() -> Iterator[None]:
+    """
+    Give each test a fresh loguru handler.
+
+    Running the command line attaches loguru to whatever ``sys.stderr`` is at the time. Under ``capsys`` that is a
+    temporary stream which pytest closes when the test ends, so every later message would raise "I/O operation on closed
+    file". This finishes after ``capsys`` does, when ``sys.stderr`` is a stream that stays open.
+    """
+    yield
+    logger.remove()
+    logger.add(sys.stderr)
 
 
 @pytest.fixture

@@ -201,11 +201,13 @@ def analysis(
     ###############################################################################
     ## Terminal Trim (Optional)                                                  ##
     ###############################################################################
-    if dataset.terminal_trim:
+    if dataset.terminal_trim.run:
         signal.trim_terminals(
             signal_reports,
             terminal_trim_fixed_mv=dataset.terminal_trim.fixed_mv,
-            voltage_threshold=dataset.terminal_trim.band_mv,
+            factor=dataset.terminal_trim.factor,
+            max_fraction=dataset.terminal_trim.max_fraction,
+            band_mV=dataset.terminal_trim.band_mv,
         )
         logger.info(f"[{filename}] : Voltages trimmed.")
     if dataset.dqdv.computation == "derivative":
