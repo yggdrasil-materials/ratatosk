@@ -1,7 +1,7 @@
 """
-Where are the features, and which cycle defines them?
+Detect the dQ/dV peaks of every half-cycle and choose the reference cycle that defines them.
 
-Detection has to happen before fitting and it cannot be undone by it. The peak
+Where are the features, and which cycle defines them? Detection has to happen before fitting and it cannot be undone by it. The peak
 list taken from ONE cycle is fitted and tracked in every cycle of the dataset,
 so a bad reference cycle is not a bad cycle — it is a bad dataset. On P3 cell C
 the 1.8.6 default (cycle 2, hardcoded, checked only for existence) landed on a
@@ -16,9 +16,9 @@ then set the fit for all 220 cycles, missing the 3.30 V feature the other two
 cells track for a hundred cycles at 2-3 mV per cycle and carrying a 4.193 V
 ghost instead. Nothing in the output said so.
 
-What is ported and what is new
-------------------------------
-PORTED from 1.8.7 Module 3, extracted programmatically rather than retyped:
+Notes
+-----
+WHAT IS PORTED AND WHAT IS NEW. PORTED from 1.8.7 Module 3, extracted programmatically rather than retyped:
 
     _voltage_to_samples   _deduplicate_peaks   _assess_truncation
     detect_peaks_single
@@ -41,25 +41,35 @@ populates with defaults for every dataset. The first version of that cell was
 inert on every real run for exactly this reason. Here an explicit reference
 cycle is an explicit argument, and there is nothing to guess.
 
-Serial by design
-----------------
-Detection is find_peaks plus one Savitzky-Golay pass: about a millisecond per
+SERIAL BY DESIGN. Detection is find_peaks plus one Savitzky-Golay pass: about a millisecond per
 half-cycle, a few seconds for a 220-cycle dataset. That is far below
 `fitting.PARALLEL_MIN_SECONDS`, and a worker pool would cost more to start than
 the whole module costs to run.
 """
 
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
+import itertools
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
+from loguru import logger
 from scipy.signal import find_peaks, peak_prominences, peak_widths, savgol_filter
 
 from .compat import trapezoid
 from .style import bullet, entry, verdict
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Sequence
+
+    from .signal import HalfCycleSignal
 
 # NOT `from scipy.signal import PeakPropertyWarning` — SciPy raises it but
 # does not re-export it from the package namespace (checked on 1.17), so that
@@ -67,9 +77,11 @@ from .style import bullet, entry, verdict
 # the warnings keep printing. It lives in the private module; the try/except
 # is for the day that moves, and the message filter below is the backstop
 # that works whatever the class is called.
-try:
-    from scipy.signal._peak_finding_utils import PeakPropertyWarning
-except Exception:  # pragma: no cover - layout changed
+try:  # A compiled module, so pylint cannot see the name in it.
+    from scipy.signal._peak_finding_utils import (  # pylint: disable=no-name-in-module
+        PeakPropertyWarning,
+    )
+except ImportError:  # pragma: no cover - layout changed
     PeakPropertyWarning = RuntimeWarning
 
 
@@ -96,6 +108,7 @@ __all__ = [
     "SOUND_BANDS",
     "DetectSpec",
     "Detection",
+    "InferredSeeds",
     "add_recurrent_seeds",
     "choose_reference_cycle",
     "detect_all",
@@ -209,28 +222,48 @@ CE_SETTLED_MAX_PCT = 105.0
 
 
 def formation_end(
-    efficiency,
+    efficiency: Mapping[int, float] | None,
     *,
-    tolerance_pp=None,
-    run=None,
-    floor=None,
-    ceiling=None,
-    min_later=None,
-    max_ce_pct=None,
-):
+    tolerance_pp: float | None = None,
+    run: int | None = None,
+    floor: int | None = None,
+    ceiling: int | None = None,
+    min_later: int | None = None,
+    max_ce_pct: float | None = None,
+) -> tuple[int | None, str]:
     """
-    The first cycle at which coulombic efficiency has settled, and why.
+    Find the first cycle at which coulombic efficiency has settled, and why.
 
-    `efficiency` is `{cycle: CE in percent}`. Returns `(cycle, reason)`, or
-    `(None, reason)` where the record is too short to establish it — which is
-    an answer, not a failure, and the caller falls back to the floor saying so.
+    The test is against the MEDIAN OF THE LATER CYCLES, not against a fixed target, because a cell that settles at 99.5%
+    has settled just as much as one that settles at 99.9% and neither is 100%. Half-cycles the run has already judged not
+    to be measurements should be left out by the caller; an unfinished final cycle reads as CE 52% and would otherwise
+    drag the median it is being compared against.
 
-    The test is against the MEDIAN OF THE LATER CYCLES, not against a fixed
-    target, because a cell that settles at 99.5% has settled just as much as
-    one that settles at 99.9% and neither is 100%. Half-cycles the run has
-    already judged not to be measurements should be left out by the caller;
-    an unfinished final cycle reads as CE 52% and would otherwise drag the
-    median it is being compared against.
+    Parameters
+    ----------
+    efficiency : Mapping[int, float] | None
+        Coulombic efficiency in percent by cycle; non-finite values are ignored.
+    tolerance_pp : float | None
+        Percentage points from the later median within which CE counts as settled; ``CE_SETTLED_TOLERANCE_PP`` when
+        None.
+    run : int | None
+        Consecutive settled cycles required; ``CE_SETTLED_RUN`` when None.
+    floor : int | None
+        Earliest cycle returned; ``REFERENCE_CYCLE_FLOOR`` when None.
+    ceiling : int | None
+        Latest cycle at which formation may end; ``REFERENCE_CYCLE_CEILING`` when None.
+    min_later : int | None
+        Fewest later cycles the median is taken over; ``CE_SETTLED_MIN_LATER`` when None.
+    max_ce_pct : float | None
+        A later median above this is impossible and skipped; ``CE_SETTLED_MAX_PCT`` when None.
+
+    Returns
+    -------
+    cycle : int | None
+        The first settled cycle, or the floor if CE settled before it. None where the record is too short or CE never
+        settles in time — an answer, not a failure: the caller falls back to the floor saying so.
+    reason : str
+        Why, in a sentence.
     """
     tolerance_pp = CE_SETTLED_TOLERANCE_PP if tolerance_pp is None else tolerance_pp
     run = CE_SETTLED_RUN if run is None else run
@@ -594,26 +627,35 @@ NOISE_SHARE_MIN = 0.10  # ...unless it is this much of the largest
 NOISE_WINDOW_BINS = 30  # half-width of the local noise estimate
 
 
-def local_noise(signal, index=None, half=NOISE_WINDOW_BINS):
+def local_noise(
+    signal: npt.ArrayLike, index: int | None = None, half: int = NOISE_WINDOW_BINS
+) -> float:
     """
-    High-frequency noise near `index`, from the curve itself.
+    Estimate the high-frequency noise near ``index``, from the curve itself.
 
-    `d = y[j] - (y[j-1] + y[j+1]) / 2` has variance 1.5 sigma^2 for
-    independent noise and is blind to a smooth peak, so it measures scatter
-    without being fooled by curvature.
+    ``d = y[j] - (y[j-1] + y[j+1]) / 2`` has variance 1.5 sigma^2 for independent noise and is blind to a smooth peak, so
+    it measures scatter without being fooled by curvature.
 
-    Two departures from the textbook estimator, both forced by the data:
+    Two departures from the textbook estimator, both forced by the data: the scale comes from ``mean(|d|)`` (times
+    sqrt(pi/2)) rather than the MAD, because a histogram dQ/dV is heavily quantised — long runs of identical values,
+    including exact zeros — so the MAD is frequently exactly 0 and the estimate collapses; and it is LOCAL, because
+    dQ/dV noise scales with the signal rather than being constant across the window, so a whole-curve estimate is set by
+    whichever region happens to be quietest.
 
-    - The scale comes from `mean(|d|)` (times sqrt(pi/2)) rather than the MAD.
-      A histogram dQ/dV is heavily quantised — long runs of identical values,
-      including exact zeros — so the MAD is frequently exactly 0 and the
-      estimate collapses.
-    - It is LOCAL. dQ/dV noise scales with the signal rather than being
-      constant across the window, so a whole-curve estimate is set by
-      whichever region happens to be quietest.
+    Parameters
+    ----------
+    signal : npt.ArrayLike
+        The curve.
+    index : int | None
+        Sample to estimate around; the whole curve when None, or when the window there holds fewer than seven samples.
+    half : int
+        Half-width of the window in samples.
 
-    Returns NaN where there is too little to measure, which the caller must
-    read as "no opinion" rather than as "no noise".
+    Returns
+    -------
+    float
+        The noise standard deviation; NaN where there is too little to measure, which the caller must read as "no
+        opinion" rather than as "no noise".
     """
     y = np.asarray(signal, float)
     if y.size < 7:
@@ -699,52 +741,86 @@ SEED_INFERENCE_TOLERANCE_MV = 80.0
 # =============================================================================
 
 
-def _voltage_to_samples(mV, voltage_array):
-    """Convert millivolts to approximate sample count."""
-    if len(voltage_array) < 2:
+def _voltage_to_samples(
+    span_mV: float,  # pylint: disable=invalid-name
+    voltage: npt.ArrayLike,
+) -> int:
+    """
+    Convert a span in millivolts to the approximate number of samples it covers.
+
+    Parameters
+    ----------
+    span_mV : float
+        The span in millivolts.
+    voltage : npt.ArrayLike
+        The voltage grid, in volts; its mean absolute step is the sample spacing.
+
+    Returns
+    -------
+    int
+        At least 1; 1 where the grid has fewer than two points or no spacing.
+    """
+    v = np.asarray(voltage, float)
+    if v.size < 2:
         return 1
-    avg_step = np.abs(np.diff(voltage_array)).mean()
-    return max(1, int(round((mV / 1000.0) / avg_step))) if avg_step > 0 else 1
+    avg_step = np.abs(np.diff(v)).mean()
+    return max(1, round((span_mV / 1000.0) / avg_step)) if avg_step > 0 else 1
 
 
-def _ensure_curve_maximum(peaks_df, voltage, signal, *, min_distance_mV):
+def _ensure_curve_maximum(
+    peaks_df: pd.DataFrame | None,
+    voltage: npt.ArrayLike | None,
+    signal: npt.ArrayLike | None,
+    *,
+    min_distance_mV: float,  # pylint: disable=invalid-name
+) -> pd.DataFrame | None:
     """
-    The tallest point of a half-cycle's dQ/dV is a peak. Make sure it is in.
+    Make sure the tallest point of a half-cycle's dQ/dV is in the peak table.
 
-    `find_peaks` gates on WIDTH, and on a sharp two-phase material the real
-    feature can fail that gate: LTO's delithiation peak is 22,505 tall and
-    about 5 mV wide against a 5 mV minimum, so it was rejected outright. The
-    second-derivative pass then picked up an inflection 3 mV away, a third
-    the height, and THAT was reported as the dataset's discharge feature —
-    fitted, tracked, and (being flagged a shoulder) excluded from every
-    replicate statistic.
+    ``find_peaks`` gates on WIDTH, and on a sharp two-phase material the real feature can fail that gate: LTO's
+    delithiation peak is 22,505 tall and about 5 mV wide against a 5 mV minimum, so it was rejected outright. The
+    second-derivative pass then picked up an inflection 3 mV away, a third the height, and THAT was reported as the
+    dataset's discharge feature — fitted, tracked, and (being flagged a shoulder) excluded from every replicate
+    statistic.
 
-    1.9.0.18 tried to fix this by promoting any shoulder that was the tallest
-    row IN THE PEAK TABLE. That was wrong twice over. A lone shoulder is
-    trivially the tallest row in a one-row table, so it was always promoted;
-    and it promoted the INFLECTION rather than finding the peak beside it, so
-    the reported feature was still the wrong one — now mislabelled primary,
-    with a prominence of 0, and admitted to the statistics it had rightly
-    been excluded from. scipy said so 32 times per run
-    (`PeakPropertyWarning: some peaks have a prominence of 0`) and the run
-    carried on regardless.
+    1.9.0.18 tried to fix this by promoting any shoulder that was the tallest row IN THE PEAK TABLE. That was wrong twice
+    over. A lone shoulder is trivially the tallest row in a one-row table, so it was always promoted; and it promoted the
+    INFLECTION rather than finding the peak beside it, so the reported feature was still the wrong one — now mislabelled
+    primary, with a prominence of 0, and admitted to the statistics it had rightly been excluded from.
 
-    The rule here is the one that is true by construction: whatever else a
-    half-cycle contains, the global maximum of |dQ/dV| is a feature of it.
-    If no detected peak sits within `min_distance_mV` of that maximum, it is
-    added, as a primary, with its prominence MEASURED. Nothing is relabelled
-    and no threshold is loosened, so the charge side — where lowering the
-    width gate admitted two and three peaks per cycle — is untouched.
+    The rule here is the one that is true by construction: whatever else a half-cycle contains, the global maximum of
+    |dQ/dV| is a feature of it. If no detected peak sits within ``min_distance_mV`` of that maximum, it is added, as a
+    primary, with its prominence MEASURED. If the peak that does sit there is labelled a shoulder while the maximum is a
+    true local maximum, it is moved onto the maximum and relabelled primary. Nothing else is relabelled and no threshold
+    is loosened.
+
+    Parameters
+    ----------
+    peaks_df : pd.DataFrame | None
+        The detected peaks, with at least ``voltage`` and ``is_shoulder`` columns when not empty.
+    voltage : npt.ArrayLike | None
+        The voltage grid, in volts.
+    signal : npt.ArrayLike | None
+        |dQ/dV| on that grid.
+    min_distance_mV : float
+        A detected peak this close to the maximum already represents it.
+
+    Returns
+    -------
+    pd.DataFrame | None
+        The peak table, with the maximum added or its representative corrected; ``peaks_df`` itself where nothing
+        changes, including where the maximum is at an edge (a truncation, not a peak) or is not a local maximum.
     """
-    if voltage is None or signal is None or len(signal) < 3:
+    if voltage is None or signal is None:
         return peaks_df
     y = np.asarray(signal, float)
-    if not np.isfinite(y).any():
+    v = np.asarray(voltage, float)
+    if y.size < 3 or not np.isfinite(y).any():
         return peaks_df
     i = int(np.nanargmax(y))
-    if i == 0 or i == len(y) - 1:
+    if i in {0, len(y) - 1}:
         return peaks_df  # an edge is a truncation, not a peak
-    v_max = float(voltage[i])
+    v_max = float(v[i])
     if peaks_df is not None and not peaks_df.empty:
         near = (peaks_df["voltage"] - v_max).abs() < min_distance_mV / 1000.0
         if bool(near.any()):
@@ -753,8 +829,6 @@ def _ensure_curve_maximum(peaks_df, voltage, signal, *, min_distance_mV):
             # thing that is wrong, so correct it — measured, not assumed.
             j = peaks_df.index[near][0]
             if bool(peaks_df.loc[j, "is_shoulder"]):
-                from scipy.signal import peak_prominences
-
                 prom = float(peak_prominences(y, [i])[0][0])
                 if prom > 0:
                     peaks_df = peaks_df.copy()
@@ -771,8 +845,6 @@ def _ensure_curve_maximum(peaks_df, voltage, signal, *, min_distance_mV):
                     if "prominence_estimated" in peaks_df.columns:
                         peaks_df.loc[j, "prominence_estimated"] = False
             return peaks_df
-
-    from scipy.signal import peak_prominences
 
     prom = float(peak_prominences(y, [i])[0][0])
     if prom <= 0:
@@ -805,42 +877,68 @@ def _ensure_curve_maximum(peaks_df, voltage, signal, *, min_distance_mV):
     return out.sort_values("voltage").reset_index(drop=True)
 
 
-def _deduplicate_peaks(peaks_df, min_separation_mV=20, primary_min_separation_mV=None):
+def _deduplicate_peaks(
+    peaks_df: pd.DataFrame,
+    min_separation_mV: float = 20,  # pylint: disable=invalid-name
+    primary_min_separation_mV: float | None = None,  # pylint: disable=invalid-name
+) -> pd.DataFrame:
     """
-    Remove peaks closer than min_separation_mV after merge.
+    Remove peaks closer than the separation rules allow after the detection passes are merged.
 
-    When both find_peaks and the second-derivative pass detect the same
-    physical feature at nearly identical voltages, this keeps the detection
-    with higher prominence and drops the duplicate. Generalises to any
-    system — LIB, NIB, or otherwise.
+    When both ``find_peaks`` and the second-derivative pass detect the same physical feature at nearly identical
+    voltages, this keeps the detection with higher prominence and drops the duplicate. Generalises to any system — LIB,
+    NIB, or otherwise.
 
-    `primary_min_separation_mV` is the wider rule applied when NEITHER peak
-    is a shoulder: `min_distance_mV`, the parameter that defines what counts
-    as two distinct peaks in the first place. The two passes each honoured
-    it internally, but a peak from the scale-free rescue pass and one from
-    the primary pass were only ever compared at the 20 mV shoulder
-    threshold. On P3 cell A cycle 10 Discharge that admitted a pair 24 mV
-    apart whose heights differ 30-fold, and the fit could not resolve them:
-    the smaller component slid onto the larger, collapsed to zero area, and
-    took a quarter of the larger peak's area and 0.074 of R2 with it. A
-    shoulder legitimately sits close to its parent and keeps the narrow
-    threshold.
+    ``primary_min_separation_mV`` is the rule applied when NEITHER peak is a shoulder: ``min_distance_mV``, the parameter
+    that defines what counts as two distinct peaks in the first place. A peak from the scale-free rescue pass and one
+    from the primary pass were once only compared at the 20 mV shoulder threshold; on P3 cell A cycle 10 Discharge that
+    admitted a pair 24 mV apart whose heights differ 30-fold, which the fit could not resolve. Two primaries are held to
+    exactly this separation, even below the shoulder threshold: taking the wider of the two rules hid a 6 mV doublet in
+    LTO cell C cycle 1 charge. A shoulder legitimately sits close to its parent and keeps the narrow threshold.
+
+    Parameters
+    ----------
+    peaks_df : pd.DataFrame
+        The merged peaks, with ``voltage`` and ``prominence`` columns and optionally ``is_shoulder``.
+    min_separation_mV : float
+        Separation below which a pair involving a shoulder (or any pair, without ``is_shoulder``) is a duplicate.
+    primary_min_separation_mV : float | None
+        Separation below which two primaries are duplicates; ``min_separation_mV`` when None or 0.
+
+    Returns
+    -------
+    pd.DataFrame
+        The surviving peaks sorted by voltage and renumbered from 1; ``peaks_df`` itself when it has fewer than two
+        rows.
     """
     if peaks_df.empty or len(peaks_df) < 2:
         return peaks_df
 
     df = peaks_df.sort_values("voltage").reset_index(drop=True)
-    min_sep_V = min_separation_mV / 1000.0 + 1e-9  # float tolerance
-    primary_sep_V = (
+    min_sep_v = min_separation_mV / 1000.0 + 1e-9  # float tolerance
+    primary_sep_v = (
         (primary_min_separation_mV / 1000.0 + 1e-9)
         if primary_min_separation_mV
-        else min_sep_V
+        else min_sep_v
     )
 
-    def _sep(i, j):
+    def _sep(i: int, j: int) -> float:
+        """
+        Separation that rows ``i`` and ``j`` must keep.
+
+        Parameters
+        ----------
+        i, j : int
+            Row positions in the sorted table.
+
+        Returns
+        -------
+        float
+            The separation in volts.
+        """
         # TWO PRIMARIES ARE SEPARATED BY `min_distance_mV`, FULL STOP.
         #
-        # This was `max(min_sep_V, primary_sep_V)`, and the reasoning behind
+        # This was `max(min_sep_v, primary_sep_v)`, and the reasoning behind
         # it was sound while `min_distance_mV` was 30 mV on every profile:
         # a primary pair should not be held to the NARROW shoulder rule, so
         # take the wider of the two. The moment a profile asks for a
@@ -858,16 +956,19 @@ def _deduplicate_peaks(peaks_df, min_separation_mV=20, primary_min_separation_mV
         # 17.8 — a lineshape parameter standing in for a peak. That is the
         # doublet that has been invisible to the pipeline since 1.8.7.
         #
-        # `min_sep_V` still governs any pair involving a shoulder, which is
+        # `min_sep_v` still governs any pair involving a shoulder, which is
         # what it was written for: a shoulder legitimately sits close to its
         # parent, and the 20 mV rule stops the second-derivative pass
         # re-reporting a feature the primary pass already has.
-        if "is_shoulder" in df.columns and not (
-            bool(df.loc[i, "is_shoulder"]) or bool(df.loc[j, "is_shoulder"])
-        ):
-            return primary_sep_V
-        return min_sep_V
+        if shoulder is not None and not (shoulder[i] or shoulder[j]):
+            return primary_sep_v
+        return min_sep_v
 
+    volts = df["voltage"].to_numpy(float)
+    prominence = df["prominence"].to_numpy(float)
+    shoulder = (
+        [bool(x) for x in df["is_shoulder"]] if "is_shoulder" in df.columns else None
+    )
     keep = [True] * len(df)
     for i in range(len(df) - 1):
         if not keep[i]:
@@ -875,16 +976,14 @@ def _deduplicate_peaks(peaks_df, min_separation_mV=20, primary_min_separation_mV
         for j in range(i + 1, len(df)):
             if not keep[j]:
                 continue
-            if df.loc[j, "voltage"] - df.loc[i, "voltage"] < _sep(i, j):
+            if volts[j] - volts[i] < _sep(i, j):
                 # Too close — drop lower prominence
-                if df.loc[i, "prominence"] >= df.loc[j, "prominence"]:
+                if prominence[i] >= prominence[j]:
                     keep[j] = False
                 else:
                     keep[i] = False
                     break
-            elif df.loc[j, "voltage"] - df.loc[i, "voltage"] >= max(
-                min_sep_V, primary_sep_V
-            ):
+            elif volts[j] - volts[i] >= max(min_sep_v, primary_sep_v):
                 # Past the WIDEST threshold any later pair could use, so
                 # nothing further can be a duplicate of i. Breaking on the
                 # pair's own threshold would skip a non-shoulder pair that
@@ -897,105 +996,103 @@ def _deduplicate_peaks(peaks_df, min_separation_mV=20, primary_min_separation_mV
 
 
 def _assess_truncation(
-    centre_v,
-    left_v,
-    right_v,
-    data_v_min,
-    data_v_max,
-    visible_fraction_threshold,
-    edge_tol_V=0.002,
-):
+    centre_v: float,
+    left_v: float,
+    right_v: float,
+    data_v_min: float,
+    data_v_max: float,
+    visible_fraction_threshold: float,
+    edge_tol_v: float = 0.002,
+) -> tuple[bool, bool]:
     """
-    Assess whether a peak is truncated by the voltage window edge.
-    Uses half-width asymmetry: for a symmetric peak, the full width would
-    be 2 * (unclipped half-width). The visible fraction is estimated as
-    (left_hw + right_hw) / (2 * reference_hw), where reference_hw is the
-    half-width on the unclipped side.
+    Assess whether a peak is truncated by the edge of the voltage window.
+
+    Uses half-width asymmetry: for a symmetric peak the full width would be twice the unclipped half-width, so the
+    visible fraction is estimated as ``(left_hw + right_hw) / (2 * reference_hw)``, where ``reference_hw`` is the
+    half-width on the unclipped side. A peak clipped on BOTH flanks has no measurable visible fraction; it is flagged
+    truncated and kept, since certifying it as whole was the one case where the most severely truncated peak got the most
+    confident label, and its fitted area is a lower bound.
+
     Parameters
     ----------
     centre_v : float
         Peak centre voltage.
     left_v : float
-        Left half-maximum voltage (from peak_widths).
+        Left half-maximum voltage (from ``peak_widths``).
     right_v : float
-        Right half-maximum voltage (from peak_widths).
-    data_v_min, data_v_max : float
-        Voltage range of the data array.
+        Right half-maximum voltage (from ``peak_widths``).
+    data_v_min : float
+        Lowest voltage of the data.
+    data_v_max : float
+        Highest voltage of the data.
     visible_fraction_threshold : float
         Minimum visible fraction to retain the peak (e.g. 0.60).
-    edge_tol_V : float
-        Tolerance for deciding whether a width base is "at the edge" (V).
+    edge_tol_v : float
+        Tolerance, in volts, for deciding whether a half-maximum is at the edge.
+
     Returns
     -------
     is_truncated : bool
-        True if peak is retained but flagged as truncated.
+        True if the peak is retained but flagged as truncated.
     drop : bool
-        True if peak should be discarded (< threshold visible).
+        True if the peak should be discarded (less than the threshold visible).
     """
     left_hw = centre_v - left_v
     right_hw = right_v - centre_v
-    near_upper = right_v >= data_v_max - edge_tol_V
-    near_lower = left_v <= data_v_min + edge_tol_V
-    if near_upper and not near_lower:
-        # Right side clipped — use left_hw as reference
-        if left_hw > 0:
-            visible = (left_hw + right_hw) / (2.0 * left_hw)
-        else:
-            visible = 0.0
-        if visible >= visible_fraction_threshold:
-            return True, False  # truncated but usable
-        return False, True  # discard
-    if near_lower and not near_upper:
-        # Left side clipped — use right_hw as reference
-        if right_hw > 0:
-            visible = (left_hw + right_hw) / (2.0 * right_hw)
-        else:
-            visible = 0.0
-        if visible >= visible_fraction_threshold:
-            return True, False
-        return False, True
+    near_upper = right_v >= data_v_max - edge_tol_v
+    near_lower = left_v <= data_v_min + edge_tol_v
     if near_lower and near_upper:
-        # Clipped on BOTH flanks: neither half-maximum is inside the window,
-        # so the visible fraction cannot be measured at all. Certifying that
-        # as "not truncated" was the one case where the most severely
-        # truncated peak got the most confident label. Flag it and let the
-        # fit proceed — its area is a lower bound.
         return True, False
-    return False, False
+    if near_lower == near_upper:
+        return False, False
+    # Clipped on one side: the other side's half-width is the reference.
+    reference = left_hw if near_upper else right_hw
+    visible = (left_hw + right_hw) / (2.0 * reference) if reference > 0 else 0.0
+    if visible >= visible_fraction_threshold:
+        return True, False  # truncated but usable
+    return False, True  # discard
 
 
-def _shoulder_sigma(neg_d2, i):
+def _shoulder_sigma(neg_d2: npt.ArrayLike, i: int) -> float:
     """
-    A shoulder's width, measured — from the inflection points either side.
+    Measure a shoulder's width from the inflection points either side of it.
 
-    `peak_widths` cannot help here: a shoulder is not a local maximum, so
-    scipy never measured a width for it and detection left the value at zero.
-    That zero was then printed in a results table beside measured widths, and
-    (worse) it meant the fit had no starting width for the majority of
-    components on a broad profile, where most reference peaks are shoulders.
+    ``peak_widths`` cannot help here: a shoulder is not a local maximum, so scipy never measured a width for it and
+    detection left the value at zero. That zero was then printed in a results table beside measured widths, and (worse)
+    it meant the fit had no starting width for the majority of components on a broad profile, where most reference peaks
+    are shoulders.
 
-    But the second derivative already knows. For a Gaussian of width sigma,
-    d2 changes sign exactly at the inflection points, which sit at
-    centre +/- sigma. `neg_d2` is positive across the top of a feature and
-    goes negative outside it, so walking out from the candidate to the first
-    sign change on each side measures 2*sigma directly. It is the same array
-    the shoulder was found in, so nothing new is assumed.
+    But the second derivative already knows. For a Gaussian of width sigma, d2 changes sign exactly at the inflection
+    points, which sit at centre +/- sigma. ``neg_d2`` is positive across the top of a feature and goes negative outside
+    it, so walking out from the candidate to the first sign change on each side measures 2*sigma directly. It is the
+    same array the shoulder was found in, so nothing new is assumed.
 
-    Returns sigma in the units of the sample index -> converted by the caller,
-    or NaN if either crossing runs off the end of the curve.
+    Parameters
+    ----------
+    neg_d2 : npt.ArrayLike
+        The negated second derivative of the curve.
+    i : int
+        The shoulder's sample index.
+
+    Returns
+    -------
+    float
+        Sigma in samples (the caller converts to volts), or NaN if ``i`` is at an end or either crossing runs off the
+        end of the curve.
     """
-    n = len(neg_d2)
+    d2 = np.asarray(neg_d2, float)
+    n = d2.size
     if i <= 0 or i >= n - 1:
         return np.nan
-    L = i
-    while L > 0 and neg_d2[L] > 0:
-        L -= 1
-    R = i
-    while n - 1 > R and neg_d2[R] > 0:
-        R += 1
-    if neg_d2[L] > 0 or neg_d2[R] > 0:
+    left = i
+    while left > 0 and d2[left] > 0:
+        left -= 1
+    right = i
+    while n - 1 > right and d2[right] > 0:
+        right += 1
+    if d2[left] > 0 or d2[right] > 0:
         return np.nan  # never crossed: the lobe runs off the window
-    half = (R - L) / 2.0
+    half = (right - left) / 2.0
     return half if half > 0 else np.nan
 
 
@@ -1061,11 +1158,27 @@ SHOULDER_D2_WINDOW_MIN = 11
 SHOULDER_D2_WINDOW_MAX = 21
 
 
-def _d2_window(voltage, signal, peak_indices, n):
-    """Odd sample count for the shoulder second derivative.
+def _d2_window(signal: npt.ArrayLike, peak_indices: Iterable[int], n: int) -> int:
+    """
+    Choose the odd sample count for the shoulder second derivative.
 
-    Scaled to the narrowest primary's measured width, clamped, and odd.
-    Falls back to the old sample-count rule when no width can be measured.
+    Scaled to the narrowest primary's measured width (``SHOULDER_D2_WINDOW_FRACTION`` of it), clamped to
+    ``SHOULDER_D2_WINDOW_MIN``..``SHOULDER_D2_WINDOW_MAX`` and made odd. Falls back to the old sample-count rule,
+    ``n // 5`` clamped, when no width can be measured.
+
+    Parameters
+    ----------
+    signal : npt.ArrayLike
+        The curve.
+    peak_indices : Iterable[int]
+        Sample indices of the primary peaks.
+    n : int
+        Number of samples, for the fallback rule.
+
+    Returns
+    -------
+    int
+        The window length, odd.
     """
     w_old = min(SHOULDER_D2_WINDOW_MAX, max(SHOULDER_D2_WINDOW_MIN, n // 5))
     w = w_old
@@ -1075,100 +1188,108 @@ def _d2_window(voltage, signal, peak_indices, n):
             widths = peak_widths(np.asarray(signal, float), idx, rel_height=0.5)[0]
             widths = widths[np.isfinite(widths) & (widths > 0)]
             if widths.size:
-                w = int(round(SHOULDER_D2_WINDOW_FRACTION * float(np.min(widths))))
-    except Exception:
+                w = round(SHOULDER_D2_WINDOW_FRACTION * float(np.min(widths)))
+    except ValueError, TypeError:
         w = w_old
     w = int(min(SHOULDER_D2_WINDOW_MAX, max(SHOULDER_D2_WINDOW_MIN, w)))
     if w % 2 == 0:
         w += 1
     return min(
         w,
-        SHOULDER_D2_WINDOW_MAX
-        if SHOULDER_D2_WINDOW_MAX % 2
-        else SHOULDER_D2_WINDOW_MAX - 1,
+        (
+            SHOULDER_D2_WINDOW_MAX
+            if SHOULDER_D2_WINDOW_MAX % 2
+            else SHOULDER_D2_WINDOW_MAX - 1
+        ),
     )
 
 
 def _flank_shoulders(
-    voltage,
-    signal,
-    peak_indices,
+    voltage: npt.ArrayLike,
+    signal: npt.ArrayLike,
+    peak_indices: Sequence[int],
     *,
-    min_separation_mV=SHOULDER_MIN_SEPARATION_MV,
-    height_fraction=SHOULDER_HEIGHT_FRACTION,
-    d2_prominence_fraction=SHOULDER_D2_PROMINENCE_FRACTION,
-    parent_share_min=SHOULDER_PARENT_SHARE_MIN,
-    v_min_edge=-np.inf,
-    v_max_edge=np.inf,
-):
+    min_separation_mV: float = SHOULDER_MIN_SEPARATION_MV,  # pylint: disable=invalid-name
+    height_fraction: float = SHOULDER_HEIGHT_FRACTION,
+    d2_prominence_fraction: float = SHOULDER_D2_PROMINENCE_FRACTION,
+    parent_share_min: float = SHOULDER_PARENT_SHARE_MIN,
+    v_min_edge: float = -np.inf,
+    v_max_edge: float = np.inf,
+) -> list[tuple[int, float]]:
     """
-    Shoulders, found ON THE FLANKS OF PRIMARY PEAKS, judged locally.
+    Find shoulders ON THE FLANKS OF PRIMARY PEAKS, judged locally.
 
-    The primaries are found first. For each one, each flank is walked out to
-    the trough separating it from its neighbour (or to the window edge), and
-    the search for a shoulder happens INSIDE that span, against that span's
-    own baseline and that peak's own height.
+    The primaries are found first. For each one, each flank is walked out to the trough separating it from its neighbour
+    (or to the window edge), and the search for a shoulder happens INSIDE that span, against that span's own baseline and
+    that peak's own height.
 
-    This replaces a global pass that had three faults, all of which follow
-    from asking the question of the whole curve at once:
+    This replaces a global pass that had three faults, all of which follow from asking the question of the whole curve
+    at once:
 
-      1. It placed shoulders IN VALLEYS. A trough is a maximum of the
-         negative second derivative just as a shoulder is, so the trough
-         between two peaks was detected in most cycles of the NNM
-         triplicate. A trough also sits at the same voltage every cycle, so
-         it scored as highly "persistent" and a persistence test could not
-         catch it. Here a candidate must lie strictly between a primary and
-         its trough, at least `min_separation_mV` from both, so the trough
-         is not a candidate at all.
+    1. It placed shoulders IN VALLEYS. A trough is a maximum of the negative second derivative just as a shoulder is,
+       so the trough between two peaks was detected in most cycles of the NNM triplicate, and being at the same voltage
+       every cycle it scored as highly "persistent". Here a candidate must lie strictly between a primary and its
+       trough, at least ``min_separation_mV`` from both, so the trough is not a candidate at all.
+    2. BOTH GATES WERE GLOBAL: the height floor was a fraction of the TALLEST peak in the curve and the d2 prominence
+       was scaled to the whole curve's d2 range, so a clear shoulder on a small feature was judged against a peak seven
+       times taller. Both gates are now measured against the parent peak: its height above its own local baseline, and
+       the d2 range within its own flank.
+    3. A REAL FEATURE FLICKERED between primary, shoulder and absent across cycles, because its prominence sat near two
+       global thresholds and crossed them when a DIFFERENT peak grew. A local gate moves with its own parent.
 
-      2. BOTH GATES WERE GLOBAL: the height floor was a fraction of the
-         TALLEST peak in the curve and the d2 prominence was scaled to the
-         whole curve's d2 range. On a layered oxide the tallest charge peak
-         is a median of 7.6x the smallest, so a clear shoulder on a small
-         feature was judged against a peak seven times taller. Both gates
-         are now measured against the parent peak: its height above its own
-         local baseline, and the d2 range within its own flank.
+    A fourth global gate — a noise floor scaled to the whole curve's d2 range — had all three faults over again and is
+    replaced by ``parent_share_min``, which asks whether the PARENT is a feature or a bump on a flat tail.
 
-      3. A REAL FEATURE FLICKERED between primary, shoulder and absent
-         across cycles, because its prominence sat near two global
-         thresholds and crossed them when a DIFFERENT peak grew. A local
-         gate moves with its own parent, so a feature's classification no
-         longer depends on what the rest of the curve is doing.
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The voltage grid, in volts.
+    signal : npt.ArrayLike
+        The oriented dQ/dV on that grid (peaks positive).
+    peak_indices : Sequence[int]
+        Sample indices of the primary peaks.
+    min_separation_mV : float
+        Least distance of a shoulder from its parent and from the flank's ends.
+    height_fraction : float
+        Least height of a shoulder above the flank's baseline, as a fraction of the parent's.
+    d2_prominence_fraction : float
+        Least prominence in the negated second derivative, as a fraction of its range over the flank.
+    parent_share_min : float
+        Least height of the parent above the flank's baseline, as a fraction of the curve's range.
+    v_min_edge : float
+        Shoulders below this voltage are ignored.
+    v_max_edge : float
+        Shoulders above this voltage are ignored.
 
-    A fourth global gate survived that change until 1.9.0.57 — a noise floor
-    scaled to the whole curve's d2 range — and had all three faults over
-    again: it rejected cell B's 3.15 V shoulder in 58 of 67 cycles, kept
-    different fractions of the same feature in different cells of one
-    triplicate, and lost the feature progressively as the cell aged. It is
-    replaced here by `parent_share_min`, which asks the question the floor
-    was really for — is the PARENT a feature, or a bump on a flat tail — of
-    the parent rather than of the candidate. See the constant for the
-    measurement.
-
-    Returns a list of `(index, sigma_V)` pairs: the shoulder's position, and
-    a WIDTH MEASURED FROM THE SAME CONSTRUCTION that found it (see
-    `_shoulder_sigma`), or NaN where that could not be measured.
+    Returns
+    -------
+    list[tuple[int, float]]
+        ``(index, sigma)`` for each shoulder in index order: its position, and a width in samples MEASURED FROM THE SAME
+        CONSTRUCTION that found it (see ``_shoulder_sigma``), or NaN where that could not be measured. Empty for a curve
+        shorter than 20 samples or without primaries.
     """
-    out = []
-    n = len(signal)
+    out: list[tuple[int, float]] = []
+    v = np.asarray(voltage, float)
+    y = np.asarray(signal, float)
+    n = y.size
     if n < 20 or len(peak_indices) == 0:
         return out
     pk = np.asarray(sorted(int(i) for i in peak_indices), dtype=int)
-    min_sep = max(3, _voltage_to_samples(min_separation_mV, voltage))
+    min_sep = max(3, _voltage_to_samples(min_separation_mV, v))
 
-    v_step = float(np.mean(np.abs(np.diff(voltage))))
-    w = _d2_window(voltage, signal, peak_indices, n)
+    v_step = float(np.mean(np.abs(np.diff(v))))
+    w = _d2_window(y, peak_indices, n)
     try:
-        neg_d2 = -savgol_filter(signal, w, 3, deriv=2, delta=v_step)
-    except Exception:
-        return out
-    curve_range = float(np.nanmax(signal) - np.nanmin(signal))
+        neg_d2 = -savgol_filter(y, w, 3, deriv=2, delta=v_step)
+    except ValueError:
+        return out  # the window is longer than the curve
+    curve_range = float(np.nanmax(y) - np.nanmin(y))
 
     # The trough between each adjacent pair of primaries, and the window
     # ends outside the outermost pair. These are the flank boundaries.
     bounds = [0]
-    for a, b in zip(pk, pk[1:]):
-        bounds.append(int(a + np.argmin(signal[a : b + 1])) if b > a else int(a))
+    for a, b in itertools.pairwise(pk):
+        bounds.append(int(a + np.argmin(y[a : b + 1])) if b > a else int(a))
     bounds.append(n - 1)
 
     for i, p in enumerate(pk):
@@ -1179,8 +1300,8 @@ def _flank_shoulders(
             span = slice(lo, hi + 1)
             # The parent's height above the baseline of THIS flank — the
             # trough (or window edge) the flank runs down to.
-            base = float(min(signal[lo], signal[hi]))
-            local_height = float(signal[p]) - base
+            base = float(min(y[lo], y[hi]))
+            local_height = float(y[p]) - base
             if not np.isfinite(local_height) or local_height <= 0:
                 continue
             # IS THE PARENT A FEATURE? The local gates below say whether a
@@ -1195,12 +1316,9 @@ def _flank_shoulders(
             seg_range = float(np.nanmax(seg) - np.nanmin(seg))
             if not np.isfinite(seg_range) or seg_range <= 0:
                 continue
-            try:
-                cand, _props = find_peaks(
-                    seg, prominence=d2_prominence_fraction * seg_range, distance=min_sep
-                )
-            except Exception:
-                continue
+            cand, _props = find_peaks(
+                seg, prominence=d2_prominence_fraction * seg_range, distance=min_sep
+            )
             for c in cand:
                 idx = int(lo + c)
                 # ON THE FLANK, not at either end of it: away from the
@@ -1210,17 +1328,17 @@ def _flank_shoulders(
                     continue
                 if min(abs(idx - left_edge), abs(idx - right_edge)) < min_sep:
                     continue
-                if not (lo < idx < hi):
+                if not lo < idx < hi:
                     continue
-                if voltage[idx] < v_min_edge or voltage[idx] > v_max_edge:
+                if v[idx] < v_min_edge or v[idx] > v_max_edge:
                     continue
                 # LOCAL height gate: a fraction of the parent's own rise,
                 # measured from this flank's own baseline.
-                if (float(signal[idx]) - base) < height_fraction * local_height:
+                if (float(y[idx]) - base) < height_fraction * local_height:
                     continue
                 # And it must sit on the descending side: the curve at the
                 # candidate is below the parent and above the flank's foot.
-                if not (base <= signal[idx] <= signal[p]):
+                if not base <= y[idx] <= y[p]:
                     continue
                 out.append((idx, _shoulder_sigma(neg_d2, idx)))
     _seen, _uniq = set(), []
@@ -1232,32 +1350,77 @@ def _flank_shoulders(
 
 
 def detect_peaks_single(
-    voltage,
-    dqdv,
-    orientation=None,
-    prominence_fraction=DEFAULT_PROMINENCE_FRACTION,
-    min_distance_mV=DEFAULT_MIN_DISTANCE_MV,
-    min_width_mV=DEFAULT_MIN_WIDTH_MV,
-    shoulder_detection=SHOULDER_DETECTION,
-    shoulder_min_separation_mV=SHOULDER_MIN_SEPARATION_MV,
-    shoulder_height_fraction=SHOULDER_HEIGHT_FRACTION,
-    shoulder_d2_prominence_fraction=SHOULDER_D2_PROMINENCE_FRACTION,
-    edge_exclusion_mV=EDGE_EXCLUSION_MV,
-    truncation_visible_fraction=TRUNCATION_VISIBLE_FRACTION,
-    local_prominence=LOCAL_PROMINENCE,
-    local_prominence_fraction=LOCAL_PROMINENCE_FRACTION,
-    min_height_fraction=MIN_HEIGHT_FRACTION,
-):
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    orientation: float | None = None,
+    prominence_fraction: float = DEFAULT_PROMINENCE_FRACTION,
+    min_distance_mV: float = DEFAULT_MIN_DISTANCE_MV,  # pylint: disable=invalid-name
+    min_width_mV: float = DEFAULT_MIN_WIDTH_MV,  # pylint: disable=invalid-name
+    shoulder_detection: bool = SHOULDER_DETECTION,
+    shoulder_min_separation_mV: float = SHOULDER_MIN_SEPARATION_MV,  # pylint: disable=invalid-name
+    shoulder_height_fraction: float = SHOULDER_HEIGHT_FRACTION,
+    shoulder_d2_prominence_fraction: float = SHOULDER_D2_PROMINENCE_FRACTION,
+    edge_exclusion_mV: float = EDGE_EXCLUSION_MV,  # pylint: disable=invalid-name
+    truncation_visible_fraction: float = TRUNCATION_VISIBLE_FRACTION,
+    local_prominence: bool = LOCAL_PROMINENCE,
+    local_prominence_fraction: float = LOCAL_PROMINENCE_FRACTION,
+    min_height_fraction: float = MIN_HEIGHT_FRACTION,
+) -> pd.DataFrame:
     """
-    Detect peaks in a single half-cycle with shoulder detection, dedup,
-    and truncation handling.
-    Peaks near the voltage window edge are assessed using half-width
-    asymmetry. If ≥ truncation_visible_fraction of the expected peak is
-    present, the peak is retained with is_truncated=True. Below this,
-    it is discarded. This produces consistent detection across cycles
-    for features that shift into or out of the voltage window.
+    Detect the peaks of a single half-cycle's dQ/dV, with shoulders, deduplication and truncation handling.
+
+    The curve is oriented by the sign of its own area (the net charge passed), not by its step label. Primaries come
+    from ``find_peaks`` on a fraction of the curve's range, rescued where a feature is prominent relative to its own
+    height (``local_prominence``); shoulders come from the flanks of those primaries (``_flank_shoulders``). Peaks near
+    the voltage window edge are assessed by half-width asymmetry and flagged ``is_truncated``. The tallest point of the
+    curve is always a peak (``_ensure_curve_maximum``), duplicates are removed, candidates indistinguishable from noise
+    are dropped (``NOISE_FLOOR``) and at most ``MAX_PEAKS_PER_HALF_CYCLE`` are kept, the most prominent.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The voltage grid, in volts.
+    dqdv : npt.ArrayLike
+        The dQ/dV on that grid.
+    orientation : float | None
+        Positive to take peaks of ``dqdv`` as they are, negative to negate it first; measured from the curve when None.
+    prominence_fraction : float
+        Least prominence of a primary, as a fraction of the curve's range.
+    min_distance_mV : float
+        Least separation of two primaries.
+    min_width_mV : float
+        Least width of a primary.
+    shoulder_detection : bool
+        Whether to look for shoulders at all.
+    shoulder_min_separation_mV : float
+        Least separation of a shoulder from its parent, from the flank's ends, and from any peak it is deduplicated
+        against.
+    shoulder_height_fraction : float
+        Least height of a shoulder, as a fraction of its parent's (see ``_flank_shoulders``).
+    shoulder_d2_prominence_fraction : float
+        Least second-derivative prominence of a shoulder (see ``_flank_shoulders``).
+    edge_exclusion_mV : float
+        Shoulders within this distance of either end of the window are ignored.
+    truncation_visible_fraction : float
+        Least visible fraction of an edge peak not to be counted as mostly missing (see ``_assess_truncation``).
+    local_prominence : bool
+        Whether to run the scale-free rescue pass.
+    local_prominence_fraction : float
+        Least prominence of a rescued peak, as a fraction of its own height.
+    min_height_fraction : float
+        Least height of a rescued peak, as a fraction of the curve's maximum.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per peak, sorted by voltage and numbered from 1, with columns ``peak_id``, ``voltage``, ``height`` (of
+        the oriented curve), ``height_original`` (of ``dqdv``), ``prominence``, ``prominence_estimated``, ``width_V``,
+        ``left_voltage``, ``right_voltage``, ``peak_index``, ``is_shoulder``, ``is_truncated`` and ``peaks_capped``.
+        Empty for a curve shorter than 10 samples or with no range.
     """
-    if len(voltage) < 10:
+    voltage = np.asarray(voltage, float)
+    dqdv = np.asarray(dqdv, float)
+    if voltage.size < 10:
         return pd.DataFrame()
 
     # 1.8.7 wrote `-dqdv if step == 'Discharge' else dqdv`, taking the sign
@@ -1335,7 +1498,7 @@ def detect_peaks_single(
         if len(_all_idx):
             _hmax = float(np.nanmax(signal))
             _keep = []
-            for _i, _p in zip(_all_idx, _all_props["prominences"]):
+            for _i, _p in zip(_all_idx, _all_props["prominences"], strict=True):
                 if _i in peak_indices:
                     continue
                 _h = float(signal[_i])
@@ -1370,50 +1533,17 @@ def detect_peaks_single(
     #  peaks here whose voltage is within a few mV of data_v_min/data_v_max.)
 
     # === PASS 2: Second-derivative shoulder detection ===
-    #
-    # KNOWN DEFECTIVE, AND LEFT ALONE UNTIL IT CAN BE FIXED PROPERLY. Three
-    # faults are established by inspection of the curves (not by summary
-    # statistics, which hid all three):
-    #
-    # 1. SHOULDERS ARE PLACED IN VALLEYS. On the NNM triplicate a marker lands
-    #    in the trough BETWEEN two peaks — 3.47 V on charge, 3.37 V on
-    #    discharge — in most cycles. A trough is not a shoulder of anything.
-    #    Because a trough sits at the same voltage every cycle it also scores
-    #    as highly "persistent", so a persistence test cannot catch it.
-    #
-    # 2. BOTH GATES ARE GLOBAL. The height floor is a fraction of the TALLEST
-    #    peak and the d2 prominence is scaled to the whole curve's range. On a
-    #    layered oxide the tallest charge peak is a median of 7.6x the
-    #    smallest, so a clear shoulder on a small feature is judged against a
-    #    peak seven times taller. Making the floor local (a fraction of the
-    #    NEAREST primary) was tried and measurably found more candidates —
-    #    but most of the extra ones were valleys, so it amplified fault 1 and
-    #    was reverted.
-    #
-    # 3. A REAL FEATURE FLICKERS BETWEEN CLASSES. The ~3.13 V discharge
-    #    feature of NNM cell C is a PRIMARY at cycle 30, ABSENT at cycle 40,
-    #    and reappears as a shoulder only if the d2 threshold is dropped
-    #    eightfold. Its prominence sits near two different global thresholds
-    #    and crosses them as neighbouring peaks grow. That is the root cause
-    #    of the cycle-to-cycle instability, and it is in the PRIMARY pass as
-    #    much as here.
-    #
-    # A correct pass would find the primaries first, then ask of each one
-    # whether its own flanks carry either a bulge or an incompletely resolved
-    # second peak, judged against that peak's own prominence and its own local
-    # baseline — and would require the candidate to be ON a flank, which is
-    # the check whose absence causes fault 1. See the audit note.
     # Shoulders, found on the flanks of the primaries just detected, judged
     # against each primary's own height and its own flank. See
     # `_flank_shoulders` for the three faults of the global pass this
     # replaced.
     shoulder_indices = []
-    shoulder_sigma_V = {}
+    shoulder_sigma_v: dict[int, float] = {}
     if shoulder_detection:
         _pairs = _flank_shoulders(
             voltage,
             signal,
-            peak_indices,
+            [int(i) for i in peak_indices],
             min_separation_mV=shoulder_min_separation_mV,
             height_fraction=shoulder_height_fraction,
             d2_prominence_fraction=shoulder_d2_prominence_fraction,
@@ -1426,7 +1556,7 @@ def detect_peaks_single(
         _vstep = (
             float(np.mean(np.abs(np.diff(voltage)))) if len(voltage) > 1 else np.nan
         )
-        shoulder_sigma_V = {
+        shoulder_sigma_v = {
             i: (sg * _vstep if np.isfinite(sg) else np.nan) for i, sg in _pairs
         }
         # A shoulder that coincides with a primary is not a second feature.
@@ -1487,9 +1617,9 @@ def detect_peaks_single(
             wr = peak_widths(signal, all_indices, rel_height=0.5)
         left_v_arr = np.interp(wr[2], np.arange(len(voltage)), voltage)
         right_v_arr = np.interp(wr[3], np.arange(len(voltage)), voltage)
-        width_V = right_v_arr - left_v_arr
-    except Exception:
-        width_V = np.full(len(all_indices), 0.05)
+        width_v = right_v_arr - left_v_arr
+    except ValueError:
+        width_v = np.full(len(all_indices), 0.05)
         left_v_arr = voltage[all_indices] - 0.025
         right_v_arr = voltage[all_indices] + 0.025
 
@@ -1501,16 +1631,16 @@ def detect_peaks_single(
     # ARE shoulders. `_shoulder_sigma` measures it from the second
     # derivative's own sign changes, which sit at centre +/- sigma for a
     # Gaussian; FWHM = 2*sigma for the pseudo-Voigt this pipeline fits.
-    if shoulder_sigma_V:
-        width_V = np.asarray(width_V, float).copy()
+    if shoulder_sigma_v:
+        width_v = np.asarray(width_v, float).copy()
         for _k, _ix in enumerate(all_indices):
-            _sg = shoulder_sigma_V.get(int(_ix), np.nan)
+            _sg = shoulder_sigma_v.get(int(_ix), np.nan)
             if (
                 np.isfinite(_sg)
                 and _sg > 0
-                and not (np.isfinite(width_V[_k]) and width_V[_k] > 0)
+                and not (np.isfinite(width_v[_k]) and width_v[_k] > 0)
             ):
-                width_V[_k] = 2.0 * _sg
+                width_v[_k] = 2.0 * _sg
                 left_v_arr[_k] = voltage[_ix] - _sg
                 right_v_arr[_k] = voltage[_ix] + _sg
 
@@ -1557,11 +1687,13 @@ def detect_peaks_single(
     all_indices = all_indices[keep_mask]
     left_v_arr = left_v_arr[keep_mask]
     right_v_arr = right_v_arr[keep_mask]
-    width_V = width_V[keep_mask]
-    prom_array = [p for p, k in zip(prom_array, keep_mask) if k]
-    prom_estimated = [e for e, k in zip(prom_estimated, keep_mask) if k]
-    is_shoulder = [s for s, k in zip(is_shoulder, keep_mask) if k]
-    is_truncated_list = [t for t, k in zip(is_truncated_list, keep_mask) if k]
+    width_v = width_v[keep_mask]
+    prom_array = [p for p, k in zip(prom_array, keep_mask, strict=True) if k]
+    prom_estimated = [e for e, k in zip(prom_estimated, keep_mask, strict=True) if k]
+    is_shoulder = [s for s, k in zip(is_shoulder, keep_mask, strict=True) if k]
+    is_truncated_list = [
+        t for t, k in zip(is_truncated_list, keep_mask, strict=True) if k
+    ]
 
     peaks_df = pd.DataFrame(
         {
@@ -1573,7 +1705,7 @@ def detect_peaks_single(
             # False = measured by find_peaks; True = a shoulder's placeholder,
             # 10% of its height, kept only so shoulders can be ranked.
             "prominence_estimated": prom_estimated,
-            "width_V": width_V,
+            "width_V": width_v,
             "left_voltage": left_v_arr,
             "right_voltage": right_v_arr,
             "peak_index": all_indices,
@@ -1589,9 +1721,11 @@ def detect_peaks_single(
     # deduplication, because the fabricated shoulder prominence is what ranks
     # a peak there, and a promoted peak's remeasured prominence is the number
     # that should decide.
-    peaks_df = _ensure_curve_maximum(
+    with_maximum = _ensure_curve_maximum(
         peaks_df, voltage, signal, min_distance_mV=min_distance_mV
     )
+    if with_maximum is not None:
+        peaks_df = with_maximum
 
     # === DEDUPLICATION ===
     peaks_df = _deduplicate_peaks(
@@ -1642,10 +1776,34 @@ class DetectSpec:
     """
     The detection parameters as a value object.
 
-    Same rationale as `fitting.FitSpec`: no reference to a dataset, a notebook
-    global or a file, so it can be constructed in a test, written into a run
-    manifest, and compared between runs. The defaults are 1.8.7's.
+    Same rationale as ``fitting.FitSpec``: no reference to a dataset, a notebook global or a file, so it can be
+    constructed in a test, written into a run manifest, and compared between runs. The defaults are 1.8.7's. Each
+    parameter is the argument of the same name to ``detect_peaks_single``.
+
+    Parameters
+    ----------
+    prominence_fraction : float
+        Least prominence of a primary, as a fraction of the curve's range.
+    min_distance_mV : float
+        Least separation of two primaries.
+    min_width_mV : float
+        Least width of a primary.
+    shoulder_detection : bool
+        Whether to look for shoulders.
+    shoulder_min_separation_mV : float
+        Least separation of a shoulder from its parent and from the flank's ends.
+    shoulder_height_fraction : float
+        Least height of a shoulder, as a fraction of its parent's.
+    shoulder_d2_prominence_fraction : float
+        Least second-derivative prominence of a shoulder.
+    edge_exclusion_mV : float
+        Shoulders within this distance of either end of the window are ignored.
+    truncation_visible_fraction : float
+        Least visible fraction of an edge peak not to be counted as mostly missing.
     """
+
+    # The unit-suffixed names are the arguments of detect_peaks_single and the keys of every run manifest.
+    # pylint: disable=invalid-name
 
     __slots__ = (
         "edge_exclusion_mV",
@@ -1661,16 +1819,40 @@ class DetectSpec:
 
     def __init__(
         self,
-        prominence_fraction=DEFAULT_PROMINENCE_FRACTION,
-        min_distance_mV=DEFAULT_MIN_DISTANCE_MV,
-        min_width_mV=DEFAULT_MIN_WIDTH_MV,
-        shoulder_detection=SHOULDER_DETECTION,
-        shoulder_min_separation_mV=SHOULDER_MIN_SEPARATION_MV,
-        shoulder_height_fraction=SHOULDER_HEIGHT_FRACTION,
-        shoulder_d2_prominence_fraction=SHOULDER_D2_PROMINENCE_FRACTION,
-        edge_exclusion_mV=EDGE_EXCLUSION_MV,
-        truncation_visible_fraction=TRUNCATION_VISIBLE_FRACTION,
-    ):
+        prominence_fraction: float = DEFAULT_PROMINENCE_FRACTION,
+        min_distance_mV: float = DEFAULT_MIN_DISTANCE_MV,
+        min_width_mV: float = DEFAULT_MIN_WIDTH_MV,
+        shoulder_detection: bool = SHOULDER_DETECTION,
+        shoulder_min_separation_mV: float = SHOULDER_MIN_SEPARATION_MV,
+        shoulder_height_fraction: float = SHOULDER_HEIGHT_FRACTION,
+        shoulder_d2_prominence_fraction: float = SHOULDER_D2_PROMINENCE_FRACTION,
+        edge_exclusion_mV: float = EDGE_EXCLUSION_MV,
+        truncation_visible_fraction: float = TRUNCATION_VISIBLE_FRACTION,
+    ) -> None:
+        """
+        Initialise the spec, coercing each parameter to its type.
+
+        Parameters
+        ----------
+        prominence_fraction : float
+            Least prominence of a primary, as a fraction of the curve's range.
+        min_distance_mV : float
+            Least separation of two primaries.
+        min_width_mV : float
+            Least width of a primary.
+        shoulder_detection : bool
+            Whether to look for shoulders.
+        shoulder_min_separation_mV : float
+            Least separation of a shoulder from its parent and from the flank's ends.
+        shoulder_height_fraction : float
+            Least height of a shoulder, as a fraction of its parent's.
+        shoulder_d2_prominence_fraction : float
+            Least second-derivative prominence of a shoulder.
+        edge_exclusion_mV : float
+            Shoulders within this distance of either end of the window are ignored.
+        truncation_visible_fraction : float
+            Least visible fraction of an edge peak not to be counted as mostly missing.
+        """
         self.prominence_fraction = float(prominence_fraction)
         self.min_distance_mV = float(min_distance_mV)
         self.min_width_mV = float(min_width_mV)
@@ -1681,15 +1863,43 @@ class DetectSpec:
         self.edge_exclusion_mV = float(edge_exclusion_mV)
         self.truncation_visible_fraction = float(truncation_visible_fraction)
 
-    def replace(self, **kw):
-        d = {k: getattr(self, k) for k in self.__slots__}
-        d.update(kw)
-        return DetectSpec(**d)
+    def replace(self, **kw: Any) -> DetectSpec:
+        """
+        Copy the spec with some parameters changed.
 
-    def as_dict(self):
+        Parameters
+        ----------
+        **kw : Any
+            Parameters to change, by name.
+
+        Returns
+        -------
+        DetectSpec
+            The new spec; this one is unchanged.
+        """
+        merged: dict[str, Any] = {**self.as_dict(), **kw}
+        return DetectSpec(**merged)
+
+    def as_dict(self) -> dict[str, Any]:
+        """
+        Give the parameters by name.
+
+        Returns
+        -------
+        dict[str, Any]
+            Every parameter, keyed by its argument name; floats, and a bool for ``shoulder_detection``.
+        """
         return {k: getattr(self, k) for k in self.__slots__}
 
-    def __repr__(self):
+    def __repr__(self) -> str:
+        """
+        Summarise the spec in one line.
+
+        Returns
+        -------
+        str
+            The prominence fraction, primary separation, shoulder switch and visible-fraction threshold.
+        """
         return (
             f"DetectSpec(prom={self.prominence_fraction}, "
             f"dist={self.min_distance_mV:.0f} mV, "
@@ -1700,39 +1910,93 @@ class DetectSpec:
 
 @dataclass
 class Detection:
-    """One dataset's detected peaks, and the reference cycle they anchor to."""
+    """
+    One dataset's detected peaks, and the reference cycle they anchor to.
+
+    Attributes
+    ----------
+    name : str
+        The dataset's name.
+    peaks : dict[tuple[int, str], pd.DataFrame]
+        The peaks of each half-cycle, keyed by ``(cycle, step)``, as ``detect_peaks_single`` returns them.
+    reference_cycle : int
+        The cycle every other is fitted and tracked against.
+    reference_reason : str
+        Why that cycle, in a sentence.
+    reference_severity : str
+        How bad the choice was — ``"ok"``, ``"warn"`` or ``"bad"`` (see ``REF_OK``, ``REF_WARN``, ``REF_BAD``) —
+        decided where the outcome is known rather than guessed from the sentence.
+    reference_peaks : dict[str, pd.DataFrame]
+        The reference cycle's peaks, by step.
+    spec : DetectSpec | None
+        The parameters detection ran with.
+    skipped : dict[tuple[int, str], str]
+        Why each half-cycle that could not be detected was skipped, keyed by ``(cycle, step)``.
+    """
 
     name: str
-    peaks: dict = field(default_factory=dict)  # (cycle, step) -> DataFrame
+    peaks: dict[tuple[int, str], pd.DataFrame] = field(default_factory=dict)
     reference_cycle: int = DEFAULT_REFERENCE_CYCLE
     reference_reason: str = ""
-    # How bad the choice was, decided where the outcome is known rather than
-    # guessed from the sentence above. See REF_OK / REF_WARN / REF_BAD.
     reference_severity: str = "ok"
-    reference_peaks: dict = field(default_factory=dict)  # step -> DataFrame
-    spec: DetectSpec = None
-    skipped: dict = field(default_factory=dict)  # (cycle, step) -> why
+    reference_peaks: dict[str, pd.DataFrame] = field(default_factory=dict)
+    spec: DetectSpec | None = None
+    skipped: dict[tuple[int, str], str] = field(default_factory=dict)
 
-    def counts(self, step):
-        """Peaks detected per cycle for one step, in cycle order."""
+    def counts(self, step: str) -> npt.NDArray[np.int_]:
+        """
+        Count the peaks detected in each cycle for one step.
+
+        Parameters
+        ----------
+        step : str
+            ``"Charge"`` or ``"Discharge"``.
+
+        Returns
+        -------
+        npt.NDArray[np.int_]
+            Peaks per cycle, in cycle order.
+        """
         return np.array(
-            [len(df) for (c, s), df in sorted(self.peaks.items()) if s == step],
+            [
+                len(df)
+                for (_, s), df in sorted(self.peaks.items(), key=lambda kv: kv[0])
+                if s == step
+            ],
             dtype=int,
         )
 
-    def reference_voltages(self, step):
+    def reference_voltages(self, step: str) -> npt.NDArray[np.float64]:
+        """
+        Give the reference cycle's peak voltages for one step.
+
+        Parameters
+        ----------
+        step : str
+            ``"Charge"`` or ``"Discharge"``.
+
+        Returns
+        -------
+        npt.NDArray[np.float64]
+            The voltages, in volts; empty where the reference has no peaks for that step.
+        """
         df = self.reference_peaks.get(step)
         if df is None or df.empty:
             return np.empty(0)
-        return df["voltage"].values
+        return df["voltage"].to_numpy(float)
 
-    def summary(self):
-        """The console block, as a string rather than a side effect.
+    def summary(self) -> str:
+        """
+        Render the console block, as a string rather than a side effect.
 
-        Was 1.8.7's `"=" * 60` banners; now the same three-column idiom the
-        rest of the notebook uses, so Cell 8 stops being an unstyled island
-        between Cells 6 and 9. The CONSTANTS moved to the end and print once
-        per dataset rather than being announced as though they were findings.
+        The same three-column idiom the rest of the report uses: the reference cycle and why, its peaks per step with
+        shoulders and truncated peaks marked, the per-cycle counts, a caution where the reference's peak count differs
+        from the median cycle's, and the constants once at the end.
+
+        Returns
+        -------
+        str
+            The block, one line per entry.
         """
         out = [entry("reference cycle", str(self.reference_cycle))]
         out.append(bullet(self.reference_reason))
@@ -1879,24 +2143,50 @@ PHASE_TOLERANCE_BINS = 3.0
 PHASE_TOLERANCE_WIDTH_FRACTION = 0.5
 
 
-def phase_stable(sig, peaks_df, spec, *, fractions=None):
+def phase_stable(
+    sig: HalfCycleSignal,
+    peaks_df: pd.DataFrame,
+    spec: DetectSpec,
+    *,
+    fractions: Sequence[float] | None = None,
+) -> npt.NDArray[np.bool_]:
     """
-    Which candidates survive moving the bin edges? See PHASE_INVARIANCE.
+    Find which candidates survive moving the bin edges.
 
-    Returns a boolean array aligned with `peaks_df`. All True where the test
-    cannot be run -- off the histogram path, or on a curve too short to
-    rebuild -- because "not measured" is not "not there".
+    The half-cycle's curve is rebuilt with the histogram's bin edges shifted by each fraction of a bin, and detection
+    is run again on each. A candidate that does not reappear within tolerance in every rebuild moves with the grid, not
+    the material, and fails. The tolerance is the largest of ``PHASE_TOLERANCE_MV``, ``PHASE_TOLERANCE_BINS`` bins and
+    ``PHASE_TOLERANCE_WIDTH_FRACTION`` of the candidate's own width. The tallest candidate always passes. See
+    ``PHASE_INVARIANCE``.
+
+    Parameters
+    ----------
+    sig : HalfCycleSignal
+        The half-cycle; only the histogram path can be rebuilt.
+    peaks_df : pd.DataFrame
+        Its candidates, with ``voltage`` and ``height`` and optionally ``width_V``.
+    spec : DetectSpec
+        The parameters to detect with.
+    fractions : Sequence[float] | None
+        Phase shifts as fractions of a bin; ``PHASE_FRACTIONS`` when None or empty.
+
+    Returns
+    -------
+    npt.NDArray[np.bool_]
+        Whether each candidate is stable, aligned with ``peaks_df``. All True where the test cannot be run — off the
+        histogram path, without a bin width, or where a rebuild fails or is too short — because "not measured" is not
+        "not there".
     """
     n = len(peaks_df)
     keep = np.ones(n, dtype=bool)
-    rebin = getattr(sig, "rebin_at_phase", None)
+    rebin = sig.rebin_at_phase
     if not PHASE_INVARIANCE or n == 0 or rebin is None:
         return keep
     fractions = tuple(fractions or PHASE_FRACTIONS)
     if not fractions:
         return keep
 
-    binw = float(getattr(sig, "bin_width_mV", np.nan))
+    binw = float(sig.bin_width_mV)
     if not np.isfinite(binw) or binw <= 0:
         return keep
 
@@ -1904,36 +2194,17 @@ def phase_stable(sig, peaks_df, spec, *, fractions=None):
     for frac in fractions:
         try:
             v2, y2 = rebin(frac)
-        except Exception:
+        except ValueError:
             return keep  # cannot test: do not judge
         if v2 is None or len(v2) < 10:
             return keep
-        alt = type(
-            "PhaseSignal",
-            (),
-            dict(voltage=np.asarray(v2, float), dqdv=np.abs(np.asarray(y2, float))),
-        )()
         try:
             pk2 = detect_peaks_single(
-                alt.voltage,
-                alt.dqdv,
-                prominence_fraction=spec.prominence_fraction,
-                min_distance_mV=spec.min_distance_mV,
-                min_width_mV=spec.min_width_mV,
-                shoulder_detection=spec.shoulder_detection,
-                shoulder_min_separation_mV=spec.shoulder_min_separation_mV,
-                shoulder_height_fraction=spec.shoulder_height_fraction,
-                shoulder_d2_prominence_fraction=(spec.shoulder_d2_prominence_fraction),
-                edge_exclusion_mV=spec.edge_exclusion_mV,
-                truncation_visible_fraction=spec.truncation_visible_fraction,
+                np.asarray(v2, float), np.abs(np.asarray(y2, float)), **spec.as_dict()
             )
-        except Exception:
+        except ValueError:
             return keep
-        seen.append(
-            np.asarray(pk2["voltage"], float)
-            if pk2 is not None and len(pk2)
-            else np.empty(0)
-        )
+        seen.append(np.asarray(pk2["voltage"], float) if len(pk2) > 0 else np.empty(0))
 
     h = np.abs(peaks_df["height"].to_numpy(float))
     tallest = int(np.argmax(h)) if h.size else -1
@@ -1946,12 +2217,12 @@ def phase_stable(sig, peaks_df, spec, *, fractions=None):
     for j in range(n):
         if j == tallest:
             continue  # a curve's own maximum is a feature
-        tol_mV = max(
+        tol_mv = max(
             PHASE_TOLERANCE_MV,
             PHASE_TOLERANCE_BINS * binw,
             PHASE_TOLERANCE_WIDTH_FRACTION * float(w_pk[j]),
         )
-        tol = tol_mV / 1000.0
+        tol = tol_mv / 1000.0
         for other in seen:
             if other.size == 0 or np.min(np.abs(other - v_pk[j])) > tol:
                 keep[j] = False
@@ -1959,51 +2230,42 @@ def phase_stable(sig, peaks_df, spec, *, fractions=None):
     return keep
 
 
-def detect_half_cycle(sig, spec=None):
+def detect_half_cycle(
+    sig: HalfCycleSignal, spec: DetectSpec | None = None
+) -> pd.DataFrame:
     """
-    Peaks in one `signal.HalfCycleSignal`.
+    Detect the peaks in one half-cycle, keeping only those stable under a shift of the bin edges.
 
-    Returns an empty DataFrame if the half-cycle carries no usable curve —
-    a half-cycle that failed preprocessing is not an absence of peaks, and the
-    caller records that separately in `Detection.skipped`.
+    The number of candidates ``phase_stable`` dropped is recorded in the result's ``attrs["phase_unstable_dropped"]``,
+    for the caller to total before anything rebuilds the frame (``pd.concat`` does not carry ``attrs``).
+
+    Parameters
+    ----------
+    sig : HalfCycleSignal
+        The half-cycle.
+    spec : DetectSpec | None
+        The parameters to detect with; the defaults when None.
+
+    Returns
+    -------
+    pd.DataFrame
+        The peaks, as ``detect_peaks_single`` returns them. Empty if the half-cycle carries no usable curve — a
+        half-cycle that failed preprocessing is not an absence of peaks, and the caller records that separately in
+        ``Detection.skipped``.
     """
     spec = spec or DetectSpec()
     if sig.voltage.size < 10:
         return pd.DataFrame()
-    peaks = detect_peaks_single(
-        sig.voltage,
-        sig.dqdv,
-        prominence_fraction=spec.prominence_fraction,
-        min_distance_mV=spec.min_distance_mV,
-        min_width_mV=spec.min_width_mV,
-        shoulder_detection=spec.shoulder_detection,
-        shoulder_min_separation_mV=spec.shoulder_min_separation_mV,
-        shoulder_height_fraction=spec.shoulder_height_fraction,
-        shoulder_d2_prominence_fraction=spec.shoulder_d2_prominence_fraction,
-        edge_exclusion_mV=spec.edge_exclusion_mV,
-        truncation_visible_fraction=spec.truncation_visible_fraction,
-    )
-
-    if peaks is None or not len(peaks):
+    peaks = detect_peaks_single(sig.voltage, sig.dqdv, **spec.as_dict())
+    if len(peaks) == 0:
         return peaks
     keep = phase_stable(sig, peaks, spec)
     n_dropped = int((~keep).sum())
     if n_dropped:
         peaks = peaks[keep].reset_index(drop=True)
         peaks["peak_id"] = range(1, len(peaks) + 1)
-    # ON THE FUNCTION, NOT ON `.attrs`. `DataFrame.attrs` is not propagated
-    # by `pd.concat`, and both seeding passes rebuild every seeded half-cycle's
-    # frame with a concat — so this count was destroyed before anything could
-    # read it, and nothing read it anyway. It matters more now than it did:
-    # until the grid anchor was fixed, `phase_stable` could not reject anything
-    # on a half-cycle that opened above the window's foot, so a run has no
-    # history to compare against and the number needs to be visible.
-    detect_half_cycle.phase_unstable_dropped += n_dropped
     peaks.attrs["phase_unstable_dropped"] = n_dropped
     return peaks
-
-
-detect_half_cycle.phase_unstable_dropped = 0
 
 
 # --- how bad is the reference-cycle choice? --------------------------------
@@ -2022,62 +2284,83 @@ REF_WARN = "warn"  # a fallback, or a cycle that could not be checked
 REF_BAD = "bad"  # nothing passed, or the chosen cycle is ANOMALOUS
 
 
-def choose_reference_cycle(
-    available_cycles,
-    exists,
-    *,
-    integrity=None,
-    default=DEFAULT_REFERENCE_CYCLE,
-    auto=REFERENCE_CYCLE_AUTO,
-    exists_step=None,
-    efficiency=None,
-):
+def _every_step(_cycle: int, _step: str) -> bool:
     """
-    Pick the cycle whose peak list will anchor the whole dataset, and say why.
+    Treat every half-cycle as present.
 
     Parameters
     ----------
-    available_cycles : sorted sequence of int
-    exists : callable(cycle) -> bool
-        Whether the cycle has at least one half-cycle to detect on.
-    exists_step : callable(cycle, step) -> bool, optional
-        Whether that particular half-cycle exists. Used so a cycle is judged
-        only on the half-cycles it has; absent, both are required, which is
-        1.8.6 behaviour.
-    integrity : callable(cycle, step) -> str, optional
-        The integrity band. Absent (or `auto=False`) restores 1.8.6 behaviour
-        exactly: the default cycle if present, else the second available one.
-        Passed in rather than looked up, so this function is testable.
-    default : int
-    auto : bool
+    _cycle : int
+        Ignored.
+    _step : str
+        Ignored.
 
     Returns
     -------
-    (cycle, reason)
+    bool
+        Always True.
+    """
+    return True
 
-    efficiency : {cycle: CE percent}, optional
-        Where given, `formation_end` reads it and the search starts from the
-        cycle at which CE settled rather than from `default`. This is the
-        whole point: integrity asks "is this cycle clean?", and a cycle can
-        be perfectly clean and still be the wrong fingerprint because the
-        cell was still forming. Absent, behaviour is unchanged.
 
-    The rule is LOWEST SOUND AND SETTLED, not best. A fingerprint should come
-    from early in the life of the cell — moving further in means tracking
-    against a peak list that has already aged — but not from inside
-    formation, where the feature has not stopped moving. On the LTO
-    triplicate the charge peak sits at 1.520, 1.524, then 1.548 V and stays
-    there: a 24 mV jump between cycle 2 and cycle 3 against a measured drift
-    of about 1 mV per cycle.
+def choose_reference_cycle(
+    available_cycles: Iterable[int],
+    exists: Callable[[int], bool],
+    *,
+    integrity: Callable[[int, str], str] | None = None,
+    default: int = DEFAULT_REFERENCE_CYCLE,
+    auto: bool = REFERENCE_CYCLE_AUTO,
+    exists_step: Callable[[int, str], bool] | None = None,
+    efficiency: Mapping[int, float] | None = None,
+) -> tuple[int, str, str]:
+    """
+    Pick the cycle whose peak list will anchor the whole dataset, and say why.
 
-    Only if nothing at or above the start passes does it look below, and it
-    takes the highest such cycle — the closest it can get.
+    The rule is LOWEST SOUND AND SETTLED, not best. A fingerprint should come from early in the life of the cell —
+    moving further in means tracking against a peak list that has already aged — but not from inside formation, where
+    the feature has not stopped moving. On the LTO triplicate the charge peak sits at 1.520, 1.524, then 1.548 V and
+    stays there: a 24 mV jump between cycle 2 and cycle 3 against a measured drift of about 1 mV per cycle.
+
+    The search starts from the cycle at which CE settled (``formation_end``), or from ``default`` without an efficiency,
+    or from ``REFERENCE_CYCLE_FALLBACK`` where CE never settled. Only if nothing at or above the start passes does it
+    look below, and it takes the highest such cycle — the closest it can get.
+
+    Parameters
+    ----------
+    available_cycles : Iterable[int]
+        The cycles, in ascending order.
+    exists : Callable[[int], bool]
+        Whether the cycle has at least one half-cycle to detect on.
+    integrity : Callable[[int, str], str] | None
+        The integrity band of a half-cycle; a cycle is sound when every half-cycle it has is in ``SOUND_BANDS``. Absent
+        (or ``auto`` False) restores 1.8.6 behaviour exactly: the default cycle if present, else the second available
+        one. Passed in rather than looked up, so this function is testable.
+    default : int
+        The cycle to use, and the earliest to start from, when nothing says otherwise.
+    auto : bool
+        Whether to choose at all; False takes ``default`` as above.
+    exists_step : Callable[[int, str], bool] | None
+        Whether that particular half-cycle exists, so a cycle is judged only on the half-cycles it has; absent, both
+        are judged, which is 1.8.6 behaviour.
+    efficiency : Mapping[int, float] | None
+        Coulombic efficiency in percent by cycle. Where given, the search starts from the end of formation: integrity
+        asks "is this cycle clean?", and a cycle can be perfectly clean and still be the wrong fingerprint because the
+        cell was still forming.
+
+    Returns
+    -------
+    cycle : int
+        The reference cycle.
+    reason : str
+        Why, in a sentence.
+    severity : str
+        ``REF_OK`` for a cycle that passed the integrity check, ``REF_WARN`` for a fallback or an unchecked cycle,
+        ``REF_BAD`` where no cycle passes or none is available.
     """
     cycles = list(available_cycles)
     if not cycles:
         return default, "no cycles available", REF_BAD
-    if exists_step is None:
-        exists_step = lambda c, s: True
+    has_step = exists_step if exists_step is not None else _every_step
 
     start, settled_why, settled_ok = default, None, False
     if auto and efficiency:
@@ -2093,7 +2376,15 @@ def choose_reference_cycle(
             # says so.
             start = max(default, int(REFERENCE_CYCLE_FALLBACK))
 
-    def _fallback():
+    def _fallback() -> tuple[int, str]:
+        """
+        Take the default cycle if present, else the second available one.
+
+        Returns
+        -------
+        tuple[int, str]
+            The cycle, and ``"default"`` or why the default was not used.
+        """
         if default in cycles:
             return default, "default"
         c = cycles[1] if len(cycles) > 1 else cycles[0]
@@ -2108,11 +2399,26 @@ def choose_reference_cycle(
         # severity has to say so too.
         return c, why, REF_WARN
 
-    def _sound(c):
-        # Judge only the half-cycles this cycle ACTUALLY HAS. Requiring both
-        # meant a dataset with one step direction, or a truncated final
-        # cycle, could never pass: the missing half returns "unknown".
-        bands = [integrity(c, s) for s in ("Charge", "Discharge") if exists_step(c, s)]
+    band = integrity
+
+    def _sound(c: int) -> bool:
+        """
+        Judge a cycle on the half-cycles it ACTUALLY HAS.
+
+        Requiring both meant a dataset with one step direction, or a truncated final cycle, could never pass: the
+        missing half returns "unknown".
+
+        Parameters
+        ----------
+        c : int
+            The cycle.
+
+        Returns
+        -------
+        bool
+            Whether it has a half-cycle and every one it has is sound.
+        """
+        bands = [band(c, s) for s in ("Charge", "Discharge") if has_step(c, s)]
         return bool(bands) and all(b in SOUND_BANDS for b in bands)
 
     candidates = [c for c in cycles if c >= start and exists(c) and _sound(c)]
@@ -2189,20 +2495,39 @@ def choose_reference_cycle(
     c, why = _fallback()
     return (
         c,
-        (f"NO cycle passes the integrity check — using {c} unchecked ({why})"),
+        f"NO cycle passes the integrity check — using {c} unchecked ({why})",
         REF_BAD,
     )
 
 
-def detect_spec_for_profile(profile, **overrides):
-    """A `DetectSpec` matching the profile of this dataset's own curve.
-
-    `profile` is `signal.classify_dqdv_profile`'s dict, or its class string.
-    Anything passed as a keyword overrides the profile's value, so an
-    operator setting `peak_min_distance_mV` in Cell 3b still wins.
+def detect_spec_for_profile(
+    profile: Mapping[str, object] | str, **overrides: Any
+) -> DetectSpec:
     """
-    cls = profile.get("class", "broad") if isinstance(profile, dict) else str(profile)
-    kw = {
+    Build a ``DetectSpec`` matching the profile of this dataset's own curve.
+
+    The profile sets the primary separation (``PROFILE_MIN_DISTANCE_MV``) and the minimum width
+    (``PROFILE_MIN_WIDTH_BY_CLASS``); an unknown class takes the defaults.
+
+    Parameters
+    ----------
+    profile : Mapping[str, object] | str
+        ``signal.classify_dqdv_profile``'s result, or its class string; a mapping without a ``class`` is ``"broad"``.
+    **overrides : Any
+        ``DetectSpec`` parameters that override the profile's, so an operator setting ``peak_min_distance_mV`` still
+        wins; None means "not set" and is ignored.
+
+    Returns
+    -------
+    DetectSpec
+        The spec.
+    """
+    cls = (
+        str(profile.get("class", "broad"))
+        if isinstance(profile, Mapping)
+        else str(profile)
+    )
+    kw: dict[str, Any] = {
         "min_distance_mV": PROFILE_MIN_DISTANCE_MV.get(cls, DEFAULT_MIN_DISTANCE_MV),
         "min_width_mV": PROFILE_MIN_WIDTH_BY_CLASS.get(cls, DEFAULT_MIN_WIDTH_MV),
     }
@@ -2339,26 +2664,92 @@ RECURRENCE_SEED_SHARE_FRACTION = 0.5
 RECURRENCE_SEED_GUARD_AT_PLACEMENT = False
 
 
-def recurrent_maxima(
-    signals,
-    *,
-    tolerance_mV=RECURRENCE_TOLERANCE_MV,
-    min_occupancy=RECURRENCE_MIN_OCCUPANCY,
-    min_share=RECURRENCE_MIN_SHARE,
-    max_density=RECURRENCE_MAX_DENSITY,
-    edge_exclusion_mV=EDGE_EXCLUSION_MV,
-    enabled=RECURRENCE_SEEDS,
-):
+class RecurrentFeature(TypedDict):
     """
-    Voltages at which a local maximum recurs across a dataset.
+    A voltage at which a local maximum recurs across a step's half-cycles.
 
-    `signals` is `{(cycle, step): HalfCycleSignal}`. Returns
-    `{step: {"features": [...], "density": float, "declined": str or None}}`,
-    where each feature is a dict of `voltage`, `occupancy`, `share` and
-    `n_cycles`. Nothing is added to any peak table here — see
-    `add_recurrent_seeds`.
+    Attributes
+    ----------
+    voltage : float
+        The cluster's centre, in volts.
+    occupancy : float
+        Fraction of the step's half-cycles with a maximum in the cluster.
+    share : float
+        Median height of those maxima as a fraction of their own curve's maximum.
+    n_cycles : int
+        Number of cycles with a maximum in the cluster.
     """
-    out = {}
+
+    voltage: float
+    occupancy: float
+    share: float
+    n_cycles: int
+
+
+class Recurrence(TypedDict):
+    """
+    One step's recurrent features, or why recurrence could not be measured.
+
+    Attributes
+    ----------
+    features : list[RecurrentFeature]
+        The features that pass both clauses, in voltage order.
+    density : float
+        Local maxima per half-cycle.
+    declined : str | None
+        Why the pass declined (the maxima are too dense to be structure), or None.
+    n_half_cycles : int
+        Half-cycles long enough to measure.
+    """
+
+    features: list[RecurrentFeature]
+    density: float
+    declined: str | None
+    n_half_cycles: int
+
+
+def recurrent_maxima(
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+    *,
+    tolerance_mV: float = RECURRENCE_TOLERANCE_MV,  # pylint: disable=invalid-name
+    min_occupancy: float = RECURRENCE_MIN_OCCUPANCY,
+    min_share: float = RECURRENCE_MIN_SHARE,
+    max_density: float = RECURRENCE_MAX_DENSITY,
+    edge_exclusion_mV: float = EDGE_EXCLUSION_MV,  # pylint: disable=invalid-name
+    enabled: bool = RECURRENCE_SEEDS,
+) -> dict[str, Recurrence]:
+    """
+    Find the voltages at which a local maximum recurs across a dataset.
+
+    Every local maximum of every half-cycle of a step is collected (half-cycles under 20 samples are skipped, and
+    maxima within ``edge_exclusion_mV`` of the window's ends are artefacts of where the scan stopped), clustered by
+    voltage within ``tolerance_mV`` of a settled local median, and kept where it recurs in at least ``min_occupancy``
+    of the half-cycles AND stands at least ``min_share`` of its curve's height. Clusters that settle closer than the
+    tolerance keep only the better occupied. Nothing is added to any peak table here — see ``add_recurrent_seeds``.
+
+    Parameters
+    ----------
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        The half-cycles, keyed by ``(cycle, step)``.
+    tolerance_mV : float
+        How close two maxima must be to be the same feature.
+    min_occupancy : float
+        Least fraction of half-cycles a feature must appear in.
+    min_share : float
+        Least median height of a feature, as a fraction of its curve's maximum.
+    max_density : float
+        Local maxima per half-cycle above which the pass declines.
+    edge_exclusion_mV : float
+        Maxima within this distance of either end of a half-cycle's window are ignored.
+    enabled : bool
+        Whether to run at all; an empty result when False.
+
+    Returns
+    -------
+    dict[str, Recurrence]
+        By step, for each step with a measurable half-cycle and at least one maximum.
+    """
+    out: dict[str, Recurrence] = {}
     if not enabled:
         return out
     tol = float(tolerance_mV) / 1000.0
@@ -2373,7 +2764,7 @@ def recurrent_maxima(
                 continue
             n_hc += 1
             idx, _ = find_peaks(y)
-            if not len(idx):
+            if len(idx) == 0:
                 continue
             hmax = float(np.nanmax(y))
             if not np.isfinite(hmax) or hmax <= 0:
@@ -2385,31 +2776,31 @@ def recurrent_maxima(
             _lo = float(v[0]) + float(edge_exclusion_mV) / 1000.0
             _hi = float(v[-1]) - float(edge_exclusion_mV) / 1000.0
             for j in idx:
-                if not (_lo <= v[j] <= _hi):
+                if not _lo <= v[j] <= _hi:
                     continue
                 rows.append((int(k[0]), float(v[j]), float(y[j]) / hmax))
         if not n_hc or not rows:
             continue
         density = len(rows) / float(n_hc)
-        entry = {
+        result: Recurrence = {
             "features": [],
             "density": density,
             "declined": None,
             "n_half_cycles": n_hc,
         }
         if density > float(max_density):
-            entry["declined"] = (
+            result["declined"] = (
                 f"{density:.0f} local maxima per half-cycle — this curve's "
                 f"maxima are sampling noise rather than structure, so "
                 f"recurrence cannot be measured on it"
             )
-            out[step] = entry
+            out[step] = result
             continue
         vs = np.array([r[1] for r in rows], float)
         order = np.argsort(vs)
         vs_sorted = vs[order]
         claimed = np.zeros(vs_sorted.size, bool)
-        feats = []
+        feats: list[RecurrentFeature] = []
         for i in range(vs_sorted.size):
             if claimed[i]:
                 continue
@@ -2428,34 +2819,34 @@ def recurrent_maxima(
             claimed |= (vs_sorted >= c - tol) & (vs_sorted <= c + tol)
             if occ >= float(min_occupancy) and share >= float(min_share):
                 feats.append(
-                    dict(
-                        voltage=c,
-                        occupancy=occ,
-                        share=share,
-                        n_cycles=len({g[0] for g in grp}),
-                    )
+                    {
+                        "voltage": c,
+                        "occupancy": occ,
+                        "share": share,
+                        "n_cycles": len({g[0] for g in grp}),
+                    }
                 )
         # Two clusters can settle on centres closer than the tolerance; keep
         # the better-occupied one so a feature is not seeded twice.
         feats.sort(key=lambda d: -d["occupancy"])
-        keep = []
+        keep: list[RecurrentFeature] = []
         for f in feats:
             if all(abs(f["voltage"] - g["voltage"]) > tol for g in keep):
                 keep.append(f)
-        entry["features"] = sorted(keep, key=lambda d: d["voltage"])
-        out[step] = entry
+        result["features"] = sorted(keep, key=lambda d: d["voltage"])
+        out[step] = result
     return out
 
 
 def add_recurrent_seeds(
-    peaks,
-    signals,
-    recurrent,
+    peaks: dict[tuple[int, str], pd.DataFrame],
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+    recurrent: Mapping[str, Recurrence],
     *,
-    tolerance_mV=RECURRENCE_TOLERANCE_MV,
-    min_distance_mV=DEFAULT_MIN_DISTANCE_MV,
-    share_tolerance=RECURRENCE_SEED_SHARE_FRACTION,
-):
+    tolerance_mV: float = RECURRENCE_TOLERANCE_MV,  # pylint: disable=invalid-name
+    min_distance_mV: float = DEFAULT_MIN_DISTANCE_MV,  # pylint: disable=invalid-name
+    share_tolerance: float = RECURRENCE_SEED_SHARE_FRACTION,
+) -> int:
     """
     Seed each half-cycle with the recurrent features it did not detect itself.
 
@@ -2466,11 +2857,13 @@ def add_recurrent_seeds(
     genuinely absent here and inventing it would be fabricating data.
 
     THE SEPARATION GUARD IS CHECKED WHERE THE SEED LANDS, added 1.9.0.59.
-    `min_distance_mV` was tested against `fv`, the dataset-level feature
+    ``min_distance_mV`` was tested against ``fv``, the dataset-level feature
     voltage — and the paragraph above says in as many words that the seed is
-    NOT placed there. The two can differ by up to `tolerance_mV`, and that is
+    NOT placed there. The two can differ by up to ``tolerance_mV``, and that is
     enough to let a seed through the guard and then land inside the peak the
     guard was protecting.
+    The check at the placement is behind ``RECURRENCE_SEED_GUARD_AT_PLACEMENT``, which is OFF: the note beside it
+    records the measurement and why the repair costs more than the bug.
 
     It is the phantom reference at 3.1224 V that has been costing the NNM
     shoulder its coherence verdict since 1.9.0.56. Cell A cycle 6 discharge
@@ -2480,13 +2873,13 @@ def add_recurrent_seeds(
     3.1482, which is 25.8 mV from the shoulder already there. Two components
     on one shoulder. Cycle 6 is the reference cycle, so both entered the
     reference list, and from there the split propagated to every cycle: the
-    real feature was left with 19 coherence pairs and a `questionable`
+    real feature was left with 19 coherence pairs and a ``questionable``
     verdict across 128 discharge cycles, where cell C got 30 pairs and
-    `coherent` across 122 and cell B 17 and `coherent` across 67.
+    ``coherent`` across 122 and cell B 17 and ``coherent`` across 67.
 
     Measured over 152 recurrent seeds on seven cells:
 
-        seeds the guard passes at `fv` and would refuse at the placement: 11
+        seeds the guard passes at ``fv`` and would refuse at the placement: 11
         of those, landing on a neighbour that is ALREADY a shoulder:      11
         their separations at the placement:                    20.5-28.4 mV
 
@@ -2495,7 +2888,7 @@ def add_recurrent_seeds(
         of those, seeded beside a PRIMARY rather than a shoulder:    114/120
 
     The two populations do not overlap and the boundary between them is the
-    existing `min_distance_mV`, which was not chosen for this. No new constant
+    existing ``min_distance_mV``, which was not chosen for this. No new constant
     and no new threshold: the rule was always right, it was applied to the
     wrong voltage.
 
@@ -2508,15 +2901,34 @@ def add_recurrent_seeds(
     relative to the width" is the definition of a shoulder, not the signature
     of a duplicate. It would have deleted the shoulder seeding wholesale.
 
-    `peaks` is modified in place; the number of seeds added is returned.
+    Parameters
+    ----------
+    peaks : dict[tuple[int, str], pd.DataFrame]
+        The detected peaks, keyed by ``(cycle, step)``; modified in place, and every non-empty table gains a boolean
+        ``is_recurrent`` column.
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        The half-cycles the peaks were detected in.
+    recurrent : Mapping[str, Recurrence]
+        ``recurrent_maxima``'s result.
+    tolerance_mV : float
+        How far this half-cycle's nearest maximum may sit from the feature's voltage and still be it.
+    min_distance_mV : float
+        A half-cycle with a peak this close to the feature already has it.
+    share_tolerance : float
+        Least height of the seed, as a fraction of the feature's usual share of its curve.
+
+    Returns
+    -------
+    int
+        The number of seeds added.
     """
     if not recurrent:
         return 0
     tol = float(tolerance_mV) / 1000.0
     sep = float(min_distance_mV) / 1000.0
     added = 0
-    for step, entry in recurrent.items():
-        for feat in entry.get("features", []):
+    for step, result in recurrent.items():
+        for feat in result.get("features", []):
             fv = float(feat["voltage"])
             for (c, st), df in list(peaks.items()):
                 if st != step or df is None or df.empty:
@@ -2533,7 +2945,7 @@ def add_recurrent_seeds(
                 if v.size < 20:
                     continue
                 idx, _ = find_peaks(y)
-                if not len(idx):
+                if len(idx) == 0:
                     continue
                 near = idx[int(np.argmin(np.abs(v[idx] - fv)))]
                 if abs(float(v[near]) - fv) > tol:
@@ -2588,7 +3000,7 @@ def add_recurrent_seeds(
     # been seeded by recurrence rather than found. `infer_missing_seeds` has
     # handled the identical situation correctly since it was written; this
     # function did not.
-    for k, df in peaks.items():
+    for df in peaks.values():
         if df is None or df.empty:
             continue
         if "is_recurrent" not in df.columns:
@@ -2598,48 +3010,97 @@ def add_recurrent_seeds(
     return added
 
 
+class InferredSeeds(NamedTuple):
+    """
+    What ``infer_missing_seeds`` did.
+
+    Attributes
+    ----------
+    added : int
+        Seeds placed.
+    refused : int
+        Seeds refused because the neighbour's position lies outside this half-cycle's own voltage range.
+    """
+
+    added: int
+    refused: int
+
+
+def _normalise_flags(df: pd.DataFrame) -> None:
+    """
+    Give every seeding flag a boolean value, in place.
+
+    Rows appended by a seeding pass leave every column they do not set NaN, and ``bool(nan)`` is True, so each flag
+    is filled with False and made boolean; ``is_inferred`` and ``is_recurrent`` are added as False (and
+    ``inferred_from_cycle`` as NaN) where absent, so a reader never has to tell "not inferred" from "not recorded".
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        One half-cycle's peak table.
+    """
+    if "is_inferred" not in df.columns:
+        df["is_inferred"] = False
+        df["inferred_from_cycle"] = np.nan
+    else:
+        df["is_inferred"] = df["is_inferred"].fillna(False).astype(bool)
+    if "is_recurrent" not in df.columns:
+        df["is_recurrent"] = False
+    else:
+        df["is_recurrent"] = df["is_recurrent"].fillna(False).astype(bool)
+    for flag in ("is_shoulder", "is_truncated"):
+        if flag in df.columns:
+            df[flag] = df[flag].fillna(False).astype(bool)
+
+
 def infer_missing_seeds(
-    peaks,
-    reference_peaks,
+    peaks: dict[tuple[int, str], pd.DataFrame],
+    reference_peaks: Mapping[str, pd.DataFrame],
     *,
-    tolerance_mV=SEED_INFERENCE_TOLERANCE_MV,
-    windows=None,
-    enabled=INFER_MISSING_SEEDS,
-):
+    tolerance_mV: float = SEED_INFERENCE_TOLERANCE_MV,  # pylint: disable=invalid-name
+    windows: Mapping[tuple[int, str], tuple[float, float]] | None = None,
+    enabled: bool = INFER_MISSING_SEEDS,
+) -> InferredSeeds:
     """
     Fill single-cycle detection gaps with seeds from the nearest cycle.
 
-    `peaks` is `{(cycle, step): DataFrame}` and is modified in place; the count
-    of seeds added is returned. Half-cycles with NO detected peaks at all are
-    left alone: nothing was fitted there, and inventing a whole peak list for a
-    half-cycle whose curve failed preprocessing would be fabricating data
-    rather than bridging a gap.
+    For each reference peak, the cycles where a detected peak answers for it — within ``tolerance_mV`` and nearer to it
+    than to any other reference peak, since one detected maximum can only stand for one reference peak — record where
+    it was. Every other half-cycle of that step is seeded at the position from the nearest such cycle. Half-cycles with
+    NO detected peaks at all are left alone: nothing was fitted there, and inventing a whole peak list for a half-cycle
+    whose curve failed preprocessing would be fabricating data rather than bridging a gap.
 
-    `windows` is `{(cycle, step): (v_min, v_max)}`. A SEED MUST LIE INSIDE THE
-    HALF-CYCLE IT IS PLACED IN. Without this the position came from a
-    NEIGHBOUR and was never checked against this half-cycle's own voltage
-    range, and half-cycles do not all cover the same range — a cell that
-    starts a cycle part-charged has a charge curve beginning 850 mV above the
-    others. NNM cell B cycle 1 charge spans 2.897-4.200 V and was given a seed
-    at 2.207 V from cycle 2. The fitter cannot refuse a seed, so it put a
-    component there: sigma on the floor, height 190,936, and an analytic area
-    of 2791 mAh/g on a cell that holds 110. `reliable` was False, which is the
-    only thing that stood between that number and a results table.
-    81 components across the NNM triplicate were centred outside their own
-    window, 74 of them from this function, and three of those were `reliable`.
-    LTO and NMC had none, so this guard cannot change them.
+    A SEED MUST LIE INSIDE THE HALF-CYCLE IT IS PLACED IN. The position comes from a NEIGHBOUR, and half-cycles do not
+    all cover the same range — a cell that starts a cycle part-charged has a charge curve beginning 850 mV above the
+    others. NNM cell B cycle 1 charge spans 2.897-4.200 V and was given a seed at 2.207 V from cycle 2; the fitter
+    cannot refuse a seed, so it put a component there with an analytic area of 2791 mAh/g on a cell that holds 110.
 
-    Returns the count added; seeds refused for falling outside are counted
-    separately in `infer_missing_seeds.refused` for the caller to report.
+    See ``INFER_MISSING_SEEDS`` for why these rows are marked and demoted rather than merged in silently.
 
-    See INFER_MISSING_SEEDS for why these rows are marked and demoted rather
-    than merged in silently.
+    Parameters
+    ----------
+    peaks : dict[tuple[int, str], pd.DataFrame]
+        The detected peaks, keyed by ``(cycle, step)``; modified in place. Seeded rows carry ``is_inferred`` True,
+        ``inferred_from_cycle`` and an estimated prominence, and every non-empty table leaves with boolean flags (see
+        ``_normalise_flags``).
+    reference_peaks : Mapping[str, pd.DataFrame]
+        The reference cycle's peaks, by step.
+    tolerance_mV : float
+        How far a detected peak may be from a reference peak and still answer for it.
+    windows : Mapping[tuple[int, str], tuple[float, float]] | None
+        Each half-cycle's voltage range; a seed outside its half-cycle's range is refused. Unchecked where absent.
+    enabled : bool
+        Whether to seed at all.
+
+    Returns
+    -------
+    InferredSeeds
+        The seeds added and the seeds refused for falling outside their half-cycle.
     """
-    infer_missing_seeds.refused = 0
     if not enabled or not reference_peaks:
-        return 0
+        return InferredSeeds(0, 0)
     tol = float(tolerance_mV) / 1000.0
-    added = 0
+    added = refused = 0
     windows = windows or {}
     for step in ("Charge", "Discharge"):
         ref = reference_peaks.get(step)
@@ -2651,14 +3112,15 @@ def infer_missing_seeds(
             # Where the peak WAS, cycle by cycle, so a seed can be placed at
             # its neighbour's position rather than at the reference position
             # it may have drifted 40 mV away from by cycle 200.
-            found = {}
+            found: dict[int, float] = {}
             for c in cycles:
                 df = peaks.get((c, step))
                 if df is None or df.empty:
                     continue
-                d = (df["voltage"] - rv).abs()
-                j = int(d.idxmin())
-                if float(d.loc[j]) > tol:
+                volts = df["voltage"].to_numpy(float)
+                d = np.abs(volts - rv)
+                j = int(np.nanargmin(d))
+                if float(d[j]) > tol:
                     continue
                 # A DETECTED PEAK CAN ONLY STAND FOR ONE REFERENCE PEAK.
                 #
@@ -2681,7 +3143,7 @@ def infer_missing_seeds(
                 # any other. 3.204 belongs to 3.207 (3 mV), not to 3.151
                 # (53 mV), and the shoulder is correctly a gap to be filled.
                 _rv_all = ref["voltage"].to_numpy(float)
-                _dv = float(df.loc[j, "voltage"])
+                _dv = float(volts[j])
                 if np.min(np.abs(_rv_all - _dv)) < abs(_dv - rv) - 1e-12:
                     continue  # that maximum is someone else's
                 found[c] = _dv
@@ -2693,15 +3155,15 @@ def infer_missing_seeds(
                 df = peaks.get((c, step))
                 if df is None or df.empty:
                     continue  # nothing fitted here at all
-                near = min(found, key=lambda k: (abs(k - c), k))
+                near = min(found, key=lambda k, c=c: (abs(k - c), k))
                 # INSIDE THIS HALF-CYCLE'S OWN WINDOW, or not at all. See the
                 # docstring: the position comes from a neighbour, and a
                 # neighbour's voltage range is not this one's.
                 _w = windows.get((c, step))
                 if _w is not None:
                     _lo, _hi = float(_w[0]), float(_w[1])
-                    if not (_lo <= float(found[near]) <= _hi):
-                        infer_missing_seeds.refused += 1
+                    if not _lo <= float(found[near]) <= _hi:
+                        refused += 1
                         continue
                 row = dict.fromkeys(df.columns, np.nan)
                 row.update(
@@ -2718,62 +3180,182 @@ def infer_missing_seeds(
                 out["peak_id"] = range(1, len(out) + 1)
                 peaks[(c, step)] = out
                 added += 1
-    # Every half-cycle now carries the column, so a reader of the table never
-    # has to distinguish "not inferred" from "this build did not record it".
-    for k, df in peaks.items():
-        if df is None or df.empty:
-            continue
-        if "is_inferred" not in df.columns:
-            df["is_inferred"] = False
-            df["inferred_from_cycle"] = np.nan
-        else:
-            df["is_inferred"] = df["is_inferred"].fillna(False).astype(bool)
-        # ...AND `is_recurrent` AGAIN, HERE. `add_recurrent_seeds` runs first
-        # and normalises its own column, but this function then appends rows
-        # built the same way — every existing column NaN — so an inferred seed
-        # row picked up `is_recurrent = NaN`, which reads as True. Whichever
-        # seeding pass runs last has to leave the flags clean.
-        if "is_recurrent" not in df.columns:
-            df["is_recurrent"] = False
-        else:
-            df["is_recurrent"] = df["is_recurrent"].fillna(False).astype(bool)
-        for _b in ("is_shoulder", "is_truncated"):
-            if _b in df.columns:
-                df[_b] = df[_b].fillna(False).astype(bool)
-    return added
+    for df in peaks.values():
+        if df is not None and not df.empty:
+            _normalise_flags(df)
+    return InferredSeeds(added, refused)
 
 
-def detect_all(
-    signals,
-    *,
-    name="",
-    spec=None,
-    reference_cycle=None,
-    integrity=None,
-    verbose=True,
-    efficiency=None,
-):
+def _explicit_reference(
+    ref: int,
+    cycles: Sequence[int],
+    has_step: Callable[[int, str], bool],
+    integrity: Callable[[int, str], str] | None,
+) -> tuple[int, str, str]:
     """
-    Detect across a dataset and choose its reference cycle.
+    Honour, check and grade a reference cycle the operator chose.
+
+    An explicit choice is never overridden. A cycle that is not present is moved to the NEAREST one available, not
+    the second in the record. Only the half-cycles the cycle has are judged, exactly as the automatic path does
+    (asking for both meant a one-sided cycle could never pass), and anything outside ``SOUND_BANDS`` is "we could not
+    tell", which is said rather than accepted with a bare "set explicitly".
 
     Parameters
     ----------
-    signals : {(cycle, step): signal.HalfCycleSignal}
-    reference_cycle : int, optional
-        An EXPLICIT choice. Supplying it means the user chose it, so it is
-        honoured, checked and warned about — never overridden. There is no
-        sentinel value and no defaults dict to disambiguate: 1.8.7 inferred
-        intent from `'reference_cycle' in params`, which Cell 3 makes true for
-        every dataset, and the selector was therefore inert on every real run.
-    integrity : callable(cycle, step) -> str, optional
-    efficiency : {cycle: CE percent}, optional
-        Passed through to `choose_reference_cycle`, which uses it to find the
-        end of formation. See `formation_end`.
+    ref : int
+        The requested cycle.
+    cycles : Sequence[int]
+        The cycles available, in ascending order; at least one.
+    has_step : Callable[[int, str], bool]
+        Whether a half-cycle exists.
+    integrity : Callable[[int, str], str] | None
+        The integrity band of a half-cycle; unchecked when None.
+
+    Returns
+    -------
+    cycle : int
+        The reference cycle.
+    reason : str
+        What was done with the choice, and what the integrity check said.
+    severity : str
+        ``REF_OK`` if every half-cycle it has is sound, ``REF_BAD`` if any is ANOMALOUS, else ``REF_WARN``: an
+        operator-chosen cycle has not been checked unless the check is present and passes.
+    """
+    reason = "set explicitly"
+    severity = REF_WARN
+    if ref not in cycles:
+        ref = min(cycles, key=lambda c: (abs(c - ref), c))
+        reason = f"requested cycle not present; adjusted to {ref}"
+    if integrity is None:
+        return ref, reason, severity
+    bands = [integrity(ref, s) for s in ("Charge", "Discharge") if has_step(ref, s)]
+    if not bands:
+        bands = [integrity(ref, s) for s in ("Charge", "Discharge")]
+    if all(b in SOUND_BANDS for b in bands):
+        return ref, reason + "; it passes the integrity check", REF_OK
+    if "ANOMALOUS" in bands:
+        return ref, reason + "; FLAGGED ANOMALOUS by the integrity check", REF_BAD
+    return (
+        ref,
+        reason
+        + "; the integrity check could not assess it ("
+        + ", ".join(str(b) for b in bands)
+        + ")",
+        severity,
+    )
+
+
+def _half_cycle_windows(
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+) -> dict[tuple[int, str], tuple[float, float]]:
+    """
+    Give each half-cycle's own voltage range.
+
+    An inferred seed is checked against the data it is about to be fitted to rather than against the neighbour it was
+    copied from.
+
+    Parameters
+    ----------
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        The half-cycles.
+
+    Returns
+    -------
+    dict[tuple[int, str], tuple[float, float]]
+        Lowest and highest voltage by ``(cycle, step)``, for half-cycles with a curve.
+    """
+    windows = {}
+    for key, sig in signals.items():
+        v = np.asarray(sig.voltage, float)
+        if v.size:
+            windows[key] = (float(np.nanmin(v)), float(np.nanmax(v)))
+    return windows
+
+
+def _log_recurrence(
+    name: str, recurrent: Mapping[str, Recurrence], n_seeded: int
+) -> None:
+    """
+    Log what the recurrence pass found and how many seeds it added.
+
+    Parameters
+    ----------
+    name : str
+        The dataset, to label the messages.
+    recurrent : Mapping[str, Recurrence]
+        ``recurrent_maxima``'s result.
+    n_seeded : int
+        ``add_recurrent_seeds``'s count.
+    """
+    for step in ("Charge", "Discharge"):
+        result = recurrent.get(step)
+        if not result:
+            continue
+        if result.get("declined"):
+            logger.info(
+                f"[{name}] : recurrence ({step.lower()}): not measured — {result['declined']}"
+            )
+        elif result["features"]:
+            features = ", ".join(
+                f"{d['voltage']:.3f} V ({d['occupancy']:.0%} of cycles, {d['share']:.0%} of the curve)"
+                for d in result["features"]
+            )
+            logger.info(f"[{name}] : recurrence ({step.lower()}): {features}")
+    if n_seeded:
+        logger.info(
+            f"[{name}] : {n_seeded} recurrent seed(s) added to half-cycles that did not detect them on their own"
+        )
+
+
+def detect_all(
+    signals: Mapping[tuple[int, str], HalfCycleSignal],
+    *,
+    name: str = "",
+    spec: DetectSpec | None = None,
+    reference_cycle: int | None = None,
+    integrity: Callable[[int, str], str] | None = None,
+    verbose: bool = True,
+    efficiency: Mapping[int, float] | None = None,
+) -> Detection:
+    """
+    Detect across a dataset and choose its reference cycle.
+
+    Each half-cycle is detected on its own (``detect_half_cycle``); features that recur across the dataset are seeded
+    where a half-cycle missed them (``recurrent_maxima``, ``add_recurrent_seeds``); the reference cycle is chosen
+    (``choose_reference_cycle``) or the operator's is checked; and single-cycle gaps at the reference's peaks are
+    bridged from the nearest cycle (``infer_missing_seeds``).
+
+    Parameters
+    ----------
+    signals : Mapping[tuple[int, str], HalfCycleSignal]
+        The half-cycles, keyed by ``(cycle, step)``; those under 10 samples are recorded in ``Detection.skipped``.
+    name : str
+        The dataset, to label the result and the messages.
+    spec : DetectSpec | None
+        The parameters to detect with; the defaults when None.
+    reference_cycle : int | None
+        An EXPLICIT choice. Supplying it means the operator chose it, so it is honoured, checked and warned about —
+        never overridden. There is no sentinel value and no defaults dict to disambiguate: 1.8.7 inferred intent from
+        ``'reference_cycle' in params``, which Cell 3 makes true for every dataset, and the selector was therefore
+        inert on every real run.
+    integrity : Callable[[int, str], str] | None
+        The integrity band of a half-cycle, to judge the reference cycle with.
+    verbose : bool
+        Whether to log what was dropped, seeded, capped and chosen, and the summary block.
+    efficiency : Mapping[int, float] | None
+        Coulombic efficiency in percent by cycle, passed to ``choose_reference_cycle`` to find the end of formation.
+
+    Returns
+    -------
+    Detection
+        The peaks, the reference cycle and why.
     """
     spec = spec or DetectSpec()
-    peaks, skipped = {}, {}
-    detect_half_cycle.phase_unstable_dropped = 0
-
+    peaks: dict[tuple[int, str], pd.DataFrame] = {}
+    skipped: dict[tuple[int, str], str] = {}
+    # Totalled HERE, as each half-cycle is detected: the seeding passes below rebuild seeded frames with a concat,
+    # which drops `attrs`.
+    n_phase = 0
     for key in sorted(signals):
         sig = signals[key]
         if sig.voltage.size < 10:
@@ -2781,48 +3363,22 @@ def detect_all(
             peaks[key] = pd.DataFrame()
             continue
         peaks[key] = detect_half_cycle(sig, spec)
-
-    # --- RECURRENCE: what comes back at the same potential -------------
-    # Runs across the whole dataset, after every half-cycle has been detected
-    # on its own, because that is the only level at which the question can be
-    # asked. See `recurrent_maxima` for the measurement behind the two
-    # thresholds and for why it declines on a quantisation-dominated curve.
-    # SAID OUT LOUD. See `detect_half_cycle`: the phase-invariance test drops
-    # candidates that move with the bin grid rather than with the material,
-    # and how many it dropped is a statement about the binning that belonged
-    # in the run all along.
-    _nph = int(getattr(detect_half_cycle, "phase_unstable_dropped", 0))
-    if verbose and _nph:
-        print(
-            f"  phase invariance: {_nph} candidate(s) dropped — they moved "
-            f"with the bin grid when it was shifted, so they are the "
-            f"binning and not the curve"
+        n_phase += int(peaks[key].attrs.get("phase_unstable_dropped", 0))
+    # SAID OUT LOUD: how many candidates moved with the bin grid is a statement about the binning.
+    if verbose and n_phase:
+        logger.info(
+            f"[{name}] : phase invariance: {n_phase} candidate(s) dropped — they moved with the bin grid when it was "
+            "shifted, so they are the binning and not the curve"
         )
 
+    # RECURRENCE runs across the whole dataset, after every half-cycle has been detected on its own, because that is
+    # the only level at which the question can be asked.
     recurrent = recurrent_maxima(signals)
     n_seeded = add_recurrent_seeds(
         peaks, signals, recurrent, min_distance_mV=spec.min_distance_mV
     )
-    if verbose and recurrent:
-        for _st in ("Charge", "Discharge"):
-            _e = recurrent.get(_st)
-            if not _e:
-                continue
-            if _e.get("declined"):
-                print(f"  recurrence ({_st.lower()}): not measured — {_e['declined']}")
-            elif _e["features"]:
-                _fv = ", ".join(
-                    f"{d['voltage']:.3f} V "
-                    f"({d['occupancy']:.0%} of cycles, "
-                    f"{d['share']:.0%} of the curve)"
-                    for d in _e["features"]
-                )
-                print(f"  recurrence ({_st.lower()}): {_fv}")
-    if verbose and n_seeded:
-        print(
-            f"  {n_seeded} recurrent seed(s) added to half-cycles that did "
-            f"not detect them on their own"
-        )
+    if verbose:
+        _log_recurrence(name, recurrent, n_seeded)
 
     n_capped = sum(
         1
@@ -2830,141 +3386,99 @@ def detect_all(
         if not d.empty and bool(d.get("peaks_capped", pd.Series([False])).any())
     )
     if n_capped and verbose:
-        print(
-            f"\n  *** {n_capped} half-cycle(s) detected more than "
-            f"{MAX_PEAKS_PER_HALF_CYCLE} peaks and were capped to the "
-            f"strongest. ***"
-        )
-        print(
-            "      That many features on one dQ/dV curve is a detection "
-            "failure, not a rich material — check the smoothing window "
-            "and the prominence fraction in Cell 4."
+        logger.warning(
+            f"[{name}] : {n_capped} half-cycle(s) detected more than {MAX_PEAKS_PER_HALF_CYCLE} peaks and were capped "
+            "to the strongest. That many features on one dQ/dV curve is a detection failure, not a rich material — "
+            "check the smoothing window and the prominence fraction."
         )
 
     cycles = sorted({int(c) for c, _ in signals})
 
-    def _exists(c):
-        # "Has something to DETECT ON", not "appears in the dict". Every
-        # candidate is drawn from the keys of `signals`, so the membership
-        # test was tautologically true and this callable — the one the
-        # module docstring introduces to make the selector testable — did
-        # nothing. A half-cycle whose curve failed preprocessing has an
-        # empty peak table, and a reference cycle with no peaks fixes an
-        # empty peak list for the whole dataset.
+    def _exists(cycle: int) -> bool:
+        """
+        Say whether a cycle has something to DETECT ON.
+
+        Not "appears in the dict": every candidate is drawn from the keys of ``signals``, so that test was
+        tautologically true. A reference cycle with no peaks fixes an empty peak list for the whole dataset.
+
+        Parameters
+        ----------
+        cycle : int
+            The cycle number.
+
+        Returns
+        -------
+        bool
+            Whether either half-cycle found a peak.
+        """
         return any(
-            not peaks.get((c, s), pd.DataFrame()).empty for s in ("Charge", "Discharge")
+            not peaks.get((cycle, step), pd.DataFrame()).empty
+            for step in ("Charge", "Discharge")
         )
 
+    def _has_step(cycle: int, step: str) -> bool:
+        """
+        Say whether a half-cycle exists.
+
+        Parameters
+        ----------
+        cycle : int
+            The cycle.
+        step : str
+            The step.
+
+        Returns
+        -------
+        bool
+            Whether ``signals`` has it.
+        """
+        return (cycle, step) in signals
+
     if reference_cycle is not None:
-        ref = int(reference_cycle)
-        reason = "set explicitly"
-        # An operator-chosen cycle has not been checked unless the integrity
-        # callable is present AND returns a sound band. "Set explicitly" on
-        # its own is not a pass.
-        severity = REF_WARN
         if not cycles:
-            # The reference_cycle=None branch handles this cleanly; this one
-            # raised IndexError on cycles[0].
             return Detection(
                 name=name,
                 peaks=peaks,
                 skipped=skipped,
                 spec=spec,
-                reference_cycle=ref,
+                reference_cycle=int(reference_cycle),
                 reference_reason="no cycles available",
                 reference_severity=REF_BAD,
                 reference_peaks={},
             )
-        if ref not in cycles:
-            # The NEAREST available cycle, not the second one in the record.
-            ref = min(cycles, key=lambda c: (abs(c - ref), c))
-            reason = f"requested cycle not present; adjusted to {ref}"
-        if integrity is not None:
-            # ONLY THE HALF-CYCLES THIS CYCLE HAS, exactly as the auto path
-            # does. Asking for both unconditionally meant a charge-only or
-            # discharge-only dataset — or a cycle whose second half is missing
-            # — always got "unknown" back for the absent one, "unknown" is not
-            # in SOUND_BANDS, and so an explicitly chosen reference cycle
-            # could NEVER be marked REF_OK: the run page carried a permanent
-            # "the integrity check could not assess it" caution that no choice
-            # of cycle could clear. `choose_reference_cycle` was given
-            # `exists_step` for this reason and this branch was not.
-            bands = [
-                integrity(ref, s)
-                for s in ("Charge", "Discharge")
-                if (ref, s) in signals
-            ]
-            if not bands:
-                bands = [integrity(ref, s) for s in ("Charge", "Discharge")]
-            # Anything outside SOUND_BANDS is "we could not tell", which the
-            # auto path already treats as disqualifying; only ANOMALOUS used
-            # to be mentioned, so a cycle whose bands were 'too few records'
-            # was accepted with a bare "set explicitly" and no caveat.
-            if all(b in SOUND_BANDS for b in bands):
-                severity = REF_OK
-                reason += "; it passes the integrity check"
-            elif "ANOMALOUS" not in bands:
-                reason += (
-                    "; the integrity check could not assess it ("
-                    + ", ".join(str(b) for b in bands)
-                    + ")"
-                )
-            if "ANOMALOUS" in bands:
-                severity = REF_BAD
-                reason += "; FLAGGED ANOMALOUS by the integrity check"
-                if verbose:
-                    print(
-                        f"\n  *** WARNING: reference cycle {ref} is flagged "
-                        f"ANOMALOUS. ***"
-                    )
-                    print(
-                        "      Its peak list will be fitted and tracked in "
-                        "every cycle of this dataset."
-                    )
-                    print("      Pass reference_cycle=None to let Ratatosk choose.")
+        ref, reason, severity = _explicit_reference(
+            int(reference_cycle), cycles, _has_step, integrity
+        )
+        if severity == REF_BAD and verbose:
+            logger.warning(
+                f"[{name}] : reference cycle {ref} is flagged ANOMALOUS. Its peak list will be fitted and tracked in "
+                "every cycle of this dataset; pass reference_cycle=None to let Ratatosk choose."
+            )
     else:
         ref, reason, severity = choose_reference_cycle(
             cycles,
             _exists,
             integrity=integrity,
             efficiency=efficiency,
-            exists_step=lambda c, st: (c, st) in signals,
+            exists_step=_has_step,
         )
 
     ref_peaks = {
         s: peaks.get((ref, s), pd.DataFrame()) for s in ("Charge", "Discharge")
     }
-    # Each half-cycle's own voltage range, so an inferred seed can be checked
-    # against the data it is about to be fitted to rather than against the
-    # neighbour it was copied from.
-    _windows = {}
-    for _k, _sig in (signals or {}).items():
-        try:
-            _v = np.asarray(_sig.voltage, float)
-            if _v.size:
-                _windows[_k] = (float(np.nanmin(_v)), float(np.nanmax(_v)))
-        except Exception:
-            continue
-    n_inferred = infer_missing_seeds(peaks, ref_peaks, windows=_windows)
-    _refused = int(getattr(infer_missing_seeds, "refused", 0))
-    if verbose and _refused:
-        print(
-            f"\n  {_refused} inferred seed(s) REFUSED: the neighbouring "
-            f"cycle's position lies outside that half-cycle's own voltage "
-            f"range."
-        )
-        print(
-            "    A seed outside the data is not a gap to bridge; the "
-            "component it would have produced is not a measurement."
+    n_inferred, n_refused = infer_missing_seeds(
+        peaks, ref_peaks, windows=_half_cycle_windows(signals)
+    )
+    if verbose and n_refused:
+        logger.warning(
+            f"[{name}] : {n_refused} inferred seed(s) REFUSED: the neighbouring cycle's position lies outside that "
+            "half-cycle's own voltage range. A seed outside the data is not a gap to bridge; the component it would "
+            "have produced is not a measurement."
         )
     if verbose and n_inferred:
-        print(
-            f"\n  {n_inferred} seed(s) inferred from neighbouring cycles "
-            f"where detection found nothing at a reference peak."
-        )
-        print(
-            "    They are fitted and tracked, marked is_inferred, and "
-            "excluded from headline trends."
+        logger.info(
+            f"[{name}] : {n_inferred} seed(s) inferred from neighbouring cycles where detection found nothing at a "
+            "reference peak. They are fitted and tracked, marked is_inferred, and excluded from headline trends."
         )
 
     det = Detection(
@@ -2977,7 +3491,6 @@ def detect_all(
         skipped=skipped,
         reference_peaks=ref_peaks,
     )
-
     if verbose:
-        print("\n" + det.summary())
+        logger.info(f"[{name}] : peak detection\n{det.summary()}")
     return det

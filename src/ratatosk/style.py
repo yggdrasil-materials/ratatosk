@@ -112,25 +112,29 @@ class Style:
     RESET = "\033[0m"
 
 
-class _NoStyle:
-    """Every attribute is an empty string, so styled code needs no branches."""
+class _Palette:
+    """`Style` while colour is on, and an empty string for every name while it is off.
 
-    def __getattr__(self, _name):
-        return ""
+    Looked up on each use rather than chosen once, so there is only ever one
+    palette object. A module that does `from .style import _S` holds that same
+    object, and `set_colour` reaches it.
+    """
+
+    def __getattr__(self, name):
+        code = getattr(Style, name)
+        return code if _COLOUR else ""
 
 
 _COLOUR = supports_colour()
-S = Style() if _COLOUR else _NoStyle()
+S = _Palette()
 # 1.8.7's name, kept so the parameter review reads unchanged.
 _S = S
 
 
 def set_colour(on):
     """Force colour on or off for the rest of the run."""
-    global S, _S, _COLOUR
+    global _COLOUR
     _COLOUR = bool(on)
-    S = Style() if _COLOUR else _NoStyle()
-    _S = S
     return _COLOUR
 
 
