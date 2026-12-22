@@ -3412,7 +3412,8 @@ def detect_all(
             Whether either half-cycle found a peak.
         """
         return any(
-            not peaks.get((cycle, step), pd.DataFrame()).empty for step in ("Charge", "Discharge")
+            not peaks.get((cycle, step), pd.DataFrame()).empty
+            for step in ("Charge", "Discharge")
         )
 
     def _has_step(cycle: int, step: str) -> bool:
