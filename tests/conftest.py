@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 from loguru import logger
 
-from ratatosk import classes
+from ratatosk import classes, style
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -32,6 +32,20 @@ def reset_loguru() -> Iterator[None]:
     yield
     logger.remove()
     logger.add(sys.stderr)
+
+
+@pytest.fixture(autouse=True)
+def plain_style() -> Iterator[None]:
+    """
+    Turn colour off for each test, so assertions on text do not depend on the environment.
+
+    ``ratatosk.style`` decides on colour once, when it is imported, and the CI workflow sets ``FORCE_COLOR``, which would
+    otherwise put escape codes in the text the tests compare.
+    """
+    colour = style.supports_colour()
+    style.set_colour(False)
+    yield
+    style.set_colour(colour)
 
 
 @pytest.fixture
