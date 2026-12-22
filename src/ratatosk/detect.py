@@ -3394,7 +3394,7 @@ def detect_all(
 
     cycles = sorted({int(c) for c, _ in signals})
 
-    def _exists(c: int) -> bool:
+    def _exists(cycle: int) -> bool:
         """
         Say whether a cycle has something to DETECT ON.
 
@@ -3403,8 +3403,8 @@ def detect_all(
 
         Parameters
         ----------
-        c : int
-            The cycle.
+        cycle : int
+            The cycle number.
 
         Returns
         -------
@@ -3412,16 +3412,16 @@ def detect_all(
             Whether either half-cycle found a peak.
         """
         return any(
-            not peaks.get((c, s), pd.DataFrame()).empty for s in ("Charge", "Discharge")
+            not peaks.get((cycle, step), pd.DataFrame()).empty for step in ("Charge", "Discharge")
         )
 
-    def _has_step(c: int, step: str) -> bool:
+    def _has_step(cycle: int, step: str) -> bool:
         """
         Say whether a half-cycle exists.
 
         Parameters
         ----------
-        c : int
+        cycle : int
             The cycle.
         step : str
             The step.
@@ -3431,7 +3431,7 @@ def detect_all(
         bool
             Whether ``signals`` has it.
         """
-        return (c, step) in signals
+        return (cycle, step) in signals
 
     if reference_cycle is not None:
         if not cycles:
