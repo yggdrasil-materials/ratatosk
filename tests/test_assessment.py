@@ -67,6 +67,7 @@ def _signals() -> dict[tuple[int, str], HalfCycleSignal]:
 
 
 def test_closure_sample() -> None:
+    """The closure sample spreads the jobs evenly; no sample size, or zero, takes them all."""
     jobs = _jobs(10)
     assert [job[3][0] for job in assessment.closure_sample(jobs, 3)] == [1, 5, 10]
     assert assessment.closure_sample(jobs, None) == jobs
@@ -74,6 +75,7 @@ def test_closure_sample() -> None:
 
 
 def test_fidelities() -> None:
+    """Integral fidelity is measured for every half-cycle with a capacity."""
     fidelity = assessment.fidelities(_signals())
     assert fidelity == {
         (1, "Charge"): pytest.approx(0.9),
@@ -84,6 +86,7 @@ def test_fidelities() -> None:
 def test_run(
     make_dataset: Callable[..., classes.Dataset], caplog: pytest.LogCaptureFixture
 ) -> None:
+    """The stage samples the jobs, measures closure and fidelity, and logs both."""
     fitted = peak_fitting.FittingResult(jobs=_jobs(5))
     result = assessment.run(make_dataset([{"Cycle": 1}]), _signals(), fitted, sample=2)
     assert result.sampled == [(1, "Charge"), (5, "Charge")]
@@ -100,6 +103,7 @@ def test_run(
 def test_run_swept(
     make_dataset: Callable[..., classes.Dataset], caplog: pytest.LogCaptureFixture
 ) -> None:
+    """A fit with a baseline is swept across every degree, and the number of fits is logged."""
     fitted = peak_fitting.FittingResult(jobs=_jobs(2, fitting.FitSpec([3.4, 3.8])))
     result = assessment.run(make_dataset([{"Cycle": 1}]), _signals(), fitted)
     assert all(interval["swept"] for interval in result.closure)

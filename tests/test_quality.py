@@ -36,6 +36,7 @@ def test_integral_fidelity() -> None:
 def test_integral_fidelity_unknown(
     voltage: np.ndarray, capacity: float | str | None
 ) -> None:
+    """Without a usable capacity, or with too few points, the fidelity cannot be measured."""
     assert np.isnan(quality.integral_fidelity(voltage, np.ones(voltage.size), capacity))
 
 
@@ -96,6 +97,7 @@ def test_voltage_reconstruction_window() -> None:
 
 
 def test_voltage_reconstruction_too_short() -> None:
+    """A curve too short to integrate gives no reconstruction."""
     result = quality.voltage_reconstruction(
         [3.0, 3.1], [1.0, 1.0], [0.0, 1.0, 2.0], [3.0, 3.1, 3.2]
     )
@@ -118,10 +120,12 @@ def test_voltage_reconstruction_too_short() -> None:
     ],
 )
 def test_closure(result: dict[str, float], expected: float) -> None:
+    """Closure is the components' share of the curve's area, and NaN without a curve or components."""
     np.testing.assert_equal(quality.closure(result), expected)
 
 
 def test_degrees_for() -> None:
+    """The baseline degrees swept are the defaults, the ones asked for, or none when the fit has no baseline."""
     assert quality.degrees_for(fitting.FitSpec([3.5])) == (1, 2, 3)
     assert quality.degrees_for(fitting.FitSpec([3.5]), degrees=[2]) == (2,)
     assert quality.degrees_for(fitting.FitSpec([3.5], baseline_degree=None)) == (None,)
@@ -148,6 +152,7 @@ def test_closure_interval_swept() -> None:
 
 
 def test_closure_interval_no_baseline() -> None:
+    """Without a baseline there is nothing to sweep, and the interval has no width."""
     spec = fitting.spec_for_profile([3.4, 3.8], "broad")
     result = quality.closure_interval(GRID, TWO_PEAKS, spec, degrees=[1, 2])
     assert list(result["by_degree"]) == [None]
@@ -157,6 +162,7 @@ def test_closure_interval_no_baseline() -> None:
 
 
 def test_closure_interval_unfittable() -> None:
+    """A curve that cannot be fitted at any degree has no interval."""
     result = quality.closure_interval(
         GRID[:3], TWO_PEAKS[:3], fitting.FitSpec([3.4, 3.8])
     )
@@ -166,6 +172,7 @@ def test_closure_interval_unfittable() -> None:
 
 
 def test_sample_half_cycles() -> None:
+    """The sample is spread evenly across the half-cycles, ends included, and takes them all when there are few."""
     keys = [(c, "Charge") for c in range(1, 101)]
     sample = quality.sample_half_cycles(keys, n=5)
     assert sample == [
@@ -212,6 +219,7 @@ def test_assess_closure_collapsed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_usable() -> None:
+    """A fit is usable when it succeeded and has a finite R squared."""
     assert quality._usable({"success": True, "r_squared": 0.5})
     assert not quality._usable({"success": True, "r_squared": float("nan")})
     assert not quality._usable({"success": False, "r_squared": 0.5})
@@ -287,6 +295,7 @@ def test_assess_resolvability_escalates(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_assess_resolvability_nothing() -> None:
+    """Without a reference half-cycle, or one that cannot be fitted, the verdict is unresolved and says why."""
     result = quality.assess_resolvability([], shoulder_fraction=0.5, verbose=False)
     assert result["verdict"] == quality.RESOLVABILITY_UNRESOLVED
     assert result["reason"] == "no reference half-cycle to assess"
@@ -351,6 +360,7 @@ def _flat(text: str) -> str:
 
 
 def test_describe_resolvability() -> None:
+    """The description gives the evidence, the verdict and the mechanism, with what each means."""
     text = _flat(quality.describe_resolvability(_verdict()))
     for expected in (
         "Are there peaks here to decompose?",
@@ -398,6 +408,7 @@ def test_describe_resolvability() -> None:
 def test_describe_resolvability_cases(
     changes: dict[str, object], expected: str
 ) -> None:
+    """Each other verdict, a fit without a baseline, and an escalated mechanism are described as such."""
     assert expected in _flat(quality.describe_resolvability(_verdict(**changes)))
 
 
@@ -493,6 +504,7 @@ def test_classify_mechanism(
     mechanism: str,
     said: str,
 ) -> None:
+    """The mechanism follows from the shoulders, the closure interval and the resolved features, and the reason says why."""
     call, reason = quality.classify_mechanism(
         shoulder_fraction, interval, n_primaries=n_primaries, n_components=n_components
     )
@@ -527,6 +539,7 @@ def test_reconcile_mechanisms(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_reconcile_mechanisms_agreeing() -> None:
+    """Replicates that agree keep their own calls; with nothing to reconcile, nothing is returned."""
     calls = {"a": _verdict(), "b": _verdict()}
     quality.reconcile_mechanisms(calls, {"a": "NMC", "b": "NMC"}, verbose=False)
     assert "mechanism_own" not in calls["a"]
@@ -558,6 +571,7 @@ DASH = quality._EN_DASH
 
 
 def test_describe_partition_determined() -> None:
+    """Closure across baseline degrees is described with its range, width, how many are determined and the verdict."""
     text = _flat(
         quality.describe_partition(
             [_interval(0.95, 0.97)] * 20 + [_interval(0.5, 0.9, collapsed=2)]
@@ -609,10 +623,12 @@ def test_describe_partition_determined() -> None:
 def test_describe_partition_cases(
     intervals: list[quality.ClosureInterval], expected: str
 ) -> None:
+    """Mixed, undetermined, runaway and unfittable closures are each described as such."""
     assert expected in _flat(quality.describe_partition(intervals))
 
 
 def test_describe_fidelity() -> None:
+    """Integral fidelity is described per step as a median, with what it means."""
     text = _flat(
         quality.describe_fidelity(
             {
@@ -650,10 +666,12 @@ def test_describe_fidelity() -> None:
 def test_describe_fidelity_cases(
     fidelity: dict[object, float] | None, expected: str
 ) -> None:
+    """Fidelity too low or too high says the areas are not capacities; no fidelity says it was not measurable."""
     assert expected in _flat(quality.describe_fidelity(fidelity))
 
 
 def test_describe_fidelity_limits() -> None:
+    """The floor can be set."""
     assert "below 0.99" in quality.describe_fidelity({(1, "Charge"): 0.98}, floor=0.99)
 
 
@@ -683,6 +701,7 @@ def _record(ape: float, rmse: float) -> quality.Reconstruction:
 
 
 def test_describe_reconstruction() -> None:
+    """The reconstruction is described with its bin widths, empty bins, charge and voltage errors, and what they mean."""
     text = _flat(
         quality.describe_reconstruction(
             [_record(0.5, 0.01), _record(1.5, 0.03)],
@@ -728,12 +747,14 @@ def test_describe_reconstruction() -> None:
 def test_describe_reconstruction_cautions(
     record: quality.Reconstruction, method: str, expected: str
 ) -> None:
+    """Lost charge or misplaced voltage each give their own caution, for the method in use."""
     assert expected in _flat(
         quality.describe_reconstruction([record], method=method, window=(3.0, 4.0))
     )
 
 
 def test_describe_reconstruction_edges() -> None:
+    """No reconstructions say so; one bin width says it is the same everywhere; without a window no share is given."""
     assert "not measured" in quality.describe_reconstruction(
         [], method="histogram", window=None
     )
