@@ -1,7 +1,11 @@
-"""Bit-for-bit parity of dQ/dV preprocessing with the 1.9.0.75 notebook.
+"""Parity of dQ/dV preprocessing with the 1.9.0.75 notebook.
 
 The notebook results in ``tests/resources/notebook/preprocess`` were produced by the notebook's own code; see the
 ``README.md`` there. Every half-cycle of the MNC111 test file is compared on both dQ/dV paths.
+
+The smoothed curves, and the reconstruction calculated from them, are compared to within ``ABSOLUTE_TOLERANCE`` because
+the BLAS/LAPACK routines behind the smoothing round differently from one CPU to another. Everything else is compared
+exactly.
 """
 
 from __future__ import annotations
@@ -138,7 +142,7 @@ def test_half_cycle_arrays(
     mnc111_signals: dict[str, dict[tuple[int, str], signal.HalfCycleSignal]],
     notebook_arrays: dict[str, dict[str, np.ndarray]],
 ) -> None:
-    """Every curve array is bit-for-bit identical to the notebook's."""
+    """Every curve array matches the notebook's to within ``ABSOLUTE_TOLERANCE``."""
     for (cycle, step), sig in mnc111_signals[method].items():
         expected = notebook_arrays[method][f"{cycle}|{step}|{field}"]
         np.testing.assert_allclose(
@@ -212,6 +216,11 @@ def test_preprocess_stage(
         result.reconstruction, expected_reconstruction, strict=True
     ):
         assert mine.keys() == theirs.keys() - {"key"}
-        matches = all(_same(float(value), theirs[name]) for name, value in mine.items())
-        assert matches, theirs["key"]
+        for name, value in mine.items():
+            assert float(value) == pytest.approx(
+                theirs[name],
+                rel=RELATIVE_TOLERANCE,
+                abs=ABSOLUTE_TOLERANCE,
+                nan_ok=True,
+            ), f"{theirs['key']} {name}"
     assert not result.trims
