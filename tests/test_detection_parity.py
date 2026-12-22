@@ -137,6 +137,7 @@ def test_inputs(name: str, cells: dict[str, Cell]) -> None:
 
 @pytest.mark.parametrize("name", CELLS)
 def test_detect_all(name: str, cells: dict[str, Cell]) -> None:
+    """The detected peaks, reference cycle and skipped half-cycles match the notebook's Cell 8."""
     cell = cells[name]
     spec = detect.detect_spec_for_profile(cell.preprocessed.profile)
     found = detect.detect_all(

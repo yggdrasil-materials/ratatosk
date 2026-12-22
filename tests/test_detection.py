@@ -86,6 +86,7 @@ def _cell(
 def test_operator_overrides_defaults(
     make_dataset: Callable[..., classes.Dataset],
 ) -> None:
+    """With the default parameters, or none, the operator has overridden nothing."""
     dataset = make_dataset([{"Cycle": 1}])
     assert not detection.operator_overrides(dataset)
     dataset.parameters = None
@@ -93,6 +94,7 @@ def test_operator_overrides_defaults(
 
 
 def test_operator_overrides_set(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """Each detection setting the operator changed is reported under the notebook's name for it."""
     dataset = make_dataset(
         [{"Cycle": 1}],
         peak=classes.Peak(min_distance_mv=12, min_width_mvv=2, prominence_fraction=0.1),
@@ -112,6 +114,7 @@ def test_operator_overrides_set(make_dataset: Callable[..., classes.Dataset]) ->
 
 
 def test_detect_spec() -> None:
+    """The specification is the profile's, with any overrides applied; the reference cycle is not part of it."""
     spec = detection.detect_spec({"class": "sharp"}, {})
     assert (
         spec.as_dict() == detect.detect_spec_for_profile({"class": "sharp"}).as_dict()
@@ -134,10 +137,12 @@ def test_detect_spec() -> None:
     ],
 )
 def test_reference_cycle(overrides: dict[str, object], expected: int | None) -> None:
+    """The reference cycle is the operator's, read as a whole number, or None when they did not choose one."""
     assert detection.reference_cycle(overrides) == expected
 
 
 def test_coulombic_efficiencies(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """Each cycle's CE is measured, leaving out cycles with a half-cycle that is not a measurement."""
     dataset, _preprocessed, checked = _cell(make_dataset)
     efficiency = detection.coulombic_efficiencies(dataset, checked.not_measurements)
     assert checked.not_measurements == {(8, "Discharge")}
@@ -150,6 +155,7 @@ def test_coulombic_efficiencies(make_dataset: Callable[..., classes.Dataset]) ->
 def test_run(
     make_dataset: Callable[..., classes.Dataset], caplog: pytest.LogCaptureFixture
 ) -> None:
+    """The stage detects every half-cycle with the profile's specification and chooses a reference cycle."""
     dataset, preprocessed, checked = _cell(make_dataset)
     result = detection.run(dataset, preprocessed, checked)
     found = result.detection
@@ -172,6 +178,7 @@ def test_run(
 def test_run_explicit_reference(
     make_dataset: Callable[..., classes.Dataset], caplog: pytest.LogCaptureFixture
 ) -> None:
+    """An explicit reference cycle is used and logged, and verbose off logs no detection summary."""
     dataset, preprocessed, checked = _cell(make_dataset)
     assert dataset.parameters is not None
     dataset.parameters.reference_cycle = 4

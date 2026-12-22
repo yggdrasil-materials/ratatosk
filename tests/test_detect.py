@@ -43,6 +43,7 @@ def _settling(
 
 
 def test_formation_end_settles() -> None:
+    """Formation ends at the first cycle from which the CE stays near its later median for the run, and the reason says so."""
     cycle, reason = detect.formation_end(_settling(30, 4))
     assert cycle == 4
     assert (
@@ -59,6 +60,7 @@ def test_formation_end_floor() -> None:
 
 
 def test_formation_end_too_few() -> None:
+    """With too few cycles carrying a CE there is no answer, and the reason says why."""
     assert detect.formation_end({1: 99.0, 2: 99.0}) == (
         None,
         "only 2 cycles with a coulombic efficiency — too few to say when formation ended",
@@ -66,6 +68,7 @@ def test_formation_end_too_few() -> None:
 
 
 def test_formation_end_ignores_non_finite() -> None:
+    """A missing CE is skipped rather than breaking the run, and no efficiencies at all gives no answer."""
     efficiency = _settling(30, 4)
     efficiency[2] = np.nan
     assert detect.formation_end(efficiency)[0] == 4
@@ -80,6 +83,7 @@ def test_formation_end_never_settles() -> None:
 
 
 def test_formation_end_ceiling() -> None:
+    """A CE that settles too late in the record is not taken as the end of formation."""
     cycle, reason = detect.formation_end(_settling(60, 30))
     assert cycle is None
     assert "at or below cycle 15" in reason
@@ -96,6 +100,7 @@ def test_formation_end_impossible_median_skipped() -> None:
 
 
 def test_formation_end_options() -> None:
+    """The tolerance, run length and minimum number of later cycles can each be set."""
     efficiency = _settling(30, 4, late=99.5) | {4: 99.3}
     assert detect.formation_end(efficiency)[0] == 5
     assert detect.formation_end(efficiency, tolerance_pp=0.5)[0] == 4
@@ -126,11 +131,13 @@ def test_local_noise_is_local() -> None:
 
 
 def test_local_noise_window_too_small_uses_whole_curve() -> None:
+    """A window too small to measure noise in falls back to the noise of the whole curve."""
     curve = np.random.default_rng(6).normal(0.0, 1.0, 50)
     assert detect.local_noise(curve, index=0, half=2) == detect.local_noise(curve)
 
 
 def test_local_noise_too_short() -> None:
+    """A curve too short to measure noise on gives NaN."""
     assert np.isnan(detect.local_noise(np.ones(6)))
 
 
@@ -147,6 +154,7 @@ def test_local_noise_too_short() -> None:
 def test_voltage_to_samples(
     span_mv: float, voltage: list[float], expected: int
 ) -> None:
+    """A span in mV converts to a whole number of samples on the curve's grid, at least one, whichever way it runs."""
     assert detect._voltage_to_samples(span_mv, voltage) == expected
 
 
@@ -202,6 +210,11 @@ VOLTAGE = np.linspace(3.0, 4.0, 1001)
 
 
 def test_ensure_curve_maximum_adds_missing_peak() -> None:
+    """
+    The curve's highest point is added as a peak when detection missed it.
+
+    It is measured like any other peak and appended in the order found, so deduplication renumbers it later.
+    """
     signal = _gaussians(VOLTAGE, (3.5, 10.0, 0.02), (3.8, 2.0, 0.02))
     peaks = _peak_table(
         {"voltage": 3.8, "height": 2.0, "prominence": 2.0, "peak_index": 800}
@@ -218,6 +231,7 @@ def test_ensure_curve_maximum_adds_missing_peak() -> None:
 
 
 def test_ensure_curve_maximum_into_empty_table() -> None:
+    """With no peaks at all, the curve's maximum becomes the only one."""
     signal = _gaussians(VOLTAGE, (3.5, 10.0, 0.02))
     out = detect._ensure_curve_maximum(
         pd.DataFrame(), VOLTAGE, signal, min_distance_mV=30.0
@@ -232,6 +246,7 @@ def test_ensure_curve_maximum_into_empty_table() -> None:
 
 
 def test_ensure_curve_maximum_already_present() -> None:
+    """A maximum already found, within the minimum separation, leaves the table as it is."""
     signal = _gaussians(VOLTAGE, (3.5, 10.0, 0.02))
     peaks = _peak_table(
         {"voltage": 3.51, "height": 9.0, "prominence": 9.0, "peak_index": 510}
@@ -275,6 +290,7 @@ def test_ensure_curve_maximum_corrects_shoulder() -> None:
     ],
 )
 def test_ensure_curve_maximum_unchanged(signal: np.ndarray | None) -> None:
+    """A maximum at the edge of the curve, or no usable curve, adds nothing."""
     peaks = _peak_table({"voltage": 3.2})
     assert (
         detect._ensure_curve_maximum(peaks, VOLTAGE, signal, min_distance_mV=30.0)
@@ -283,6 +299,7 @@ def test_ensure_curve_maximum_unchanged(signal: np.ndarray | None) -> None:
 
 
 def test_deduplicate_peaks_keeps_more_prominent() -> None:
+    """Of two peaks closer than the minimum separation, the more prominent one stays, and the rest are renumbered."""
     peaks = _peak_table(
         {"voltage": 3.51, "prominence": 5.0, "is_shoulder": True},
         {"voltage": 3.50, "prominence": 9.0},
@@ -316,6 +333,7 @@ def test_deduplicate_peaks_primary_separation() -> None:
 
 
 def test_deduplicate_peaks_shoulder_keeps_narrow_rule() -> None:
+    """A shoulder is only merged with a primary closer than the narrow shoulder separation, not the primary one."""
     peaks = _peak_table(
         {"voltage": 3.500, "prominence": 9.0},
         {"voltage": 3.524, "prominence": 1.0, "is_shoulder": True},
@@ -324,6 +342,7 @@ def test_deduplicate_peaks_shoulder_keeps_narrow_rule() -> None:
 
 
 def test_deduplicate_peaks_without_shoulder_column() -> None:
+    """A table without the shoulder column is deduplicated as if nothing were a shoulder."""
     peaks = _peak_table(
         {"voltage": 3.500, "prominence": 9.0}, {"voltage": 3.524, "prominence": 1.0}
     )
@@ -343,6 +362,7 @@ def test_deduplicate_peaks_scans_past_near_shoulder() -> None:
 
 
 def test_deduplicate_peaks_small_tables() -> None:
+    """A table of one peak, or none, is returned as it is."""
     single = _peak_table({"voltage": 3.5})
     assert detect._deduplicate_peaks(single) is single
     empty = pd.DataFrame()
@@ -368,12 +388,18 @@ def test_deduplicate_peaks_small_tables() -> None:
 def test_assess_truncation(
     centre_v: float, left_v: float, right_v: float, expected: tuple[bool, bool]
 ) -> None:
+    """
+    A peak at the edge of the window is truncated: usable when enough of it is inside, missing when most of it is not.
+
+    Without a reference half-width it cannot be judged usable.
+    """
     assert (
         detect._assess_truncation(centre_v, left_v, right_v, 3.0, 4.0, 0.6) == expected
     )
 
 
 def test_assess_truncation_edge_tolerance() -> None:
+    """The distance from the edge that counts as touching it can be set."""
     assert detect._assess_truncation(3.5, 3.45, 3.97, 3.0, 4.0, 0.6) == (False, False)
     assert detect._assess_truncation(
         3.5, 3.45, 3.97, 3.0, 4.0, 0.6, edge_tol_v=0.05
@@ -398,10 +424,12 @@ def test_shoulder_sigma_gaussian() -> None:
     ],
 )
 def test_shoulder_sigma_unmeasurable(neg_d2: list[float], i: int) -> None:
+    """A shoulder whose curvature lobe runs off the curve, or has no lobe, has no measurable width."""
     assert np.isnan(detect._shoulder_sigma(neg_d2, i))
 
 
 def test_shoulder_sigma_single_sample_lobe() -> None:
+    """A one-sample lobe gives the smallest width."""
     assert detect._shoulder_sigma([-1.0, 1.0, -1.0], 1) == 1.0
 
 
@@ -414,6 +442,7 @@ def test_shoulder_sigma_single_sample_lobe() -> None:
     ],
 )
 def test_d2_window_from_width(sigma: float, expected: int) -> None:
+    """The second-derivative window is half the narrowest peak's FWHM, made odd and kept within its limits."""
     samples = np.arange(1001, dtype=float)
     signal = np.exp(-0.5 * ((samples - 500) / sigma) ** 2)
     assert detect._d2_window(signal, [500], samples.size) == expected
@@ -430,6 +459,7 @@ def test_d2_window_from_width(sigma: float, expected: int) -> None:
     ],
 )
 def test_d2_window_fallback(peak_indices: list[Any], n: int, expected: int) -> None:
+    """Without a usable peak the window falls back to a fifth of the curve, made odd, within its limits."""
     signal = np.exp(-0.5 * ((np.arange(1001.0) - 500) / 15.0) ** 2)
     assert detect._d2_window(signal, peak_indices, n) == expected
 
@@ -454,6 +484,7 @@ def test_flank_shoulders_not_in_valley() -> None:
 
 
 def test_flank_shoulders_gates() -> None:
+    """A flank shoulder must be tall enough, inside the voltage limits, and curved enough to count."""
     signal = _gaussians(FLANK_VOLTAGE, (3.5, 10.0, 0.04), (3.6, 3.0, 0.02))
     assert not detect._flank_shoulders(
         FLANK_VOLTAGE, signal, [250], height_fraction=0.9
@@ -487,6 +518,7 @@ def test_flank_shoulders_parent_not_a_feature() -> None:
     ],
 )
 def test_flank_shoulders_none(voltage: np.ndarray, peaks: list[int]) -> None:
+    """A curve too short, or without primary peaks, has no flank shoulders."""
     signal = _gaussians(voltage, (3.5, 10.0, 0.1))
     assert not detect._flank_shoulders(voltage, signal, peaks)
 
@@ -541,6 +573,7 @@ PEAK_COLUMNS = [
 
 
 def test_detect_peaks_single_two_peaks() -> None:
+    """Two separate peaks are found at their centres and widths, numbered in voltage order, with no flags set."""
     dqdv = _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.03), (3.7, 5.0, 0.03))
     peaks = detect.detect_peaks_single(FLANK_VOLTAGE, dqdv)
     assert list(peaks.columns) == PEAK_COLUMNS
@@ -564,6 +597,11 @@ def test_detect_peaks_single_orientation() -> None:
 
 
 def test_detect_peaks_single_shoulder() -> None:
+    """
+    A shoulder on a larger peak's flank is found from the second derivative and flagged as one.
+
+    Its prominence is an estimate and its width is measured; with shoulder detection off it is not reported.
+    """
     dqdv = _gaussians(FLANK_VOLTAGE, (3.5, 10.0, 0.04), (3.6, 3.0, 0.02))
     peaks = detect.detect_peaks_single(FLANK_VOLTAGE, dqdv)
     shoulders = peaks[peaks["is_shoulder"]]
@@ -588,6 +626,7 @@ def test_detect_peaks_single_truncated() -> None:
 
 
 def test_detect_peaks_single_nan_safe() -> None:
+    """A missing point in the curve does not stop the peaks around it being found."""
     dqdv = _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.03), (3.7, 5.0, 0.03))
     dqdv[10] = np.nan
     assert detect.detect_peaks_single(FLANK_VOLTAGE, dqdv)[
@@ -605,6 +644,7 @@ def test_detect_peaks_single_rescues_curve_maximum() -> None:
 
 
 def test_detect_peaks_single_capped() -> None:
+    """No more than the maximum number of peaks is reported, the most prominent kept and flagged as capped."""
     centres = [3.05 + 0.06 * k for k in range(15)]
     dqdv = _gaussians(
         FLANK_VOLTAGE, *[(c, 5.0 + k, 0.01) for k, c in enumerate(centres)]
@@ -637,16 +677,19 @@ def test_detect_peaks_single_noise_floor() -> None:
     ],
 )
 def test_detect_peaks_single_empty(voltage: np.ndarray, dqdv: np.ndarray) -> None:
+    """A curve too short or flat has no peaks."""
     assert detect.detect_peaks_single(voltage, dqdv).empty
 
 
 def test_detect_peaks_single_all_nan() -> None:
+    """A curve of only NaN has no peaks."""
     dqdv = np.full(FLANK_VOLTAGE.size, np.nan)
     with pytest.warns(RuntimeWarning, match="All-NaN slice"):
         assert detect.detect_peaks_single(FLANK_VOLTAGE, dqdv).empty
 
 
 def test_detect_spec_defaults_and_coercion() -> None:
+    """A specification fills in its defaults and stores numbers as floats and switches as booleans."""
     spec = detect.DetectSpec(min_distance_mV=12, shoulder_detection=False)
     assert spec.min_distance_mV == 12.0
     assert isinstance(spec.min_distance_mV, float)
@@ -657,6 +700,7 @@ def test_detect_spec_defaults_and_coercion() -> None:
 
 
 def test_detect_spec_replace() -> None:
+    """Replacing a setting makes a new specification, leaves the original alone, and rejects unknown names."""
     spec = detect.DetectSpec()
     changed = spec.replace(min_width_mV=2)
     assert changed.min_width_mV == 2.0
@@ -667,6 +711,7 @@ def test_detect_spec_replace() -> None:
 
 
 def test_detect_spec_repr() -> None:
+    """The representation names the settings that matter, in their usual units."""
     assert repr(
         detect.DetectSpec(min_distance_mV=30, truncation_visible_fraction=0.6)
     ) == ("DetectSpec(prom=0.05, dist=30 mV, shoulders=True, visible>=60%)")
@@ -713,6 +758,7 @@ def _detection() -> detect.Detection:
 
 
 def test_detection_counts() -> None:
+    """The peak count per cycle is reported for each step, and is empty for a step that was not detected."""
     detection = _detection()
     assert detection.counts("Charge").tolist() == [1, 2, 1]
     assert detection.counts("Discharge").tolist() == [0]
@@ -720,12 +766,14 @@ def test_detection_counts() -> None:
 
 
 def test_detection_reference_voltages() -> None:
+    """The reference voltages are those of the reference cycle's peaks for the step."""
     detection = _detection()
     assert detection.reference_voltages("Charge").tolist() == pytest.approx([3.7, 3.8])
     assert detection.reference_voltages("Discharge").size == 0
 
 
 def test_detection_summary() -> None:
+    """The summary names the reference cycle and why, its peaks with their marks, the count per step, and any warnings."""
     lines = _detection().summary().splitlines()
     assert lines[0].split() == ["reference", "cycle", "2"]
     assert lines[1].strip() == "CE settled"
@@ -741,6 +789,7 @@ def test_detection_summary() -> None:
 
 
 def test_detection_defaults() -> None:
+    """A new detection uses the default reference cycle and has no peaks or specification."""
     detection = detect.Detection(name="empty")
     assert detection.reference_cycle == detect.DEFAULT_REFERENCE_CYCLE
     assert not detection.peaks
@@ -804,6 +853,7 @@ STABLE = _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.03), (3.7, 5.0, 0.03))
 
 
 def test_phase_stable_keeps_what_stays() -> None:
+    """Peaks found again at every phase offset are stable."""
     sig = _half_cycle(STABLE, dict.fromkeys(detect.PHASE_FRACTIONS, STABLE))
     peaks = detect.detect_peaks_single(FLANK_VOLTAGE, STABLE)
     assert detect.phase_stable(sig, peaks, detect.DetectSpec()).tolist() == [True, True]
@@ -831,6 +881,7 @@ def test_phase_stable_drops_what_moves() -> None:
 
 
 def test_phase_stable_vanishing_candidate() -> None:
+    """A peak that disappears when the bins are shifted is not stable."""
     lone = _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.03))
     sig = _half_cycle(STABLE, dict.fromkeys(detect.PHASE_FRACTIONS, lone))
     peaks = detect.detect_peaks_single(FLANK_VOLTAGE, STABLE)
@@ -859,6 +910,8 @@ def test_phase_stable_cannot_judge() -> None:
 
 
 def test_phase_stable_rebuild_fails() -> None:
+    """When the curve cannot be rebuilt at another phase, every peak is kept."""
+
     def _fail(_frac: float) -> tuple[np.ndarray, np.ndarray]:
         """
         Fail to rebuild, as an empty half-cycle does.
@@ -889,6 +942,7 @@ def test_phase_stable_rebuild_fails() -> None:
 
 
 def test_detect_half_cycle() -> None:
+    """A half-cycle's peaks are those that survive the phase test, renumbered, and the number dropped is recorded."""
     moved = _gaussians(FLANK_VOLTAGE, (3.3, 10.0, 0.03), (3.8, 5.0, 0.03))
     sig = _half_cycle(STABLE, dict.fromkeys(detect.PHASE_FRACTIONS, moved))
     peaks = detect.detect_half_cycle(sig)
@@ -901,6 +955,7 @@ def test_detect_half_cycle() -> None:
 
 
 def test_detect_half_cycle_no_curve() -> None:
+    """A half-cycle without a curve, or with a flat one, has no peaks."""
     assert detect.detect_half_cycle(
         HalfCycleSignal(cycle=1, step="Charge", direction=1.0)
     ).empty
@@ -931,6 +986,7 @@ def _bands(unsound: set[int]) -> Callable[[int, str], str]:
 
 
 def test_choose_reference_cycle_no_cycles() -> None:
+    """Without any cycles the default is returned and marked bad."""
     assert detect.choose_reference_cycle([], bool) == (
         2,
         "no cycles available",
@@ -939,6 +995,11 @@ def test_choose_reference_cycle_no_cycles() -> None:
 
 
 def test_choose_reference_cycle_unchecked() -> None:
+    """
+    Without an integrity check the default cycle, or the first cycle after it present, is used with a warning.
+
+    Turning the automatic choice off gives the same warning.
+    """
     assert detect.choose_reference_cycle(CYCLES, bool) == (
         2,
         "default (no integrity check available)",
@@ -963,6 +1024,7 @@ def test_choose_reference_cycle_unchecked() -> None:
 
 
 def test_choose_reference_cycle_default_sound() -> None:
+    """The default cycle is used when it passes the integrity check."""
     assert detect.choose_reference_cycle(CYCLES, bool, integrity=_bands(set())) == (
         2,
         "default, and it passes the integrity check",
@@ -971,6 +1033,7 @@ def test_choose_reference_cycle_default_sound() -> None:
 
 
 def test_choose_reference_cycle_first_sound_above() -> None:
+    """When the default fails the integrity check, the first cycle above it that passes is used."""
     assert detect.choose_reference_cycle(CYCLES, bool, integrity=_bands({2, 3})) == (
         4,
         "cycle 2 failed the integrity check; 4 is the first at or above it that passes",
@@ -979,6 +1042,7 @@ def test_choose_reference_cycle_first_sound_above() -> None:
 
 
 def test_choose_reference_cycle_formation_end() -> None:
+    """The end of formation is the reference, or the first sound cycle after it when it failed the integrity check."""
     efficiency = _settling(30, 5)
     cycle, reason, severity = detect.choose_reference_cycle(
         CYCLES, bool, integrity=_bands(set()), efficiency=efficiency
@@ -996,6 +1060,7 @@ def test_choose_reference_cycle_formation_end() -> None:
 
 
 def test_choose_reference_cycle_settled_before_default() -> None:
+    """A CE that settled before the default cycle does not move the reference below it."""
     reason = detect.choose_reference_cycle(
         CYCLES, bool, integrity=_bands(set()), efficiency=_settling(30, 1)
     )[1]
@@ -1006,6 +1071,11 @@ def test_choose_reference_cycle_settled_before_default() -> None:
 
 
 def test_choose_reference_cycle_formation_not_measured() -> None:
+    """
+    When the end of formation cannot be measured, the fallback cycle is used with a warning.
+
+    A record too short to reach it uses its latest sound cycle instead.
+    """
     efficiency = {c: 99.0 + (c % 2) for c in CYCLES}
     cycle, reason, severity = detect.choose_reference_cycle(
         CYCLES, bool, integrity=_bands(set()), efficiency=efficiency
@@ -1025,6 +1095,7 @@ def test_choose_reference_cycle_formation_not_measured() -> None:
 
 
 def test_choose_reference_cycle_below_start() -> None:
+    """When no cycle from the default on passes, an earlier one that does is used with a warning."""
     assert detect.choose_reference_cycle(
         CYCLES, bool, integrity=_bands(set(CYCLES) - {1})
     ) == (
@@ -1035,6 +1106,7 @@ def test_choose_reference_cycle_below_start() -> None:
 
 
 def test_choose_reference_cycle_nothing_sound() -> None:
+    """When no cycle passes the integrity check, the default is used unchecked and marked bad."""
     assert detect.choose_reference_cycle(
         CYCLES, bool, integrity=_bands(set(CYCLES))
     ) == (
@@ -1098,12 +1170,14 @@ def test_choose_reference_cycle_judges_existing_half_cycles() -> None:
 def test_detect_spec_for_profile(
     profile: dict[str, str] | str, min_width_mv: float
 ) -> None:
+    """The minimum peak width follows the profile's sharpness, given as a mapping or a class name."""
     spec = detect.detect_spec_for_profile(profile)
     assert spec.min_width_mV == min_width_mv
     assert spec.min_distance_mV == 30.0
 
 
 def test_detect_spec_for_profile_overrides() -> None:
+    """Settings given explicitly replace the profile's; None leaves the default."""
     spec = detect.detect_spec_for_profile(
         "sharp", min_width_mV=7, min_distance_mV=None, prominence_fraction=0.1
     )
@@ -1166,6 +1240,7 @@ def _recurring_run(n: int = 10) -> dict[tuple[int, str], HalfCycleSignal]:
 
 
 def test_recurrent_maxima() -> None:
+    """Maxima that recur at the same voltage across half-cycles are found, with how often and how much of the curve they carry."""
     result = detect.recurrent_maxima(_recurring_run())
     assert set(result) == {"Charge"}
     charge = result["Charge"]
@@ -1180,6 +1255,7 @@ def test_recurrent_maxima() -> None:
 
 
 def test_recurrent_maxima_thresholds() -> None:
+    """Lower occupancy and share thresholds admit rarer, smaller features; switched off, nothing is measured."""
     run = _recurring_run()
     loose = detect.recurrent_maxima(run, min_occupancy=0.3, min_share=0.05)["Charge"][
         "features"
@@ -1189,6 +1265,7 @@ def test_recurrent_maxima_thresholds() -> None:
 
 
 def test_recurrent_maxima_declines_dense_curves() -> None:
+    """A curve with too many maxima per half-cycle is declined, and the reason says why."""
     result = detect.recurrent_maxima(_recurring_run(), max_density=2.0)["Charge"]
     assert not result["features"]
     assert result["declined"] == (
@@ -1225,6 +1302,7 @@ def test_recurrent_maxima_close_clusters_merge() -> None:
 
 
 def test_recurrent_maxima_nothing_to_measure() -> None:
+    """Flat curves, or none, give nothing."""
     flat = _signals({(c, "Charge"): np.zeros(FLANK_VOLTAGE.size) for c in range(1, 4)})
     assert not detect.recurrent_maxima(flat)
     assert not detect.recurrent_maxima({})
@@ -1274,6 +1352,11 @@ RECURRENT: dict[str, detect.Recurrence] = {
 
 
 def test_add_recurrent_seeds() -> None:
+    """
+    A recurrent feature missing from a half-cycle's peaks is added there as a seed, flagged as recurrent.
+
+    A half-cycle that already has it, or whose curve is too small there, is left alone.
+    """
     peaks, signals = _seeding_case()
     assert detect.add_recurrent_seeds(peaks, signals, RECURRENT) == 1
     seeded = peaks[(2, "Charge")]
@@ -1290,6 +1373,7 @@ def test_add_recurrent_seeds() -> None:
 
 
 def test_add_recurrent_seeds_tolerances() -> None:
+    """The matching tolerance, share tolerance and minimum separation decide which seeds are added."""
     peaks, signals = _seeding_case()
     assert detect.add_recurrent_seeds(peaks, signals, RECURRENT, tolerance_mV=2.0) == 0
     peaks, signals = _seeding_case()
@@ -1366,6 +1450,11 @@ def _gap_case() -> tuple[Peaks, dict[str, pd.DataFrame]]:
 
 
 def test_infer_missing_seeds() -> None:
+    """
+    A reference peak missing from a half-cycle between cycles that have it is inferred from its neighbour.
+
+    The seed carries the neighbour's cycle and shape, and is flagged as inferred.
+    """
     peaks, reference = _gap_case()
     assert detect.infer_missing_seeds(peaks, reference) == (1, 0)
     gap = peaks[(3, "Charge")]
@@ -1410,6 +1499,11 @@ def test_infer_missing_seeds_one_peak_one_reference() -> None:
 
 
 def test_infer_missing_seeds_nothing_to_do() -> None:
+    """
+    Switched off, without reference peaks, or for a peak never seen nearby, nothing is inferred.
+
+    A tighter tolerance turns drifted peaks into gaps too.
+    """
     peaks, reference = _gap_case()
     assert detect.infer_missing_seeds(peaks, reference, enabled=False) == (0, 0)
     assert "is_inferred" not in peaks[(1, "Charge")].columns
@@ -1422,6 +1516,7 @@ def test_infer_missing_seeds_nothing_to_do() -> None:
 
 
 def test_normalise_flags() -> None:
+    """The flag columns become booleans, a missing flag read as unset."""
     table = _peak_table({"voltage": 3.3}, {"voltage": 3.4})
     table["is_inferred"] = [np.nan, True]
     table["is_recurrent"] = [True, np.nan]
@@ -1461,6 +1556,11 @@ def _run(n: int = 6) -> Signals:
 
 
 def test_detect_all(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    Every half-cycle is detected, gaps are filled, the reference cycle is chosen and the result is logged.
+
+    A half-cycle that ended early is skipped with its reason.
+    """
     detection = detect.detect_all(_run(), name="cell")
     assert detection.name == "cell"
     assert detection.reference_cycle == 2
@@ -1476,17 +1576,20 @@ def test_detect_all(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_detect_all_quiet(caplog: pytest.LogCaptureFixture) -> None:
+    """With verbose off, nothing is logged."""
     detect.detect_all(_run(), verbose=False)
     assert "peak detection" not in caplog.text
 
 
 def test_detect_all_chooses_with_integrity() -> None:
+    """The integrity check moves the reference off a cycle that failed it."""
     detection = detect.detect_all(_run(), integrity=_bands({2}), verbose=False)
     assert detection.reference_cycle == 3
     assert detection.reference_severity == detect.REF_OK
 
 
 def test_detect_all_explicit_reference(caplog: pytest.LogCaptureFixture) -> None:
+    """An explicit reference cycle is used even when it failed the integrity check, which is marked and logged."""
     detection = detect.detect_all(
         _run(), name="cell", reference_cycle=5, integrity=_bands({5})
     )
@@ -1566,6 +1669,7 @@ def _has_charge(_cycle: int, step: str) -> bool:
 def test_explicit_reference(
     ref: int, unsound: set[int] | None, expected: tuple[int, str, str]
 ) -> None:
+    """An explicit reference is used as given, moved to the nearest cycle present, and marked by its integrity band."""
     integrity = None if unsound is None else _bands(unsound)
     assert (
         detect._explicit_reference(ref, [1, 2, 3, 6], _has_charge, integrity)
@@ -1606,6 +1710,7 @@ def test_explicit_reference_unassessed() -> None:
 
 
 def test_half_cycle_windows() -> None:
+    """Each half-cycle's voltage window comes from its curve; a half-cycle without one has none."""
     signals = _run()
     windows = detect._half_cycle_windows(signals)
     assert windows[(1, "Charge")] == (3.0, 4.0)
@@ -1613,6 +1718,7 @@ def test_half_cycle_windows() -> None:
 
 
 def test_log_recurrence(caplog: pytest.LogCaptureFixture) -> None:
+    """Each step's recurrent features, or why they were not measured, and the seeds added are logged."""
     declined: detect.Recurrence = {
         "features": [],
         "density": 40.0,
