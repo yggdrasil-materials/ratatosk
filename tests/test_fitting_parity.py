@@ -4,7 +4,13 @@ The notebook results in ``tests/resources/notebook/fitting`` were produced by th
 ``README.md`` there. Checked for each test file: the resolvability verdict of the reference cycle, the dataset's band
 regions, the calibrated peak shape, the fit specification of every half-cycle, and every fit result, field by field,
 from ``peak_fitting.run`` called as the pipeline calls it.
-P3 fits 430 half-cycles and takes about ten minutes, so it runs only with the ``e2e`` marker.
+
+Every test here runs only with the ``e2e`` marker. The fits are reproduced exactly only on a machine whose arithmetic
+matches the one the notebook results were made on (see the ``README.md``): the optimiser amplifies last-bit
+differences in its input, so on another CPU, BLAS kernel or set of NumPy SIMD loops a half-cycle can converge to a
+different set of components. No tolerance absorbs that, so CI, which runs on several kinds of machine, leaves these out.
+Numbers are compared as ``parity`` compares them, so the rounding noise that does not change a fit is not a failure.
+P3 fits 430 half-cycles and takes about ten minutes.
 """
 
 from __future__ import annotations
@@ -17,6 +23,7 @@ from typing import Any, NamedTuple
 import numpy as np
 import pandas as pd
 import pytest
+from parity import assert_close
 
 from ratatosk import (
     classes,
@@ -35,7 +42,9 @@ CELLS = {
     "mnc111": (XLS / "JQ_MNC111_3-4.5V_0.1C_B_08052026.xlsx", 278.0),
     "p3": (XLS / "JQ-P3-NaNiMnO2-35_-2-4.2V-0.1C-A-20062025.xlsx", 160.0),
 }
-PARAMS = [pytest.param("mnc111"), pytest.param("p3", marks=pytest.mark.e2e)]
+PARAMS = list(CELLS)
+
+pytestmark = pytest.mark.e2e
 
 
 def _plain(value: Any) -> Any:
@@ -187,27 +196,32 @@ def _notebook(name: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
 @pytest.mark.parametrize("name", PARAMS)
 def test_resolvability(name: str, fitted: dict[str, Fitted]) -> None:
-    assert _get(fitted, name).resolvability == _notebook(name)[0]["resolvability"]
+    """The resolvability verdict on the reference cycle matches the notebook's Cell 9."""
+    assert_close(_get(fitted, name).resolvability, _notebook(name)[0]["resolvability"])
 
 
 @pytest.mark.parametrize("name", PARAMS)
 def test_band_set(name: str, fitted: dict[str, Fitted]) -> None:
-    assert _get(fitted, name).band_set == _notebook(name)[0]["band_sets"]
+    """The band regions found for each step match the notebook's."""
+    assert_close(_get(fitted, name).band_set, _notebook(name)[0]["band_sets"])
 
 
 @pytest.mark.parametrize("name", PARAMS)
 def test_shape(name: str, fitted: dict[str, Fitted]) -> None:
-    assert _get(fitted, name).shape == _notebook(name)[0]["shape"]
+    """The calibrated peak shape matches the notebook's."""
+    assert_close(_get(fitted, name).shape, _notebook(name)[0]["shape"])
 
 
 @pytest.mark.parametrize("name", PARAMS)
 def test_specs(name: str, fitted: dict[str, Fitted]) -> None:
-    assert _get(fitted, name).specs == _notebook(name)[0]["specs"]
+    """Every half-cycle's fit specification matches the notebook's."""
+    assert_close(_get(fitted, name).specs, _notebook(name)[0]["specs"])
 
 
 @pytest.mark.parametrize("name", PARAMS)
 def test_fit_results(name: str, fitted: dict[str, Fitted]) -> None:
+    """Every half-cycle's fit, in the same order, matches the notebook's."""
     ours, theirs = _get(fitted, name).results, _notebook(name)[1]
     assert [r["key"] for r in ours] == [r["key"] for r in theirs]
     for mine, notebook in zip(ours, theirs, strict=True):
-        assert mine == notebook, mine["key"]
+        assert_close(mine, notebook, str(mine["key"]))
