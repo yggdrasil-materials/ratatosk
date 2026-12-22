@@ -10,8 +10,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from pydantic_settings.sources import InitSettingsSource
 
 import numpy as np
@@ -740,27 +738,21 @@ class Dataset(BaseModel):
         default_factory=Parameters,
         title="User specified parameters, if not specified defaults are loaded.",
     )
-    # Add cleaning functions as private attributes
-    _clean_fn: Callable = PrivateAttr()
-    _half_cycles_fn: Callable = PrivateAttr()
-    _extract_cycle_step_fn: Callable = PrivateAttr()
-    _half_cycle_keys_fn: Callable = PrivateAttr()
-    _step_direction_fn: Callable = PrivateAttr()
-    _capacity_fn: Callable = PrivateAttr()
-    _record_spacing_mv_fn: Callable = PrivateAttr()
-    _half_cycle_cache: dict[tuple[int, str], pd.DataFrame] | None = PrivateAttr(
-        default=None
+    # The half-cycles of `clean_df`, split once; read through the accessor methods.
+    _half_cycle_cache: dict[tuple[int, str], pd.DataFrame] = PrivateAttr(
+        default_factory=dict
     )
 
     _required_cols = ("Voltage", "Cycle", "Step", "dQ/dV")
 
     def model_post_init(self, context, /) -> None:  # noqa: ARG002
         """
-        Derive attributes from the data and bind the processing functions to this dataset.
+        Derive attributes from the data.
 
-        The checksum, cleaned dataframe and half-cycle mapping are calculated once. The private attributes (`_clean_fn`,
-        `_half_cycles_fn`, `_extract_cycle_step_fn`, ...) are thin wrappers that call the module-level dataframe-based
-        functions with this dataset's data, so those functions can also be used and tested on plain dataframes.
+        The checksum, cleaned dataframe and half-cycle mapping are calculated once. The accessor methods
+        (`half_cycles`, `half_cycle`, `half_cycle_keys`, `step_direction`, `capacity`, `record_spacing_mv`) call the
+        module-level dataframe-based functions with this dataset's data, so those functions can also be used and tested
+        on plain dataframes.
 
         Parameters
         ----------
@@ -770,22 +762,6 @@ class Dataset(BaseModel):
         self.source_sha256 = file_sha256(self.source_path)
         self.clean_df = clean(df=self.df, required_cols=self._required_cols)
         self._half_cycle_cache = half_cycles(self.clean_df)
-        # Thin wrappers binding this dataset's data to the dataframe-based functions.
-        self._clean_fn = lambda: self.clean_df
-        self._half_cycles_fn = lambda: self._half_cycle_cache
-        self._extract_cycle_step_fn = lambda cycle, step: extract_cycle_step(
-            self._half_cycle_cache, cycle, step, columns=self.clean_df.columns
-        )
-        self._half_cycle_keys_fn = lambda: half_cycle_keys(self._half_cycle_cache)
-        self._step_direction_fn = lambda cycle, step: step_direction(
-            self._extract_cycle_step_fn(cycle, step), step, self.labels_swapped
-        )
-        self._capacity_fn = lambda cycle, step: capacity(
-            self._extract_cycle_step_fn(cycle, step), step
-        )
-        self._record_spacing_mv_fn = lambda step=None: record_spacing_mv(
-            self._half_cycle_cache, step
-        )
         logger.info(f"[{self.name}] Dataset cleaned.")
         self.theoretical_capacity = self.parameters.theoretical_capacity
         self.theoretical_charge = self.parameters.theoretical_charge
@@ -793,6 +769,104 @@ class Dataset(BaseModel):
         self.voltage.limit_lower_v_from_file = self.meta.get("voltage_lower_V")
         self.voltage.limit_upper_v_from_file = self.meta.get("voltage_upper_V")
         self.cycle_count = self.meta.get("cycle_count")
+
+    def half_cycles(self) -> dict[tuple[int, str], pd.DataFrame]:
+        """
+        Get every half-cycle's cleaned records.
+
+        Returns
+        -------
+        dict[tuple[int, str], pd.DataFrame]
+            Records keyed by ``(cycle, step)``, each in acquisition order; from `half_cycles`.
+        """
+        return self._half_cycle_cache
+
+    def half_cycle(self, cycle: int, step: str) -> pd.DataFrame:
+        """
+        Get one half-cycle's cleaned records.
+
+        Parameters
+        ----------
+        cycle : int
+            Cycle number.
+        step : str
+            Step label, such as ``"Charge"`` or ``"Discharge"``.
+
+        Returns
+        -------
+        pd.DataFrame
+            The half-cycle's records in acquisition order, or an empty dataframe with the cleaned columns if the dataset
+            has no such half-cycle; from `extract_cycle_step`.
+        """
+        columns = self.clean_df.columns if self.clean_df is not None else None
+        return extract_cycle_step(self._half_cycle_cache, cycle, step, columns=columns)
+
+    def step_direction(self, cycle: int, step: str) -> float:
+        """
+        Determine whether the voltage rises or falls during one half-cycle.
+
+        MEASURED from the half-cycle's own voltages, never read off the step label, which on an anode with swapped labels
+        is the opposite of the direction of travel; the label is used only when the net change is too small to resolve.
+
+        Parameters
+        ----------
+        cycle : int
+            Cycle number.
+        step : str
+            Step label.
+
+        Returns
+        -------
+        float
+            ``1.0`` if the voltage rises, ``-1.0`` if it falls; from `step_direction`.
+        """
+        return step_direction(self.half_cycle(cycle, step), step, self.labels_swapped)
+
+    def capacity(self, cycle: int, step: str) -> float:
+        """
+        Calculate the charge passed during one half-cycle, from the cycler's own counter.
+
+        Parameters
+        ----------
+        cycle : int
+            Cycle number.
+        step : str
+            Step label; a label beginning with ``"c"`` reads ``Charge_Capacity``, any other ``Discharge_Capacity``.
+
+        Returns
+        -------
+        float
+            Capacity in mAh/g, or NaN if the column is absent or has fewer than two finite values; from `capacity`.
+        """
+        return capacity(self.half_cycle(cycle, step), step)
+
+    def record_spacing_mv(self, step: str | None = None) -> dict[str, float]:
+        """
+        Summarise the voltage spacing between consecutive records.
+
+        Parameters
+        ----------
+        step : str | None
+            Include only half-cycles with this step label; all steps when None.
+
+        Returns
+        -------
+        dict[str, float]
+            ``median_mV``, ``min_mV`` and ``duplicate_fraction``, NaN where no half-cycle qualifies; from
+            `record_spacing_mv`.
+        """
+        return record_spacing_mv(self._half_cycle_cache, step)
+
+    def half_cycle_keys(self) -> list[tuple[int, str]]:
+        """
+        List the half-cycles in the dataset.
+
+        Returns
+        -------
+        list[tuple[int, str]]
+            ``(cycle, step)`` of every half-cycle, from `half_cycle_keys`.
+        """
+        return half_cycle_keys(self._half_cycle_cache)
 
     @field_validator("composition")
     @classmethod

@@ -248,8 +248,7 @@ def half_cycle_signals(
     dict[tuple[int, str], signal.HalfCycleSignal]
         One signal per half-cycle, keyed by ``(cycle, step)`` in the dataset's order.
     """
-    # pylint: disable-next=protected-access
-    keys = list(dataset._half_cycle_keys_fn())
+    keys = list(dataset.half_cycle_keys())
     return {
         (cycle, step): signal.half_cycle_report(
             dataset, cycle, step, params, window=window
@@ -280,9 +279,7 @@ def voltage_reconstructions(
     for (cycle, step), sig in signals.items():
         if not sig.voltage.size:
             continue
-        # Dataset exposes its half-cycle frames only as a private bound function.
-        # pylint: disable-next=protected-access
-        half_cycle = dataset._extract_cycle_step_fn(cycle, step)
+        half_cycle = dataset.half_cycle(cycle, step)
         q_col = (
             "Charge_Capacity"
             if str(step).lower().startswith("c")

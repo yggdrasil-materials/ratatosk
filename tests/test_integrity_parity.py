@@ -55,7 +55,7 @@ def fixture_cells() -> dict[str, Cell]:
         )
         params["dqdv_method"] = "histogram"
         window = signal.voltage_window(dataset)
-        keys = dataset._half_cycle_keys_fn()  # pylint: disable=protected-access
+        keys = dataset.half_cycle_keys()
         signals = {
             k: signal.half_cycle_report(dataset, k[0], k[1], params, window=window)
             for k in keys

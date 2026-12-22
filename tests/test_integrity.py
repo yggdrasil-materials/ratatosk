@@ -77,7 +77,7 @@ def _cell(
     params["dqdv_method"] = "histogram"
     signals = {
         key: signal.half_cycle_report(dataset, key[0], key[1], params, window=window)
-        for key in dataset._half_cycle_keys_fn()
+        for key in dataset.half_cycle_keys()
     }
     return dataset, signals, window
 

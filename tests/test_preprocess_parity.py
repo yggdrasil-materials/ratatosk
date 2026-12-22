@@ -73,7 +73,7 @@ def fixture_mnc111_signals(
                 {**auto, "dqdv_method": method},
                 window=window,
             )
-            for key in mnc111_dataset._half_cycle_keys_fn()  # pylint: disable=protected-access
+            for key in mnc111_dataset.half_cycle_keys()
         }
         for method in METHODS
     }
