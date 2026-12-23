@@ -68,7 +68,7 @@ def _enable_windows_vt():
         k = ctypes.windll.kernel32
         for handle in (-11, -12):  # stdout, stderr
             h = k.GetStdHandle(handle)
-            mode = ctypes.c_uint32()
+            mode = ctypes.c_uint32(0)
             if not k.GetConsoleMode(h, ctypes.byref(mode)):
                 continue
             k.SetConsoleMode(h, mode.value | 0x0004)  # VIRTUAL_TERMINAL

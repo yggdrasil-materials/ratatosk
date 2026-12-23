@@ -45,6 +45,8 @@ own counters; whether a given cycle's numbers mean anything is
 `analyse.integrity`'s question, and the two are deliberately kept apart.
 """
 
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
 import functools
@@ -622,7 +624,7 @@ def voltage_profiles(
         """
         Check what fraction of endpoints would overlap.
 
-        Returns fraction (0–1) of endpoints that are within tolerance
+        Returns fraction (0-1) of endpoints that are within tolerance
         of at least one other endpoint.
         """
         if len(endpoints) < 2:
@@ -2248,7 +2250,7 @@ def cycle_life(
             mean_ce = ce_df["CE"].mean()
             std_ce = ce_df["CE"].std()
             logger.info(
-                f"  Average CE (cycles {CE_START_CYCLE}–"
+                f"  Average CE (cycles {CE_START_CYCLE}-"
                 f"{int(plot_df['Cycle'].max())}): "
                 f"{mean_ce:.2f}% (+/-{std_ce:.2f}%)"
             )
@@ -5104,7 +5106,7 @@ def describe_rate(params, protocol=None):
 # standard, so the tool reports the bound honestly rather than inventing a
 # point estimate.
 def annotate_rate_protocol(
-    electrochemical_data, user_parameters: Parameters, *, verbose=True
+    electrochemical_data, user_parameters: classes.Parameters, *, verbose=True
 ):
     """
     Detect each dataset's rate protocol and store it on its parameters.

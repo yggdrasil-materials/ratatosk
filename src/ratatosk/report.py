@@ -26,6 +26,8 @@ blank because the closure interval was 0.46 wide is a finding; found as a gap
 in a spreadsheet three weeks later it is a bug report.
 """
 
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
 import base64
@@ -764,11 +766,11 @@ def _facts(
         f["parasitic_total"] = float(integrity["parasitic_charge"].sum())
         f["plateau_total"] = float(integrity["plateau_charge"].sum())
         if "over_theoretical" in integrity:
-            ot = integrity["over_theoretical"].eq(True)
-            f["over_theoretical"] = integrity[ot].sort_values(
+            over = integrity["over_theoretical"].eq(True)
+            f["over_theoretical"] = integrity[over].sort_values(
                 "capacity_ratio", ascending=False
             )
-            _sane_pl = integrity.loc[~ot, "plateau_charge"]
+            _sane_pl = integrity.loc[~over, "plateau_charge"]
             f["plateau_sane"] = float(_sane_pl.sum())
         else:
             f["over_theoretical"] = None
@@ -2300,7 +2302,7 @@ def _sentences(f):
                     f"the material can hold"
                 ),
                 f"Worst: cycle {int(w['cycle'])} {w['step']}, "
-                f"{w['capacity']:.0f} mAh/g — {w['capacity_ratio']:.1f}× "
+                f"{w['capacity']:.0f} mAh/g — {w['capacity_ratio']:.1f}x "
                 f"the theoretical {w['theoretical_mAh_g']:.0f} mAh/g. Over "
                 f"theoretical is not a phase transition and not a "
                 f"measurement artefact; it is charge going into something "
@@ -2453,7 +2455,7 @@ def _sentences(f):
                 )
                 # NOT WHEN THERE IS NO FREE BACKGROUND. `no_baseline` means
                 # every measured closure width is zero BY CONSTRUCTION, so
-                # this printed "closure interval only 0.00–0.00 wide: the
+                # this printed "closure interval only 0.00-0.00 wide: the
                 # fits are good" — reassurance drawn from a measurement that
                 # could not have come out any other way, and in direct
                 # contradiction of the branch below, which says the split
@@ -2463,7 +2465,7 @@ def _sentences(f):
                     why += (
                         f" Note that the peak/background split itself is "
                         f"well determined, closure interval only "
-                        f"{cw[0]:.2f}–{cw[1]:.2f} wide: the fits are "
+                        f"{cw[0]:.2f}-{cw[1]:.2f} wide: the fits are "
                         f"good, and that is a different question from "
                         f"the one this fails."
                     )
@@ -2502,7 +2504,7 @@ def _sentences(f):
                     "areas are still in the CSV; the SHARE is blank "
                     "because it is not a measurement."
                     + (
-                        f" Closure interval {cw[0]:.2f}–{cw[1]:.2f} wide."
+                        f" Closure interval {cw[0]:.2f}-{cw[1]:.2f} wide."
                         if cw and not f.get("no_baseline")
                         else ""
                     )
@@ -2544,7 +2546,7 @@ def _sentences(f):
                     "Refitting with a different baseline degree barely "
                     "moved the peak/background split"
                     + (
-                        f" (closure interval {cw[0]:.2f}–{cw[1]:.2f} wide)"
+                        f" (closure interval {cw[0]:.2f}-{cw[1]:.2f} wide)"
                         if cw
                         else ""
                     )
@@ -2635,7 +2637,7 @@ def _experiment(f):
         out.append(
             (
                 "Window",
-                f"{p['voltage_lower_V']}–{p['voltage_upper_V']} V",
+                f"{p['voltage_lower_V']}-{p['voltage_upper_V']} V",
                 "from the cycler file"
                 if p.get("voltage_window_source") == "file"
                 else (

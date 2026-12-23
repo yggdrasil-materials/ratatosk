@@ -46,6 +46,7 @@ from loguru import logger
 
 from . import (
     analyse,
+    compat,
     cycling,
     detect,
     fitting,
@@ -246,15 +247,7 @@ def _package_versions():
     'not loaded' read as "we did not check" when it meant "it was not there".
     """
     out = {}
-    for mod in (
-        "numpy",
-        "scipy",
-        "pandas",
-        "matplotlib",
-        "lmfit",
-        "seaborn",
-        "python_calamine",
-    ):
+    for mod in (*compat.CORE_LIBRARIES, "python_calamine"):
         try:
             if importlib.util.find_spec(mod) is None:
                 out[mod] = "not installed"
@@ -262,15 +255,7 @@ def _package_versions():
             out[mod] = getattr(
                 importlib.import_module(mod), "__version__", "unknown version"
             )
-        except (
-            ImportError,
-            AttributeError,
-            OSError,
-            RuntimeError,
-            TypeError,
-            ValueError,
-        ) as _e:
-            # A binary built against another numpy raises more than ImportError.
+        except compat.IMPORT_ERRORS as _e:
             out[mod] = f"import failed: {type(_e).__name__}"
     return out
 

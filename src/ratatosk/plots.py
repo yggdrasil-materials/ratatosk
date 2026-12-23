@@ -52,6 +52,8 @@ been drawn as a filled peak. The prefix is now `bg_` throughout, matching 1.8.7
 everywhere including the parameter names.
 """
 
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
 import re
@@ -2433,7 +2435,7 @@ def plot_delta_v(
 
         ax.set_xlabel("Cycle number", fontsize=13)
         _force_integer_cycles(ax)
-        ax.set_ylabel("ΔV (charge − discharge) / mV", fontsize=13)
+        ax.set_ylabel("ΔV (charge - discharge) / mV", fontsize=13)
         ax.set_title(f"{composition} — polarisation evolution (ΔV)", fontsize=14)
         if _n_clipped:
             ax.text(

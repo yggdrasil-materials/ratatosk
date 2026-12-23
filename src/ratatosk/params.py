@@ -42,6 +42,8 @@ use only the active mass, the blend fraction and the electrode area, so no
 number currently depends on either quantity.
 """
 
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
 import os
@@ -71,6 +73,7 @@ except ImportError:  # Python built without Tk, as on many servers
 # `params`, so there is no cycle.
 from . import plots as _plots
 from .cycling import rate_protocol, snap_crate
+from .io import _get_cell_value, _parse_numeric
 from .plots import _get_display_name
 from .preprocess import KEYS_BY_DQDV_METHOD, PREPROCESS_DEFAULTS
 from .style import _S, entry, half_cycle_labels
@@ -252,20 +255,7 @@ def extract_neware_metadata(source):
         )
         return metadata
 
-    def _get(row, col):
-        """Safely get a cell value, returning None for NaN/missing."""
-        try:
-            val = df_test.iloc[row, col]
-            return None if pd.isna(val) else val
-        except IndexError, KeyError:
-            return None
-
-    def _parse_numeric(text):
-        """Extract leading numeric value from '12.72mg', '4.3V', etc."""
-        if text is None:
-            return None
-        match = re.match(r"^([+-]?\d*\.?\d+)", str(text).strip())
-        return float(match.group(1)) if match else None
+    _get = partial(_get_cell_value, df_test)
 
     n_rows = min(10, len(df_test))
     n_cols = min(15, len(df_test.columns))
