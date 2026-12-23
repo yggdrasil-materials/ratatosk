@@ -62,10 +62,12 @@ FIGURE_GUIDE = [
         "1_cycling",
         "_cycle_life.png",
         "Does the cell work?",
-        "Capacity and coulombic efficiency against cycle number. CE should sit "
-        "at or just under 100% from a few cycles in. A first cycle well below "
-        "that is formation; a later dip is charge going somewhere it should not, "
-        "and section 2 above says where.",
+        (
+            "Capacity and coulombic efficiency against cycle number. CE should sit "
+            "at or just under 100% from a few cycles in. A first cycle well below "
+            "that is formation; a later dip is charge going somewhere it should not, "
+            "and section 2 above says where."
+        ),
     ),
     # RUN-WIDE. `capacity_retention` draws ONE figure for the whole run, so
     # there is no per-cell file to find; `organise_run` mirrors it into each
@@ -78,28 +80,34 @@ FIGURE_GUIDE = [
         "1_cycling",
         "capacity_retention_vs_cycle.png",
         "Is it dying, and how fast?",
-        "Discharge capacity as a percentage of the reference cycle. A straight "
-        "decline is ordinary ageing. A cliff is an event — cross-reference the "
-        "cycle number against section 2.",
+        (
+            "Discharge capacity as a percentage of the reference cycle. A straight "
+            "decline is ordinary ageing. A cliff is an event — cross-reference the "
+            "cycle number against section 2."
+        ),
         True,
     ),
     (
         "4_dqdv",
         "_dQdV_waterfall_Discharge.png",
         "What is the mechanism?",
-        "Every cycle's differential capacity, stacked. Each peak is a redox "
-        "process. A peak that shifts is polarising; one that broadens is losing "
-        "kinetics; one that shrinks is losing the material behind it. This is "
-        "the figure that says WHY the capacity curve does what it does.",
+        (
+            "Every cycle's differential capacity, stacked. Each peak is a redox "
+            "process. A peak that shifts is polarising; one that broadens is losing "
+            "kinetics; one that shrinks is losing the material behind it. This is "
+            "the figure that says WHY the capacity curve does what it does."
+        ),
     ),
     (
         "6_descriptors",
         "_peak_trends_Discharge.png",
         "Is the mechanism moving?",
-        "Each tracked peak's centre and area against cycle number. A redox peak "
-        "at C/10 should drift a few mV per cycle. Tens of mV per cycle is a "
-        "fitting artefact, not chemistry — the coherence table in "
-        "5_peak_fitting says which peaks passed that test.",
+        (
+            "Each tracked peak's centre and area against cycle number. A redox peak "
+            "at C/10 should drift a few mV per cycle. Tens of mV per cycle is a "
+            "fitting artefact, not chemistry — the coherence table in "
+            "5_peak_fitting says which peaks passed that test."
+        ),
     ),
 ]
 
@@ -871,29 +879,37 @@ def _facts(
 _MECHANISM_TEXT = {
     "two_phase": (
         "one transition at a fixed potential",
-        "The potential is pinned by two phases coexisting, so there is no "
-        "composition window to smear over and every component was fitted as "
-        "a narrow peak on a straight baseline.",
+        (
+            "The potential is pinned by two phases coexisting, so there is no "
+            "composition window to smear over and every component was fitted as "
+            "a narrow peak on a straight baseline."
+        ),
     ),
     "multi_transition": (
         "a series of distinct transitions",
-        "Each feature is a real transition in its own right, so the curve "
-        "was fitted as a series of peaks — no flat-topped bands, which would "
-        "give a resolved feature a width it does not have.",
+        (
+            "Each feature is a real transition in its own right, so the curve "
+            "was fitted as a series of peaks — no flat-topped bands, which would "
+            "give a resolved feature a width it does not have."
+        ),
     ),
     "solid_solution": (
         "a continuum of site energies",
-        "Charge is delivered across a window of composition rather than at "
-        "one potential, so the components were fitted as flat-topped bands. "
-        "The shoulders a peak model finds on an envelope like this are "
-        "artefacts of the wrong shape, so only the primary features were "
-        "seeded.",
+        (
+            "Charge is delivered across a window of composition rather than at "
+            "one potential, so the components were fitted as flat-topped bands. "
+            "The shoulders a peak model finds on an envelope like this are "
+            "artefacts of the wrong shape, so only the primary features were "
+            "seeded."
+        ),
     ),
     "mixed": (
         "a solid solution with a transition on top of it",
-        "Both shapes were used in the same fit: bands for the envelope, "
-        "peaks for the transition riding on it, and the data decided which "
-        "each component became.",
+        (
+            "Both shapes were used in the same fit: bands for the envelope, "
+            "peaks for the transition riding on it, and the data decided which "
+            "each component became."
+        ),
     ),
 }
 
@@ -914,8 +930,10 @@ def _mechanism_sentence(f):
     why = (r.get("mechanism_reason") or "").strip().rstrip(".")
     sf = r.get("shoulder_fraction")
     bits = [
-        f"The run classified this dataset as **{str(mech).replace('_', ' ')}"
-        f"** — {what}."
+        (
+            f"The run classified this dataset as **{str(mech).replace('_', ' ')}"
+            f"** — {what}."
+        )
     ]
     if why:
         bits.append(why[0].upper() + why[1:] + ".")
@@ -984,8 +1002,10 @@ def _quality_sentence(f):
         h, o = s.get("height_ratio", np.nan), s.get("overshoot", np.nan)
         mr, z = s.get("max_residual_frac", np.nan), s.get("residual_runs_z", np.nan)
         _p = [
-            f"**{step}** (median of {s.get('n', 0)} half-cycles): the fitted "
-            f"peak is {h:.2f}x the height of the data"
+            (
+                f"**{step}** (median of {s.get('n', 0)} half-cycles): the fitted "
+                f"peak is {h:.2f}x the height of the data"
+            )
         ]
         if np.isfinite(h) and h < 0.85:
             _p.append(
@@ -1682,8 +1702,10 @@ def _census_sentence(f):
         if not s:
             continue
         _p = [
-            f"**{step}**: {s['lo']}-{s['hi']} components per half-cycle "
-            f"over {s['n_half_cycles']}, median {s['median']:.0f}"
+            (
+                f"**{step}**: {s['lo']}-{s['hi']} components per half-cycle "
+                f"over {s['n_half_cycles']}, median {s['median']:.0f}"
+            )
         ]
         rn, rc = s.get("reference_n"), s.get("reference_cycle")
         if rn is not None and rc is not None:
@@ -1874,12 +1896,14 @@ def _peak_sentences(f):
             (
                 "warn",
                 "No drift rate is quotable",
-                f"All {len(_rejected)} tracked peak(s) with a measurable "
-                f"drift were rejected by the coherence audit — none of "
-                f"them moves like a redox feature. The rates are in "
-                f"the fit-coherence table with their verdicts; they are "
-                f"not reported here because a rate read from a peak the "
-                f"fit could not hold on to is a property of the fit.",
+                (
+                    f"All {len(_rejected)} tracked peak(s) with a measurable "
+                    f"drift were rejected by the coherence audit — none of "
+                    f"them moves like a redox feature. The rates are in "
+                    f"the fit-coherence table with their verdicts; they are "
+                    f"not reported here because a rate read from a peak the "
+                    f"fit could not hold on to is a property of the fit."
+                ),
             )
         )
     # DETECTED, ROSTERED, AND NEVER GIVEN TO THE MODEL.
@@ -2080,17 +2104,19 @@ def _sentences(f):
             (
                 "ok",
                 "The cell was still cycling when this was exported",
-                f"Cycle {cyc} {step} never reached the cut-off voltage "
-                f"that every other half-cycle going the same way "
-                f"reaches, and it is the last half-cycle in the file — "
-                f"so the export was taken while it was still running. "
-                f"{got}A half-cycle in progress is not a measurement "
-                f"yet, so it is not fitted and is left out of the "
-                f"capacities and the retention above; it is still drawn "
-                f"in every figure, and the completed half of the same "
-                f"cycle is kept. Re-export once it finishes and it "
-                f"counts like any other. Everything above describes "
-                f"cycles 1 to {cyc - 1}.",
+                (
+                    f"Cycle {cyc} {step} never reached the cut-off voltage "
+                    f"that every other half-cycle going the same way "
+                    f"reaches, and it is the last half-cycle in the file — "
+                    f"so the export was taken while it was still running. "
+                    f"{got}A half-cycle in progress is not a measurement "
+                    f"yet, so it is not fitted and is left out of the "
+                    f"capacities and the retention above; it is still drawn "
+                    f"in every figure, and the completed half of the same "
+                    f"cycle is kept. Re-export once it finishes and it "
+                    f"counts like any other. Everything above describes "
+                    f"cycles 1 to {cyc - 1}."
+                ),
             )
         )
     if ce is not None:
@@ -2099,10 +2125,12 @@ def _sentences(f):
             (
                 lvl,
                 "Coulombic efficiency",
-                f"Median {ce:.1f}%. Below about 95% means charge is going "
-                f"somewhere other than the intended reaction; well above "
-                f"100% usually means the counter electrode, not the "
-                f"material under test.",
+                (
+                    f"Median {ce:.1f}%. Below about 95% means charge is going "
+                    f"somewhere other than the intended reaction; well above "
+                    f"100% usually means the counter electrode, not the "
+                    f"material under test."
+                ),
             )
         )
 
@@ -2117,12 +2145,14 @@ def _sentences(f):
             (
                 "bad",
                 f"{len(anom)} half-cycle(s) lost charge",
-                f"Charge passed at full current where |dQ/dV| was small "
-                f"and away from the voltage limit — no redox process "
-                f"accounts for it. Worst: cycle {int(worst['cycle'])} "
-                f"{worst['step']}, {worst['parasitic_charge']:.0f} mAh/g "
-                f"of {worst['capacity']:.0f} "
-                f"({worst['parasitic_fraction']:.0%}). Cycles: {cycles}.",
+                (
+                    f"Charge passed at full current where |dQ/dV| was small "
+                    f"and away from the voltage limit — no redox process "
+                    f"accounts for it. Worst: cycle {int(worst['cycle'])} "
+                    f"{worst['step']}, {worst['parasitic_charge']:.0f} mAh/g "
+                    f"of {worst['capacity']:.0f} "
+                    f"({worst['parasitic_fraction']:.0%}). Cycles: {cycles}."
+                ),
             )
         )
     elif bands and not (
@@ -2162,11 +2192,13 @@ def _sentences(f):
                 (
                     "warn",
                     "Reversed charge, on a plateau this mechanism should not have",
-                    f"Every half-cycle's reversed charge sat either on a "
-                    f"flat region or at the voltage limit with the current "
-                    f"tapering. The second is expected. The first is not, "
-                    f"on a dataset classified "
-                    f"**{_m2.replace('_', ' ')}** — see below.",
+                    (
+                        f"Every half-cycle's reversed charge sat either on a "
+                        f"flat region or at the voltage limit with the current "
+                        f"tapering. The second is expected. The first is not, "
+                        f"on a dataset classified "
+                        f"**{_m2.replace('_', ' ')}** — see below."
+                    ),
                 )
             )
         # The suspect/unknown caveat is now raised once, above, for
@@ -2177,9 +2209,11 @@ def _sentences(f):
                 (
                     "ok",
                     "No unaccounted charge",
-                    "Every half-cycle's reversed charge sat either on "
-                    "a two-phase plateau or at the voltage limit with "
-                    "the current tapering. Both are expected.",
+                    (
+                        "Every half-cycle's reversed charge sat either on "
+                        "a two-phase plateau or at the voltage limit with "
+                        "the current tapering. Both are expected."
+                    ),
                 )
             )
         else:
@@ -2187,10 +2221,12 @@ def _sentences(f):
                 (
                     "ok",
                     "The rest is accounted for",
-                    "Setting aside the half-cycles named above, every "
-                    "half-cycle's reversed charge sat either on a "
-                    "two-phase plateau or at the voltage limit with "
-                    "the current tapering. Both are expected.",
+                    (
+                        "Setting aside the half-cycles named above, every "
+                        "half-cycle's reversed charge sat either on a "
+                        "two-phase plateau or at the voltage limit with "
+                        "the current tapering. Both are expected."
+                    ),
                 )
             )
     if bands.get("too few records"):
@@ -2198,9 +2234,11 @@ def _sentences(f):
             (
                 "warn",
                 f"{bands['too few records']} half-cycle(s) too short to judge",
-                "Usually the tail of the record after the cell stopped "
-                "delivering. Not the same as clean: it means we could not "
-                "tell.",
+                (
+                    "Usually the tail of the record after the cell stopped "
+                    "delivering. Not the same as clean: it means we could not "
+                    "tell."
+                ),
             )
         )
     # EVERY VERDICT IS RENDERED, including the good ones. While only the bad
@@ -2246,8 +2284,10 @@ def _sentences(f):
         out.append(
             (
                 "bad",
-                f"{len(over)} half-cycle(s) passed more charge than "
-                f"the material can hold",
+                (
+                    f"{len(over)} half-cycle(s) passed more charge than "
+                    f"the material can hold"
+                ),
                 f"Worst: cycle {int(w['cycle'])} {w['step']}, "
                 f"{w['capacity']:.0f} mAh/g — {w['capacity_ratio']:.1f}× "
                 f"the theoretical {w['theoretical_mAh_g']:.0f} mAh/g. Over "
@@ -2368,11 +2408,15 @@ def _sentences(f):
         out.append(
             (
                 "warn",
-                f"Cell stopped delivering at cycle "
-                f"{f.get('fit_limit') or f.get('death_cycle')}",
-                f"Peak fitting stopped there. The plots still show all "
-                f"{n} cycles, because a cell going flat is exactly what "
-                f"the heatmap is for.",
+                (
+                    f"Cell stopped delivering at cycle "
+                    f"{f.get('fit_limit') or f.get('death_cycle')}"
+                ),
+                (
+                    f"Peak fitting stopped there. The plots still show all "
+                    f"{n} cycles, because a cell going flat is exactly what "
+                    f"the heatmap is for."
+                ),
             )
         )
 
@@ -2694,8 +2738,10 @@ def _stats(f):
             (
                 "Retention",
                 f"{f['retention']:.0f}%",
-                f"at cycle {f['last_good_cycle']}, "
-                f"vs cycle {f.get('retention_reference') or 2}",
+                (
+                    f"at cycle {f['last_good_cycle']}, "
+                    f"vs cycle {f.get('retention_reference') or 2}"
+                ),
             )
         )
     if f.get("median_ce") is not None:
@@ -2959,8 +3005,10 @@ def build_report(
         if not _kinds:
             m += [
                 "",
-                "Nothing here was fitted — these are the detected "
-                "reference features only.",
+                (
+                    "Nothing here was fitted — these are the detected "
+                    "reference features only."
+                ),
             ]
         m += [""]
     m += ["## Four figures, in this order", ""]
@@ -2980,8 +3028,10 @@ def build_report(
         "",
         "---",
         "",
-        "Generated by Ratatosk. Every number above comes from the CSVs in "
-        "the folders listed.",
+        (
+            "Generated by Ratatosk. Every number above comes from the CSVs in "
+            "the folders listed."
+        ),
     ]
     return "\n".join(h), "\n".join(m), f
 
@@ -2989,20 +3039,26 @@ def build_report(
 _FOLDERS = [
     (
         "1_cycling",
-        "capacity, coulombic efficiency, retention, fade, "
-        "average voltage, energy efficiency — and the cycle integrity table",
+        (
+            "capacity, coulombic efficiency, retention, fade, "
+            "average voltage, energy efficiency — and the cycle integrity table"
+        ),
     ),
     ("2_voltage_profiles", "voltage against capacity, all cycles and key cycles"),
     ("3_energy_power", "energy and power density on three bases, and the Ragone plot"),
     (
         "4_dqdv",
-        "differential capacity: overlays, waterfalls, heatmaps, and "
-        "the processed curves as CSV",
+        (
+            "differential capacity: overlays, waterfalls, heatmaps, and "
+            "the processed curves as CSV"
+        ),
     ),
     (
         "5_peak_fitting",
-        "detected peaks, the fits themselves, every fitted "
-        "parameter, and the coherence audit",
+        (
+            "detected peaks, the fits themselves, every fitted "
+            "parameter, and the coherence audit"
+        ),
     ),
     ("6_descriptors", "tracked peaks, polarisation, capacity attribution"),
     ("7_summary", "the per-cycle summary table"),
@@ -3639,18 +3695,22 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
             # not exist, and hides that this cell was never reconciled.
             _nm, _mv = next(iter(_mechs.items()))
             m += [
-                f"**{_display(_label_of.get(_nm, _nm), _nm)}** was classified "
-                f"**{_mv.replace('_', ' ')}** and fitted with that model. "
-                f"There is one dataset in this run, so there was nothing "
-                f"to reconcile it against.",
+                (
+                    f"**{_display(_label_of.get(_nm, _nm), _nm)}** was classified "
+                    f"**{_mv.replace('_', ' ')}** and fitted with that model. "
+                    f"There is one dataset in this run, so there was nothing "
+                    f"to reconcile it against."
+                ),
                 "",
             ]
             m += _alone_sentence(why=False)
         elif len(_uniq) == 1:
             m += [
-                f"All {len(_mechs)} cells classified "
-                f"**{_uniq[0].replace('_', ' ')}**, so the same model was "
-                f"fitted to each and the numbers below are comparable.",
+                (
+                    f"All {len(_mechs)} cells classified "
+                    f"**{_uniq[0].replace('_', ' ')}**, so the same model was "
+                    f"fitted to each and the numbers below are comparable."
+                ),
                 "",
             ]
             # ...but say if that agreement was ARRIVED AT rather than found.
@@ -3695,11 +3755,13 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
             ]
             m += [
                 "",
-                "A mechanism is chosen per dataset from its own "
-                "reference cycle, so replicates can differ — but two "
-                "cells fitted with different models are not being "
-                "compared like with like, and areas in particular "
-                "should not be pooled across them.",
+                (
+                    "A mechanism is chosen per dataset from its own "
+                    "reference cycle, so replicates can differ — but two "
+                    "cells fitted with different models are not being "
+                    "compared like with like, and areas in particular "
+                    "should not be pooled across them."
+                ),
                 "",
             ]
             m += _alone_sentence()
@@ -3710,10 +3772,12 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
                 m += [f"- **{r.label}** — {r.unusable}"]
         m += [
             "",
-            "These are excluded from the replicate mean and standard "
-            "deviation below, and from the comparison across cells. "
-            "They keep their own page, which is where to look for what "
-            "went wrong.",
+            (
+                "These are excluded from the replicate mean and standard "
+                "deviation below, and from the comparison across cells. "
+                "They keep their own page, which is where to look for what "
+                "went wrong."
+            ),
             "",
         ]
     _var = [r.label for r in T.itertuples() if getattr(r, "rate_is_variable", False)]
@@ -3736,8 +3800,10 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
     m += [
         "## The cells side by side",
         "",
-        "| Cell | Mass / mg | Cycles | 1st discharge | Last working | "
-        "Retention | Median CE | Flags |",
+        (
+            "| Cell | Mass / mg | Cycles | 1st discharge | Last working | "
+            "Retention | Median CE | Flags |"
+        ),
         "|---|---|---|---|---|---|---|---|",
     ]
     for r in T.itertuples():
@@ -3787,14 +3853,18 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
         m += [
             "## The replicate result",
             "",
-            "The number to quote for a group of cells is the mean and "
-            "standard deviation across them, with n stated. A single cell "
-            "nominated as representative is a selection step, and the "
-            "figures below say which cell is *shown*, never which number "
-            "is *reported*.",
+            (
+                "The number to quote for a group of cells is the mean and "
+                "standard deviation across them, with n stated. A single cell "
+                "nominated as representative is a selection step, and the "
+                "figures below say which cell is *shown*, never which number "
+                "is *reported*."
+            ),
             "",
-            "| Material | n | 1st discharge / mAh g⁻¹ | Last working / "
-            "mAh g⁻¹ | Retention / % | Median CE / % |",
+            (
+                "| Material | n | 1st discharge / mAh g⁻¹ | Last working / "
+                "mAh g⁻¹ | Retention / % | Median CE / % |"
+            ),
             "|---|---|---|---|---|---|",
         ]
         for v in verdicts:
@@ -3811,27 +3881,31 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
             )
         m += [
             "",
-            "*Standard deviation across cells, ddof = 1. A single cell "
-            "shows its value with no ± : one measurement has no spread, and "
-            "quoting 0 would claim a precision nothing established.*",
+            (
+                "*Standard deviation across cells, ddof = 1. A single cell "
+                "shows its value with no ± : one measurement has no spread, and "
+                "quoting 0 would claim a precision nothing established.*"
+            ),
             "",
         ]
         # Said plainly, next to the number it qualifies.
         for v in verdicts:
             if v.get("last_cycle_mixed"):
                 m += [
-                    f"> **These cells did not all reach the same cycle.** "
-                    f"For {v['composition']} the last working capacity and "
-                    f"the retention beside it are read between cycle "
-                    f"{v['last_cycle_min']:.0f} and cycle "
-                    f"{v['last_cycle_max']:.0f} depending on the cell, so "
-                    f"the mean above is **not** retention at a common "
-                    f"cycle and its spread carries that mismatch as well "
-                    f"as any real difference between the cells. The "
-                    f"per-cell table shows each cell's own cycle. Quote "
-                    f"these cells separately, or re-run capped at cycle "
-                    f"{v['last_cycle_min']:.0f} so every cell is compared "
-                    f"over the same life.",
+                    (
+                        f"> **These cells did not all reach the same cycle.** "
+                        f"For {v['composition']} the last working capacity and "
+                        f"the retention beside it are read between cycle "
+                        f"{v['last_cycle_min']:.0f} and cycle "
+                        f"{v['last_cycle_max']:.0f} depending on the cell, so "
+                        f"the mean above is **not** retention at a common "
+                        f"cycle and its spread carries that mismatch as well "
+                        f"as any real difference between the cells. The "
+                        f"per-cell table shows each cell's own cycle. Quote "
+                        f"these cells separately, or re-run capped at cycle "
+                        f"{v['last_cycle_min']:.0f} so every cell is compared "
+                        f"over the same life."
+                    ),
                     "",
                 ]
 
@@ -3853,14 +3927,16 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
             m += [
                 "### How fast the redox features move",
                 "",
-                f"**Not reported for {v['composition']}.** Every primary "
-                f"peak that could have gone in this table "
-                f"({int(v['drift_excluded_incoherent'])} across "
-                f"{int(v['n'])} cell(s)) was excluded by the coherence "
-                f"audit: none of them moved like a redox feature. A drift "
-                f"rate read from a peak the fit could not hold on to is a "
-                f"property of the fit. The per-cell coherence tables say "
-                f"which peaks and why.",
+                (
+                    f"**Not reported for {v['composition']}.** Every primary "
+                    f"peak that could have gone in this table "
+                    f"({int(v['drift_excluded_incoherent'])} across "
+                    f"{int(v['n'])} cell(s)) was excluded by the coherence "
+                    f"audit: none of them moved like a redox feature. A drift "
+                    f"rate read from a peak the fit could not hold on to is a "
+                    f"property of the fit. The per-cell coherence tables say "
+                    f"which peaks and why."
+                ),
                 "",
             ]
         if _has_drift:
@@ -3891,17 +3967,19 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
                         )
             m += [
                 "",
-                "*One row per redox feature, primary peaks only, "
-                "measured between medians of three cycles at each end from "
-                "the reference cycle onward. **n is the number of CELLS** "
-                "in which that feature was tracked — averaging different "
-                "features together would give a spread that measures the "
-                "difference between the processes rather than between the "
-                "cells. Peak positions do not depend on the dQ/dV integral, "
-                "so this is the quantity that survives where the areas do "
-                "not — but only for a peak the coherence audit found "
-                "trend-worthy; peaks it called NOT trend-worthy or not "
-                "assessable are left out.*",
+                (
+                    "*One row per redox feature, primary peaks only, "
+                    "measured between medians of three cycles at each end from "
+                    "the reference cycle onward. **n is the number of CELLS** "
+                    "in which that feature was tracked — averaging different "
+                    "features together would give a spread that measures the "
+                    "difference between the processes rather than between the "
+                    "cells. Peak positions do not depend on the dQ/dV integral, "
+                    "so this is the quantity that survives where the areas do "
+                    "not — but only for a peak the coherence audit found "
+                    "trend-worthy; peaks it called NOT trend-worthy or not "
+                    "assessable are left out.*"
+                ),
                 "",
             ]
             if any(
@@ -3911,11 +3989,13 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
                 for _f in v.get(f"drift_{_step}_features", [])
             ):
                 m += [
-                    "*† every peak behind this row was graded "
-                    "*questionable* by the coherence audit, not *coherent*: "
-                    "its median drift cleared the implausible threshold but "
-                    "not the clean one. The rate is reported; the evidence "
-                    "for it is weaker than for an unmarked row.*",
+                    (
+                        "*† every peak behind this row was graded "
+                        "*questionable* by the coherence audit, not *coherent*: "
+                        "its median drift cleared the implausible threshold but "
+                        "not the clean one. The rate is reported; the evidence "
+                        "for it is weaker than for an unmarked row.*"
+                    ),
                     "",
                 ]
             if any(
@@ -3925,18 +4005,22 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
                 for _f in v.get(f"drift_{_step}_features", [])
             ):
                 m += [
-                    "*‡ no peak behind this row has a coherence verdict at "
-                    "all — the audit did not reach it, or peak fitting ran "
-                    "without it. The rate is what the tracking measured; "
-                    "nothing has tested whether the feature moves like a "
-                    "redox process or like a fitting artefact.*",
+                    (
+                        "*‡ no peak behind this row has a coherence verdict at "
+                        "all — the audit did not reach it, or peak fitting ran "
+                        "without it. The rate is what the tracking measured; "
+                        "nothing has tested whether the feature moves like a "
+                        "redox process or like a fitting artefact.*"
+                    ),
                     "",
                 ]
             _exc = sum(int(v.get("drift_excluded_incoherent") or 0) for v in _has_drift)
             if _exc:
                 m += [
-                    f"*{_exc} further primary peak(s) were excluded by the "
-                    f"coherence audit and are not in the table above.*",
+                    (
+                        f"*{_exc} further primary peak(s) were excluded by the "
+                        f"coherence audit and are not in the table above.*"
+                    ),
                     "",
                 ]
 
@@ -3975,9 +4059,11 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
                 )
             if not np.isfinite(s):
                 m += [
-                    f"**{v['composition']}** — {v['n']} cell(s), of which "
-                    f"{v.get('n_compared', 0)} have a retention figure; "
-                    f"nothing to compare.",
+                    (
+                        f"**{v['composition']}** — {v['n']} cell(s), of which "
+                        f"{v.get('n_compared', 0)} have a retention figure; "
+                        f"nothing to compare."
+                    ),
                     "",
                 ]
                 continue
@@ -4070,16 +4156,20 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
     else:
         if tot_over:
             m += [
-                f"- **{tot_over} half-cycle(s) passed more charge than the "
-                f"material can hold.** Over theoretical is not a phase "
-                f"transition; it is charge going into something else.",
+                (
+                    f"- **{tot_over} half-cycle(s) passed more charge than the "
+                    f"material can hold.** Over theoretical is not a phase "
+                    f"transition; it is charge going into something else."
+                ),
                 "",
             ]
         if tot_anom:
             m += [
-                f"- **{tot_anom} half-cycle(s) carry charge no redox process "
-                f"accounts for** — at full current, away from the voltage "
-                f"limit, where |dQ/dV| is small.",
+                (
+                    f"- **{tot_anom} half-cycle(s) carry charge no redox process "
+                    f"accounts for** — at full current, away from the voltage "
+                    f"limit, where |dQ/dV| is small."
+                ),
                 "",
             ]
         if tot_with:
@@ -4165,31 +4255,37 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
                 # "the baseline degree changed" here would send a reader to
                 # look for a background this model does not have.
                 m += [
-                    f"- **{tot_with} cycle(s) had their capacity "
-                    f"attribution withheld.** This model has no free "
-                    f"background, so the peak/background split cannot be "
-                    f"undetermined; these cycles were withheld because the "
-                    f"check fit did not converge on them and there is "
-                    f"therefore no measured share to report. The fitted "
-                    f"areas are still in the CSVs.",
+                    (
+                        f"- **{tot_with} cycle(s) had their capacity "
+                        f"attribution withheld.** This model has no free "
+                        f"background, so the peak/background split cannot be "
+                        f"undetermined; these cycles were withheld because the "
+                        f"check fit did not converge on them and there is "
+                        f"therefore no measured share to report. The fitted "
+                        f"areas are still in the CSVs."
+                    ),
                     "",
                 ]
             else:
                 m += [
-                    f"- **{tot_with} cycle(s) had their capacity "
-                    f"attribution withheld.** The peak/background split "
-                    f"moved more than the number would have reported when "
-                    f"the baseline degree changed. The fitted areas are "
-                    f"still in the CSVs.",
+                    (
+                        f"- **{tot_with} cycle(s) had their capacity "
+                        f"attribution withheld.** The peak/background split "
+                        f"moved more than the number would have reported when "
+                        f"the baseline degree changed. The fitted areas are "
+                        f"still in the CSVs."
+                    ),
                     "",
                 ]
 
     m += [
         "## Where to look",
         "",
-        "Each cell has a `START_HERE.html` and `START_HERE.md` in its own "
-        "folder, with four figures and what to look for in each. Start "
-        "there; come back here to compare.",
+        (
+            "Each cell has a `START_HERE.html` and `START_HERE.md` in its own "
+            "folder, with four figures and what to look for in each. Start "
+            "there; come back here to compare."
+        ),
         "",
     ]
     return "\n".join(m), T, R

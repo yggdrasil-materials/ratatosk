@@ -1231,17 +1231,21 @@ def cycling_summary(
                     _cell_flags.append(
                         (
                             "CRITICAL",
-                            f"CE declining monotonically at "
-                            f"{_ce_slope:.2f}%/cycle — progressive "
-                            f"parasitic current",
+                            (
+                                f"CE declining monotonically at "
+                                f"{_ce_slope:.2f}%/cycle — progressive "
+                                f"parasitic current"
+                            ),
                         )
                     )
                 elif _ce_slope < -0.3:
                     _cell_flags.append(
                         (
                             "WARNING",
-                            f"CE trend negative ({_ce_slope:.2f}%/cycle) — "
-                            f"possible parasitic current developing",
+                            (
+                                f"CE trend negative ({_ce_slope:.2f}%/cycle) — "
+                                f"possible parasitic current developing"
+                            ),
                         )
                     )
 
@@ -1255,18 +1259,22 @@ def cycling_summary(
                     _cell_flags.append(
                         (
                             "CRITICAL",
-                            f"Charge excess growing at "
-                            f"{_ex_slope:.2f} mAh/g/cycle — charge consumed "
-                            f"by side reaction",
+                            (
+                                f"Charge excess growing at "
+                                f"{_ex_slope:.2f} mAh/g/cycle — charge consumed "
+                                f"by side reaction"
+                            ),
                         )
                     )
                 elif _ex_slope > 0.1:
                     _cell_flags.append(
                         (
                             "WARNING",
-                            f"Charge excess trend positive "
-                            f"({_ex_slope:.2f} mAh/g/cycle) — monitor for "
-                            f"parasitic activity",
+                            (
+                                f"Charge excess trend positive "
+                                f"({_ex_slope:.2f} mAh/g/cycle) — monitor for "
+                                f"parasitic activity"
+                            ),
                         )
                     )
 
@@ -1317,10 +1325,12 @@ def cycling_summary(
                         _cell_flags.append(
                             (
                                 "FAILURE",
-                                f"Cycle {_last_cycle}: voltage spiked "
-                                f"{_v_start:.3f} V on discharge start "
-                                f"(> {_v_prev_step:.3f} V end-of-charge) — "
-                                f"open circuit / contact failure",
+                                (
+                                    f"Cycle {_last_cycle}: voltage spiked "
+                                    f"{_v_start:.3f} V on discharge start "
+                                    f"(> {_v_prev_step:.3f} V end-of-charge) — "
+                                    f"open circuit / contact failure"
+                                ),
                             )
                         )
 
@@ -1337,10 +1347,12 @@ def cycling_summary(
                     _cell_flags.append(
                         (
                             "FAILURE",
-                            f"Cycle {_last_cycle}: charged "
-                            f"{_last_chg_cap:.1f} mAh/g but delivered "
-                            f"{'0' if pd.isna(_last_dchg_cap) else f'{_last_dchg_cap:.1f}'} "
-                            f"mAh/g on discharge — cell died",
+                            (
+                                f"Cycle {_last_cycle}: charged "
+                                f"{_last_chg_cap:.1f} mAh/g but delivered "
+                                f"{'0' if pd.isna(_last_dchg_cap) else f'{_last_dchg_cap:.1f}'} "
+                                f"mAh/g on discharge — cell died"
+                            ),
                         )
                     )
 
