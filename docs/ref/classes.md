@@ -15,7 +15,7 @@ packages included YAML file [`default_config.yaml`][dc].
 | Attribute                    | Type    | Default      | Description                                                       |
 |------------------------------|---------|--------------|-------------------------------------------------------------------|
 | `base_dir`                   | `Path`  | `./`         | Base directory where code is being run and files are searched for |
-| `output_dir`                 | `Path`  | `./output`   | Where to save output to                                           |
+| `output_dir`                 | `Path`  | `./output`   | Where to save output to, with a directory for each data file      |
 | `log_level`                  | `str`   | `info`       | Verbosity used in logging                                         |
 | `cores`                      | `int`   | `2`          | Number of cores to use when processing                            |
 | `file_ext`                   | `str`   | `xlsx`       | File extension of results to analyse                              |

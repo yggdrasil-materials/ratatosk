@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from collections import defaultdict
 from datetime import UTC, datetime
 from functools import partial
 from multiprocessing import Pool
@@ -102,6 +103,26 @@ def _parse_configuration(
     return classes.Parameters(**_config)
 
 
+def _warn_shared_names(input_files: list[Path]) -> None:
+    """
+    Warn of files that share a name, because their results share a directory and overwrite one another.
+
+    Parameters
+    ----------
+    input_files : list[Path]
+        The files to be processed.
+    """
+    paths = defaultdict(list)
+    for path in input_files:
+        paths[path.stem].append(str(path))
+    for name, shared in paths.items():
+        if len(shared) > 1:
+            logger.warning(
+                f"[{name}] : {len(shared)} files have this name and will overwrite each other's results: "
+                f"{', '.join(sorted(shared))}"
+            )
+
+
 def analysis(
     filename: str | Path,
     parameters: classes.Parameters,
@@ -112,7 +133,7 @@ def analysis(
 
     The stages act on the `Dataset` in turn, each taking the results of those before it: preprocessing, cycle
     integrity, peak detection, peak fitting (when ``run_peak_fitting`` is set), the quality of the fit, and peak
-    tracking. Tables are written last; figures are deferred.
+    tracking. Tables are written last, to a directory named after the file within ``output_dir``; figures are deferred.
 
     Parameters
     ----------
@@ -146,7 +167,7 @@ def analysis(
     if dataset is None:
         msg = f"{filename!s} has no Neware record worksheet, so there is nothing to analyse."
         raise ValueError(msg)
-    filename_stem = dataset.name
+    filename_stem = str(dataset.name)
     # Now we have a Dataset object we add the configuration parameters to it.
     dataset.parameters = parameters
 
@@ -171,15 +192,14 @@ def analysis(
     if not checked.early_terminations.empty:
         tables["early_terminations"] = checked.early_terminations
     tables |= tracking.tables(tracked, assessed)
-    parameters.output_dir.mkdir(parents=True, exist_ok=True)
-    for suffix, table in tables.items():
-        table.to_csv(
-            parameters.output_dir / f"{filename_stem}_{suffix}.csv", index=False
-        )
+    output_dir = parameters.output_dir / filename_stem
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for table_name, table in tables.items():
+        table.to_csv(output_dir / f"{table_name}.csv", index=False)
     if not checked.early_terminations.empty:
         logger.warning(
             "These are excluded from the fit and capacity tables but kept in every figure and listed in "
-            f"{parameters.output_dir / filename_stem!s}_early_terminations.csv"
+            f"{output_dir}/early_terminations.csv"
         )
     # The early terminations are returned whether or not any were found, so a caller can always read them.
     tables.setdefault("early_terminations", checked.early_terminations)
@@ -207,6 +227,7 @@ def process(args: argparse.Namespace | None = None) -> None:
     input_files = io.find_files(
         base_dir=config_parameters.base_dir, file_ext=config_parameters.file_ext
     )
+    _warn_shared_names(input_files)
     # Setup a partial function, we hard code the file_structures from the class, users should never have to fiddle with
     # this, if new file support is required it is a development issue.
     processing_function = partial(

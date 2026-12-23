@@ -86,6 +86,15 @@ def test_run_ratatosk_process_all(capsys, unfitted_config: Path) -> None:
     output = capsys.readouterr().err
     assert "~~~~~~~~~~~~~~~~~~~~ COMPLETE ~~~~~~~~~~~~~~~~~~~~" in output
     assert "Files Processed             : 2 (100.0%)" in output
+    # Each file has its own directory, and only the configuration is beside them.
+    output_dir = unfitted_config.parent / "output"
+    directories = {path.name for path in output_dir.iterdir() if path.is_dir()}
+    files = [path.name for path in output_dir.iterdir() if path.is_file()]
+    assert directories == {
+        path.stem for path in Path("./tests/resources/xls/").glob("*.xlsx")
+    }
+    assert len(files) == 1
+    assert files[0].startswith("config")
 
 
 def test_run_ratatosk_process_debug(capsys, unfitted_config: Path) -> None:
@@ -128,7 +137,23 @@ def test_run_ratatosk_process_fitted(capsys, tmp_path: Path) -> None:
     output = capsys.readouterr().err
     assert "Files Processed             : 2 (100.0%)" in output
     # Each file is processed in a worker, whose log is not captured here: what it wrote is the evidence.
-    assert len(list(tmp_path.glob("*_fit_coherence.csv"))) == 2
+    assert len(list(tmp_path.glob("*/fit_coherence.csv"))) == 2
+
+
+@pytest.mark.parametrize(
+    ("paths", "messages"),
+    [
+        pytest.param(["one/cell_a.xlsx", "two/cell_b.xlsx"], 0, id="names differ"),
+        pytest.param(["one/cell_a.xlsx", "two/cell_a.xlsx"], 1, id="name shared"),
+    ],
+)
+def test_warn_shared_names(paths: list[str], messages: int, caplog) -> None:
+    """Files that would share an output directory are reported."""
+    run_module._warn_shared_names(  # pylint: disable=protected-access
+        [Path(path) for path in paths]
+    )
+    assert len(caplog.messages) == messages
+    assert all(path in caplog.text for path in paths) == bool(messages)
 
 
 @pytest.mark.parametrize(
@@ -209,7 +234,9 @@ def test_analysis(
     assert log_cycle1_charge in caplog.text
     assert log_cycle1_discharge in caplog.text
     assert log_half_cycles in caplog.text
-    assert (tmp_path / "output" / f"{filename.stem}_cycle_integrity.csv").exists()
+    output_dir = tmp_path / "output"
+    assert [path.name for path in output_dir.iterdir()] == [filename.stem]
+    assert (output_dir / filename.stem / "cycle_integrity.csv").exists()
 
 
 @pytest.mark.e2e
@@ -234,9 +261,7 @@ def test_analysis_fitted(
         "tracked_peaks_summary",
     ]
     assert results["fitted_parameters"]["closure_interval_measured"].any()
-    written = sorted(
-        path.name.removeprefix(f"{name}_") for path in tmp_path.glob("*.csv")
-    )
+    written = sorted(path.name for path in (tmp_path / name).glob("*.csv"))
     assert written == [
         f"{suffix}.csv" for suffix in sorted(results) if suffix != "early_terminations"
     ]
