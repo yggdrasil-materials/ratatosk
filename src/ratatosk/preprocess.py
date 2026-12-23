@@ -54,6 +54,8 @@ PREPROCESS_DEFAULTS: dict[str, object] = {
     "spike_threshold_multiplier": "auto",
     "rebin_width_mV": "auto",
     "second_smooth_window": "auto",
+    # The histogram path's own knobs. Everything above belongs to the derivative path, and since 1.9.0.14 the
+    # default is the histogram; these two are what the histogram actually reads.
     "histogram_bin_mV": "auto",
     "histogram_smooth_bins": "auto",
 }
@@ -61,7 +63,7 @@ PREPROCESS_DEFAULTS: dict[str, object] = {
 The value each preprocessing knob takes when nobody asked for anything.
 
 A knob equal to its default was not set by the operator, so it is not an override; ``"auto"`` means "let the profile
-decide". These are the notebook's ``params.ANALYSIS_DEFAULTS`` for the preprocessing keys.
+decide". ``params.ANALYSIS_DEFAULTS`` starts from these.
 """
 
 KEYS_BY_DQDV_METHOD: dict[str, tuple[str, ...]] = {

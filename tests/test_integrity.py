@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ratatosk import classes, integrity, signal
+from ratatosk import classes, integrity, preprocess, signal
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -75,10 +75,7 @@ def _cell(
     window = signal.voltage_window(dataset)
     params = signal.auto_preprocess_params({"class": "broad"})
     params["dqdv_method"] = "histogram"
-    signals = {
-        key: signal.half_cycle_report(dataset, key[0], key[1], params, window=window)
-        for key in dataset.half_cycle_keys()
-    }
+    signals = preprocess.half_cycle_signals(dataset, params, window)
     return dataset, signals, window
 
 

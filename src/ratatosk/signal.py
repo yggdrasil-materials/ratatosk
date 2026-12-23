@@ -29,7 +29,7 @@ full current away from a peak, and a sick one passes 34-103.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 import numpy as np
@@ -68,6 +68,7 @@ __all__ = [
     "PreprocessParams",
     "RebinSensitivity",
     "Reversal",
+    "ReversalRecord",
     "apply_terminal_trim",
     "auto_preprocess_params",
     "classify_dqdv_profile",
@@ -1767,6 +1768,31 @@ class Reversal:  # pylint: disable=invalid-name
     n_records : int
         Number of reversed steps.
     """
+
+    i0: int
+    i1: int
+    charge: float
+    v_start: float
+    v_end: float
+    span_mV: float
+    seconds: float
+    at_full_current: bool
+    n_records: int
+
+    def record(self) -> ReversalRecord:
+        """
+        Write the run as a plain record, for a table.
+
+        Returns
+        -------
+        ReversalRecord
+            The run's fields, in order.
+        """
+        return cast("ReversalRecord", asdict(self))
+
+
+class ReversalRecord(TypedDict):  # pylint: disable=invalid-name
+    """A `Reversal` as a plain record; see `Reversal` for the fields."""
 
     i0: int
     i1: int

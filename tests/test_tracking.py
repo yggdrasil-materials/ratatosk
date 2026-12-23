@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import pytest
+from builders import PROFILE, fit_result
 
 from ratatosk import (
     analyse,
@@ -22,14 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from ratatosk import classes
-    from ratatosk.signal import DqDvProfile
 
-PROFILE: DqDvProfile = {
-    "class": "broad",
-    "iqr_fraction": 0.5,
-    "plateau_fraction": 0.1,
-    "description": "broad",
-}
 CYCLES = range(1, 13)
 
 
@@ -72,47 +66,6 @@ def _records() -> list[dict[str, object]]:
             },
         ]
     return rows
-
-
-def _fit(cycle: int) -> dict[str, Any]:
-    """
-    Build one charge half-cycle's fit: a steady peak and one drifting 1 mV a cycle.
-
-    Parameters
-    ----------
-    cycle : int
-        Its cycle.
-
-    Returns
-    -------
-    dict[str, Any]
-        The fit result.
-    """
-    centres = [3.70, 4.00 + 0.001 * cycle]
-    return {
-        "key": (cycle, "Charge"),
-        "success": True,
-        "v_min": 3.5,
-        "v_max": 4.2,
-        "sigma_max": 0.1,
-        "sigma_min": 0.001,
-        "components": [
-            {
-                "peak_index": i,
-                "centre": centre,
-                "centre_stderr": 0.001,
-                "sigma": 0.02,
-                "amplitude_area": 5.0,
-                "amplitude_stderr": 0.05,
-                "area_in_window": 5.0,
-                "fwhm": 0.047,
-                "band_at_width_bound": False,
-                "fraction_at_bound": False,
-                "component_kind": "peak",
-            }
-            for i, centre in enumerate(centres)
-        ],
-    }
 
 
 def _stages(
@@ -158,7 +111,17 @@ def _stages(
         reference_cycle=2,
         reference_peaks={"Charge": seeds.assign(peak_id=[1, 2])},
     )
-    results = [_fit(c) for c in CYCLES] if fitted else []
+    results = [
+        fit_result(
+            c,
+            [
+                {"centre": 3.70, "sigma": 0.02, "area": 5.0},
+                {"centre": 4.00 + 0.001 * c, "sigma": 0.02, "area": 5.0},
+            ],
+        )
+        for c in CYCLES
+    ]
+    results = results if fitted else []
     return (
         preprocessed,
         checked,

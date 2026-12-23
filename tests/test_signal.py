@@ -1835,3 +1835,32 @@ def test_half_cycle_report_reversals(
     sig = signal.half_cycle_report(dataset, 1, "Charge", {"dqdv_method": "histogram"})
     assert len(sig.reversals) == 1
     assert sig.reversals[0].i0 == 99
+
+
+def test_reversal_record() -> None:
+    """A run is written as a plain record with its fields in order."""
+    run = signal.Reversal(
+        i0=3,
+        i1=5,
+        charge=0.2,
+        v_start=3.70,
+        v_end=3.69,
+        span_mV=10.0,
+        seconds=60.0,
+        at_full_current=True,
+        n_records=3,
+    )
+    record = run.record()
+    assert list(record) == [
+        "i0",
+        "i1",
+        "charge",
+        "v_start",
+        "v_end",
+        "span_mV",
+        "seconds",
+        "at_full_current",
+        "n_records",
+    ]
+    assert record["charge"] == 0.2
+    assert record["n_records"] == 3

@@ -9,9 +9,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 import pandas as pd
 import pytest
+from builders import PROFILE
 
 from ratatosk import detect, integrity, peak_fitting, preprocess, quality
-from ratatosk.signal import DqDvProfile, HalfCycleSignal
+from ratatosk.signal import HalfCycleSignal
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -19,12 +20,6 @@ if TYPE_CHECKING:
     from ratatosk import classes
 
 GRID = np.linspace(3.0, 4.2, 241)
-PROFILE: DqDvProfile = {
-    "class": "broad",
-    "iqr_fraction": 0.5,
-    "plateau_fraction": 0.1,
-    "description": "broad",
-}
 
 
 def _curve(cycle: int) -> np.ndarray:
