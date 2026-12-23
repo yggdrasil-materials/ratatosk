@@ -11,8 +11,10 @@ subfolders and the manifest closed with a checksum of everything written.
     finalise_run(run_dir, manifest)         organise, checksum, close
     freeze_run(run_dir)                     copy to published/, never overwritten
 
-The one change: `pipeline_flags`
---------------------------------
+Notes
+-----
+**The one change: `pipeline_flags`**
+
 1.8.7 captured the module-level switches that change what a run produces by
 reading `globals()` for a hardcoded list of names. In a package there is no
 single namespace holding them all, so `start_run` and `finalise_run` take a
@@ -30,6 +32,8 @@ from __future__ import annotations
 
 import getpass
 import hashlib
+import importlib
+import importlib.util
 import json
 import os
 import platform
@@ -37,7 +41,24 @@ import re
 import shutil
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
+import numpy as np
+from loguru import logger
+
+from . import (
+    analyse,
+    compat,
+    cycling,
+    detect,
+    fitting,
+    io,
+    plots,
+    quality,
+    report,
+    signal,
+)
+from . import params as params_module
 from .style import WORKING_ION_WORDS
 
 __all__ = [
@@ -56,6 +77,19 @@ __all__ = [
 FREEZE_ROOT_NAME = "published"  # frozen runs live here, never overwritten
 HASH_CHUNK = 1 << 20
 _MISSING = object()  # "this value is not a recordable flag"
+# The modules whose constants `default_flags` records, in the order it records them.
+_FLAG_MODULES = (
+    signal,
+    detect,
+    fitting,
+    quality,
+    analyse,
+    plots,
+    cycling,
+    io,
+    params_module,
+    report,
+)
 
 # Where each output lands. Rules are ordered and the first match wins:
 # 'capacity_attribution' must be caught as a descriptor before the generic
@@ -127,7 +161,13 @@ COMPARATIVE_COPY_PREFIX = "comparative_"
 
 
 def subfolders():
-    """The output folders a run creates, in reading order."""
+    """The output folders a run creates, in reading order.
+
+    Returns
+    -------
+    list of str
+        Name of each folder.
+    """
     return [f for f, _ in sorted(FOLDER_RULES)] + [COMPARATIVE_DIR]
 
 
@@ -140,14 +180,26 @@ def default_flags():
     name list out of `globals()`, and noted in its own docstring that a flag
     defined in Module 4 could not be seen from Cell 3b.
 
-    Works in BOTH builds. The package has modules to ask; the inline notebook
-    is one flat namespace with no modules at all, so the relative import
-    below raised `ImportError` there and — since `start_run` does not catch
-    it — the flags were never recorded in the notebook anyone actually runs.
-    In that build the constants are plain globals and are read directly.
+    Returns
+    -------
+    dict
+        Value of each switch, by name.
     """
 
     def _scalar(v):
+        """
+        Reduce a constant to a form the manifest can hold.
+
+        Parameters
+        ----------
+        v : object
+            Value of the constant.
+
+        Returns
+        -------
+        object
+            The value, copied if it is a container, or `_MISSING` if it cannot be recorded.
+        """
         if v is None or isinstance(v, (bool, int, float, str)):
             return v
         if isinstance(v, (list, tuple)) and all(
@@ -163,70 +215,39 @@ def default_flags():
         return _MISSING
 
     out = {}
-    try:
-        from . import (
-            analyse,
-            cycling,
-            detect,
-            fitting,
-            io,
-            params,
-            plots,
-            quality,
-            report,
-            signal,
-        )  # inline-ok: the notebook
-
-        # has no package, raises ImportError here, and the `except` below
-        # reads the same constants from the flat namespace instead. Deliberate
-        # and handled — see the docstring.
-        mods = [
-            signal,
-            detect,
-            fitting,
-            quality,
-            analyse,
-            plots,
-            cycling,
-            io,
-            params,
-            report,
-        ]
-    except ImportError:
-        mods = []
-
-    if mods:
-        for mod in mods:
-            short = mod.__name__.rsplit(".", 1)[-1]
-            for k in dir(mod):
-                if not re.fullmatch(r"[A-Z][A-Z0-9_]*", k):
-                    continue
-                v = _scalar(getattr(mod, k))
-                if v is not _MISSING:
-                    out[f"{short}.{k}"] = v
-        return out
-
-    # Flattened notebook: one namespace, no modules. The names are the same;
-    # only the module prefix is unavailable, so they are recorded bare.
-    g = dict(globals())
-    for k, raw in list(g.items()):
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", k):
-            continue
-        v = _scalar(raw)
-        if v is not _MISSING:
-            out[k] = v
+    for mod in _FLAG_MODULES:
+        short = mod.__name__.rsplit(".", 1)[-1]
+        for k in dir(mod):
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]*", k):
+                continue
+            v = _scalar(getattr(mod, k))
+            if v is not _MISSING:
+                out[f"{short}.{k}"] = v
     return out
 
 
 def _sha256(path, chunk=HASH_CHUNK):
-    """Checksum a file without loading it into memory."""
+    """Checksum a file without loading it into memory.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        File to checksum.
+    chunk : int, optional
+        Number of bytes to read at a time.
+
+    Returns
+    -------
+    str
+        The checksum in hexadecimal, or the reason that the file could not be read.
+    """
     h = hashlib.sha256()
     try:
-        with open(path, "rb") as f:
+        with Path(path).open("rb") as f:
             for block in iter(lambda: f.read(chunk), b""):
                 h.update(block)
         return h.hexdigest()
-    except Exception as exc:
+    except OSError as exc:
         return f"unavailable: {exc}"
 
 
@@ -237,20 +258,25 @@ def _jsonable(obj):
     numpy scalars, numpy arrays, pandas types and Path objects all appear in
     user_parameters depending on how a value was entered, and a manifest that
     fails to write is worse than no manifest at all.
-    """
-    try:
-        import numpy as _np
 
-        if isinstance(obj, (_np.integer,)):
-            return int(obj)
-        if isinstance(obj, (_np.floating,)):
-            return float(obj)
-        if isinstance(obj, (_np.bool_,)):
-            return bool(obj)
-        if isinstance(obj, _np.ndarray):
-            return obj.tolist()
-    except Exception:
-        pass
+    Parameters
+    ----------
+    obj : object
+        Value that `json` cannot write by itself.
+
+    Returns
+    -------
+    object
+        An equivalent built-in type, or the value's string where there is none.
+    """
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.floating):
+        return float(obj)
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
     if isinstance(obj, (set, tuple)):
         return list(obj)
     return str(obj)
@@ -258,7 +284,7 @@ def _jsonable(obj):
 
 def _package_versions():
     """
-    Versions of the libraries whose behaviour a result depends on.
+    Find the versions of the libraries whose behaviour a result depends on.
 
     Called twice, like _pipeline_flags, and for a related reason: on
     2026-08-29 a run recorded lmfit as 'not loaded' because lmfit was not
@@ -268,20 +294,14 @@ def _package_versions():
 
     'not installed' and 'import failed' are now distinguished, because
     'not loaded' read as "we did not check" when it meant "it was not there".
-    """
-    import importlib
-    import importlib.util
 
+    Returns
+    -------
+    dict of str
+        Version of each library by name, or why there is none.
+    """
     out = {}
-    for mod in (
-        "numpy",
-        "scipy",
-        "pandas",
-        "matplotlib",
-        "lmfit",
-        "seaborn",
-        "python_calamine",
-    ):
+    for mod in (*compat.CORE_LIBRARIES, "python_calamine"):
         try:
             if importlib.util.find_spec(mod) is None:
                 out[mod] = "not installed"
@@ -289,7 +309,7 @@ def _package_versions():
             out[mod] = getattr(
                 importlib.import_module(mod), "__version__", "unknown version"
             )
-        except Exception as _e:
+        except compat.IMPORT_ERRORS as _e:
             out[mod] = f"import failed: {type(_e).__name__}"
     return out
 
@@ -298,30 +318,49 @@ def start_run(base_location, version, input_paths=None, note="", flags=None):
     """
     Create a run folder and write the opening manifest.
 
-    Returns (run_dir, manifest). The caller rebinds save_location to run_dir.
+    The caller rebinds save_location to run_dir.
+
+    Parameters
+    ----------
+    base_location : str or pathlib.Path
+        Folder in which the ``runs`` folder is made.
+    version : str
+        Version of Ratatosk.
+    input_paths : list of str or None, optional
+        Files the run will read, which are recorded with their checksums.
+    note : str, optional
+        Free text to record in the manifest.
+    flags : dict or None, optional
+        Module-level switches to record. Defaults to those `default_flags` collects.
+
+    Returns
+    -------
+    tuple
+        Path of the run folder and the manifest.
     """
     stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     run_id = f"{stamp}_v{version}"
-    # normpath so the manifest does not record a path with mixed
+    # Through Path so the manifest does not record a path with mixed
     # separators. Cell 2 builds save_location from a forward-slash string
     # via expanduser, which on Windows yields C:\Users\me/Documents/...
-    run_dir = os.path.normpath(os.path.join(base_location, "runs", run_id))
-    os.makedirs(run_dir, exist_ok=True)
+    run_path = Path(base_location) / "runs" / run_id
+    run_path.mkdir(parents=True, exist_ok=True)
+    run_dir = str(run_path)
 
     inputs = []
     for p in input_paths or []:
         try:
-            st = os.stat(p)
+            st = Path(p).stat()
             inputs.append(
                 {
-                    "path": os.path.abspath(p),
-                    "name": os.path.basename(p),
+                    "path": str(Path(p).absolute()),
+                    "name": Path(p).name,
                     "bytes": st.st_size,
                     "modified": datetime.fromtimestamp(st.st_mtime, UTC).isoformat(),
                     "sha256": _sha256(p),
                 }
             )
-        except Exception as exc:
+        except (OSError, TypeError, ValueError) as exc:
             inputs.append({"path": str(p), "error": str(exc)})
 
     manifest = {
@@ -346,10 +385,25 @@ def start_run(base_location, version, input_paths=None, note="", flags=None):
 
 
 def write_manifest(run_dir, manifest):
-    path = os.path.join(run_dir, "run_manifest.json")
-    with open(path, "w", encoding="utf-8") as f:
+    """
+    Write the manifest to the run folder.
+
+    Parameters
+    ----------
+    run_dir : str or pathlib.Path
+        The run folder.
+    manifest : dict
+        The run's manifest.
+
+    Returns
+    -------
+    str
+        Path of the file written.
+    """
+    path = Path(run_dir) / "run_manifest.json"
+    with path.open("w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, default=_jsonable)
-    return path
+    return str(path)
 
 
 _WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
@@ -358,13 +412,26 @@ _WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
 
 
 def _safe_dirname(name):
+    """
+    Turn a name into one that is a valid folder name on Windows.
+
+    Parameters
+    ----------
+    name : str
+        Name to convert.
+
+    Returns
+    -------
+    str
+        The name, with characters that Windows does not allow replaced by underscores.
+    """
     out = str(name)
     for ch in '<>:"/\\|?*':
         out = out.replace(ch, "_")
     out = out.strip().rstrip(". ") or "dataset"
     # Windows cannot create a directory named CON, PRN, AUX, NUL, COM1-9 or
     # LPT1-9, with or without an extension, and rejects a trailing space.
-    if out.split(".")[0].upper() in _WIN_RESERVED:
+    if out.split(".", maxsplit=1)[0].upper() in _WIN_RESERVED:
         out += "_"
     return out
 
@@ -376,6 +443,20 @@ def _dataset_folder(name, params, used=None):
     Kept short deliberately. Windows caps a full path at 260 characters and
     Ratatosk's own filenames already run to 70, so the descriptive detail
     goes in dataset_info.txt inside the folder rather than in its name.
+
+    Parameters
+    ----------
+    name : str
+        Name of the dataset.
+    params : dict
+        The dataset's parameters.
+    used : set of str or None, optional
+        Folder names already taken, to which the new name is added.
+
+    Returns
+    -------
+    str
+        Name of the folder.
     """
     # Truncate FIRST, then sanitise: slicing after the strip could leave a
     # trailing space or dot, which Windows will not accept in a path segment.
@@ -394,6 +475,29 @@ def _dataset_folder(name, params, used=None):
     return base
 
 
+def _record_line(label, value):
+    """
+    One line of the dataset record, as a label and its value in columns.
+
+    Parameters
+    ----------
+    label : str
+        What the value is.
+    value : object
+        The value. A float is given to four figures and ``None`` is left blank.
+
+    Returns
+    -------
+    str
+        The line, with its line ending.
+    """
+    if value is None:
+        value = ""
+    elif isinstance(value, float):
+        value = f"{value:.4g}"
+    return f"{label:<30} {value}\n"
+
+
 def write_dataset_info(folder, name, params, manifest=None, decided=None):
     """A plain-text record of the cell, written beside its results.
 
@@ -407,6 +511,19 @@ def write_dataset_info(folder, name, params, manifest=None, decided=None):
     `decided` is a plain dict of label -> value, built by the notebook from
     the objects that did the work; anything missing is simply omitted, so an
     older caller still produces a valid record.
+
+    Parameters
+    ----------
+    folder : str or pathlib.Path
+        The dataset's folder.
+    name : str
+        Name of the dataset.
+    params : dict
+        The dataset's parameters.
+    manifest : dict or None, optional
+        The run's manifest.
+    decided : dict or None, optional
+        What the pipeline measured and used, by label.
     """
     src = ""
     for inp in (manifest or {}).get("inputs", []):
@@ -445,27 +562,37 @@ def write_dataset_info(folder, name, params, manifest=None, decided=None):
         ("Max cycle analysed", params.get("max_cycle") or "all cycles"),
     ]
     decided = dict(decided or {})
-    os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, "dataset_info.txt"), "w", encoding="utf-8") as f:
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "dataset_info.txt").open("w", encoding="utf-8") as f:
         f.write("Ratatosk dataset record\n")
         f.write("=" * 58 + "\n")
         for k, v in rows:
-            if isinstance(v, float):
-                v = f"{v:.4g}"
-            f.write(f"{k:<30} {'' if v is None else v}\n")
+            f.write(_record_line(k, v))
         f.write("=" * 58 + "\n")
         if decided:
             f.write("\nWhat the pipeline measured and then used\n")
             f.write("-" * 58 + "\n")
             for k, v in decided.items():
-                if isinstance(v, float):
-                    v = f"{v:.4g}"
-                f.write(f"{k:<30} {'' if v is None else v}\n")
+                f.write(_record_line(k, v))
             f.write("-" * 58 + "\n")
         f.write("Full parameters and checksums: ../run_manifest.json\n")
 
 
 def _classify(filename):
+    """
+    Choose the subfolder an output belongs in from its filename.
+
+    Parameters
+    ----------
+    filename : str
+        Name of the file, without the dataset's name.
+
+    Returns
+    -------
+    str
+        Name of the subfolder, which is ``9_other`` when no rule matches.
+    """
     low = filename.lower()
     for folder, keys in FOLDER_RULES:
         if any(k in low for k in keys):
@@ -487,10 +614,31 @@ def organise_run(
     Idempotent: only files sitting at the top level are moved, so running
     it twice is harmless and running it mid-analysis then again at the end
     simply picks up whatever arrived in between.
+
+    Parameters
+    ----------
+    run_dir : str, pathlib.Path or None, optional
+        The run folder.
+    dataset_names : list of str or None, optional
+        Names of the datasets. Defaults to those in `user_parameters`.
+    user_parameters : dict of dict or None, optional
+        Parameters of each dataset, by name.
+    verbose : bool, optional
+        Whether to log what was done.
+    manifest : dict or None, optional
+        The run's manifest.
+    decided : dict of dict or None, optional
+        What the pipeline measured and used for each dataset, by name.
+
+    Returns
+    -------
+    dict of list
+        Names of the files moved, by the folder they were moved to.
     """
-    if not run_dir or not os.path.isdir(run_dir):
-        print("  No run folder to organise.")
+    if not run_dir or not Path(run_dir).is_dir():
+        logger.warning("  No run folder to organise.")
         return {}
+    run_dir = Path(run_dir)
     # 1.8.7 read `user_parameters` out of the notebook's globals. In a package
     # there is no such namespace, so it is a parameter — and without it every
     # output lands in `_comparative/` because no filename matches a dataset.
@@ -503,9 +651,9 @@ def organise_run(
     }
 
     moved, longest = {}, 0
-    for fn in sorted(os.listdir(run_dir)):
-        src = os.path.join(run_dir, fn)
-        if not os.path.isfile(src) or fn == "run_manifest.json":
+    for src in sorted(run_dir.iterdir()):
+        fn = src.name
+        if not src.is_file() or fn == "run_manifest.json":
             continue
         owner, stem = COMPARATIVE_DIR, fn
         for nm in names:
@@ -515,32 +663,30 @@ def organise_run(
         # One cell loaded means the run-wide figures are that cell's own.
         if owner == COMPARATIVE_DIR and len(names) == 1:
             owner = folder_for[names[0]]
-        dest_dir = os.path.join(run_dir, owner, _classify(stem))
-        os.makedirs(dest_dir, exist_ok=True)
-        dest = os.path.join(dest_dir, fn)
-        if os.path.abspath(src) == os.path.abspath(dest):
+        stage_folder = Path(owner) / _classify(stem)
+        dest = run_dir / stage_folder / fn
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if src == dest:
             continue
-        if os.path.exists(dest):
-            os.remove(dest)
+        dest.unlink(missing_ok=True)
         shutil.move(src, dest)
-        longest = max(longest, len(os.path.abspath(dest)))
-        moved.setdefault(os.path.join(owner, _classify(stem)), []).append(fn)
+        longest = max(longest, len(str(dest.absolute())))
+        moved.setdefault(str(stage_folder), []).append(fn)
 
     # Mirror the run-wide figures into each cell folder.
-    comp_root = os.path.join(run_dir, COMPARATIVE_DIR)
-    if COPY_COMPARATIVE_TO_CELLS and len(names) > 1 and os.path.isdir(comp_root):
+    comp_root = run_dir / COMPARATIVE_DIR
+    if COPY_COMPARATIVE_TO_CELLS and len(names) > 1 and comp_root.is_dir():
         n_copied = 0
-        for stage in sorted(os.listdir(comp_root)):
-            stage_dir = os.path.join(comp_root, stage)
-            if not os.path.isdir(stage_dir):
+        for stage_dir in sorted(comp_root.iterdir()):
+            if not stage_dir.is_dir():
                 continue
-            for fn in sorted(os.listdir(stage_dir)):
-                src_f = os.path.join(stage_dir, fn)
-                if not os.path.isfile(src_f):
+            for src_f in sorted(stage_dir.iterdir()):
+                fn = src_f.name
+                if not src_f.is_file():
                     continue
                 for nm in names:
-                    tgt = os.path.join(run_dir, folder_for[nm], stage)
-                    os.makedirs(tgt, exist_ok=True)
+                    tgt = run_dir / folder_for[nm] / stage_dir.name
+                    tgt.mkdir(parents=True, exist_ok=True)
                     # Some run-wide figures are already called
                     # comparative_*.png, and blindly prefixing gave
                     # comparative_comparative_discharge_capacity.png.
@@ -549,25 +695,25 @@ def organise_run(
                         if fn.startswith(COMPARATIVE_COPY_PREFIX)
                         else COMPARATIVE_COPY_PREFIX + fn
                     )
-                    out = os.path.join(tgt, stem)
-                    if not os.path.exists(out):
+                    out = tgt / stem
+                    if not out.exists():
                         shutil.copy2(src_f, out)
                         n_copied += 1
                         # These are the LONGEST paths a run writes — a
                         # nested cell folder plus a 12-character prefix —
                         # and they were the ones the 260-character warning
                         # never measured.
-                        longest = max(longest, len(os.path.abspath(out)))
+                        longest = max(longest, len(str(out.absolute())))
         if verbose and n_copied:
-            print(
+            logger.info(
                 f"      copied {n_copied} run-wide figure(s) into the "
                 f"{len(names)} cell folder(s), prefixed "
                 f"'{COMPARATIVE_COPY_PREFIX}'"
             )
 
     for nm in names:
-        d = os.path.join(run_dir, folder_for[nm])
-        if os.path.isdir(d):
+        d = run_dir / folder_for[nm]
+        if d.is_dir():
             # The manifest is passed in. `globals().get('RUN_MANIFEST')`
             # was a leftover of the notebook-globals pattern this module
             # exists to remove: run.py's own globals never hold it, so every
@@ -577,12 +723,12 @@ def organise_run(
             )
 
     if verbose and moved:
-        print(f"\n  Sorted {sum(len(v) for v in moved.values())} file(s):")
+        logger.info(f"  Sorted {sum(len(v) for v in moved.values())} file(s):")
         for folder in sorted(moved):
-            print(f"      {folder:<44} {len(moved[folder])} file(s)")
+            logger.info(f"      {folder:<44} {len(moved[folder])} file(s)")
     if longest > 240 and verbose:
-        print(
-            f"      WARNING: longest output path is {longest} "
+        logger.warning(
+            f"      longest output path is {longest} "
             f"characters. Windows fails above 260; shorten the "
             f"composition or move the output folder nearer the "
             f"drive root."
@@ -607,11 +753,35 @@ def finalise_run(
     simply refreshes the inventory. An empty file is recorded as such rather
     than merely present, because a zero-byte CSV passes an existence check
     while containing nothing.
+
+    Parameters
+    ----------
+    run_dir : str, pathlib.Path or None, optional
+        The run folder.
+    manifest : dict or None, optional
+        The run's manifest.
+    verbose : bool, optional
+        Whether to log what was done.
+    organise : bool, optional
+        Whether to sort the files into folders first.
+    flags : dict or None, optional
+        Module-level switches to record. Defaults to those `default_flags` collects.
+    user_parameters : dict of dict or None, optional
+        Parameters of each dataset, by name.
+    decided : dict of dict or None, optional
+        What the pipeline measured and used for each dataset, by name.
+    detection : dict or None, optional
+        Detected peaks of each dataset, from which the reference cycle is recorded.
+
+    Returns
+    -------
+    str or None
+        Path of the manifest, or ``None`` when there is no run to finalise.
     """
     run_dir = run_dir or globals().get("RUN_DIR")
     manifest = manifest if manifest is not None else globals().get("RUN_MANIFEST")
     if not run_dir or manifest is None:
-        print("  No active run to finalise.")
+        logger.warning("  No active run to finalise.")
         return None
 
     if organise:
@@ -628,12 +798,12 @@ def finalise_run(
         for fn in sorted(fns):
             if fn == "run_manifest.json":
                 continue
-            fp = os.path.join(root, fn)
-            size = os.path.getsize(fp)
+            fp = Path(root) / fn
+            size = fp.stat().st_size
             files.append(
                 {
                     "name": fn,
-                    "path": os.path.relpath(fp, run_dir).replace(os.sep, "/"),
+                    "path": fp.relative_to(run_dir).as_posix(),
                     "bytes": size,
                     "empty": size == 0,
                     "sha256": _sha256(fp),
@@ -699,17 +869,18 @@ def finalise_run(
                 _entry["reference_cycle_used"] = _rc
             if _rr:
                 _entry["reference_cycle_reason"] = _rr
-    except Exception:
-        pass
+    except (AttributeError, TypeError) as exc:
+        # The manifest is worth more than this one field, so carry on.
+        logger.warning(f"The reference cycles were not recorded: {exc}")
     path = write_manifest(run_dir, manifest)
 
     if verbose:
         empties = [f["name"] for f in files if f["empty"]]
-        print(f"\n  Run finalised: {len(files)} output file(s) recorded")
-        print(f"  Manifest: {path}")
+        logger.info(f"  Run finalised: {len(files)} output file(s) recorded")
+        logger.info(f"  Manifest: {path}")
         if empties:
-            print(
-                f"  WARNING: {len(empties)} file(s) written empty: "
+            logger.warning(
+                f"  {len(empties)} file(s) written empty: "
                 f"{', '.join(empties[:5])}"
                 f"{' ...' if len(empties) > 5 else ''}"
             )
@@ -722,19 +893,33 @@ def freeze_run(run_dir=None, label="", base_location=None):
 
     Use this the moment a figure goes into a thesis or a paper. The frozen
     copy keeps its manifest, so the provenance travels with it.
+
+    Parameters
+    ----------
+    run_dir : str, pathlib.Path or None, optional
+        The run folder.
+    label : str, optional
+        Text to add to the name of the frozen copy.
+    base_location : str, pathlib.Path or None, optional
+        Folder in which the published copy is kept.
+
+    Returns
+    -------
+    str or None
+        Path of the frozen copy, or ``None`` when there is nothing to freeze.
     """
     run_dir = run_dir or globals().get("RUN_DIR")
     base = base_location or globals().get("BASE_SAVE_LOCATION")
     if not run_dir or not base:
-        print("  Nothing to freeze.")
+        logger.warning("  Nothing to freeze.")
         return None
-    tag = f"{os.path.basename(run_dir)}{('_' + label) if label else ''}"
-    dest = os.path.join(base, FREEZE_ROOT_NAME, tag)
-    if os.path.exists(dest):
-        print(f"  Already frozen: {dest}")
-        return dest
+    tag = f"{Path(run_dir).name}{('_' + label) if label else ''}"
+    dest = Path(base) / FREEZE_ROOT_NAME / tag
+    if dest.exists():
+        logger.info(f"  Already frozen: {dest}")
+        return str(dest)
     shutil.copytree(run_dir, dest)
-    with open(os.path.join(dest, "README.txt"), "w", encoding="utf-8") as f:
+    with (dest / "README.txt").open("w", encoding="utf-8") as f:
         f.write(
             f"Frozen Ratatosk run\n"
             f"Label: {label or '(none)'}\n"
@@ -743,8 +928,8 @@ def freeze_run(run_dir=None, label="", base_location=None):
             f"Do not overwrite or re-run into this folder. Provenance is "
             f"in run_manifest.json.\n"
         )
-    print(f"  Frozen to: {dest}")
-    return dest
+    logger.info(f"  Frozen to: {dest}")
+    return str(dest)
 
 
 def dataset_folders(all_params, dataset_names=None):
@@ -758,6 +943,18 @@ def dataset_folders(all_params, dataset_names=None):
     that set, so `organise_run` created X and X_2 while the notebook wrote
     both START_HERE reports into X, and the second silently replaced the
     first beside the other cell's figures.
+
+    Parameters
+    ----------
+    all_params : dict of dict
+        Parameters of each dataset, by name.
+    dataset_names : list of str or None, optional
+        Names of the datasets. Defaults to those in `all_params`.
+
+    Returns
+    -------
+    dict of str
+        Folder of each dataset, by name.
     """
     # SORTED, BECAUSE `organise_run` SORTS.
     # `_dataset_folder` appends _2 to whichever colliding name it sees SECOND,
@@ -777,5 +974,20 @@ def dataset_folders(all_params, dataset_names=None):
 
 
 def dataset_folder(name, params=None, *, used=None):
-    """One dataset's folder. Prefer `dataset_folders` — see why there."""
+    """One dataset's folder. Prefer `dataset_folders` — see why there.
+
+    Parameters
+    ----------
+    name : str
+        Name of the dataset.
+    params : dict or None, optional
+        The dataset's parameters.
+    used : set of str or None, optional
+        Folder names already taken, to which the new name is added.
+
+    Returns
+    -------
+    str
+        Name of the folder.
+    """
     return _dataset_folder(name, params or {}, used)

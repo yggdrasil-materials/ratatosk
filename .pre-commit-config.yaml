@@ -2,6 +2,7 @@ ci:
   autoupdate_commit_msg: "chore(deps): update pre-commit hooks"
   autofix_commit_msg: "style: pre-commit fixes"
   autoupdate_schedule: "monthly"
+  skip: [ty, pylint, pytest]
 
 exclude: ^.cruft.json|.copier-answers.yml$
 
@@ -110,7 +111,7 @@ repos:
     rev: v1.11.0
     hooks:
       - id: numpydoc-validation
-        exclude: ^noxfile.py$
+        exclude: ^(noxfile\.py|notebooks/example_.*\.py)$
 
   - repo: https://github.com/astral-sh/uv-pre-commit
     rev: 0.13.13

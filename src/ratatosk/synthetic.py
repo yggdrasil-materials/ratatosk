@@ -1,8 +1,10 @@
 """
 Synthetic dQ/dV data with a known right answer.
 
-Why this module exists, and why it is first
--------------------------------------------
+Notes
+-----
+**Why this module exists, and why it is first**
+
 Every conclusion drawn from Ratatosk so far has been inference from cells whose
 true answer nobody knows. That is how a polynomial baseline came to absorb 84%
 of a half-cycle's capacity at R2 = 0.98 without anything noticing for the life
@@ -16,8 +18,8 @@ Design rule: the ground truth is defined by INTEGRATION, not by the fitting
 model. `true_areas` is the analytic integral of each component, so a test that
 recovers it is not merely reproducing its own assumptions.
 
-Cases provided
---------------
+**Cases provided**
+
     two_phase        one sharp peak on a flat background   (an LTO analogue)
     solid_solution   a broad envelope, no discrete peaks   (an NMC111 analogue)
     mixed            discrete peaks plus a continuum       (a P3 analogue)
@@ -51,6 +53,24 @@ def pseudo_voigt(v, centre, sigma, fraction, area):
 
     fraction = 0 -> pure Gaussian, 1 -> pure Lorentzian, matching lmfit's
     convention so the recovered parameters are directly comparable.
+
+    Parameters
+    ----------
+    v : numpy.ndarray
+        Voltages at which to evaluate the peak.
+    centre : float
+        Voltage of the peak's centre.
+    sigma : float
+        Half the full width at half maximum, in volts.
+    fraction : float
+        Lorentzian share of the peak, from 0 to 1.
+    area : float
+        Integral of the peak.
+
+    Returns
+    -------
+    numpy.ndarray
+        Height of the peak at each voltage.
     """
     sigma_g = sigma / np.sqrt(2 * np.log(2))
     gauss = np.exp(-((v - centre) ** 2) / (2 * sigma_g**2)) / (
@@ -78,7 +98,13 @@ class SyntheticHalfCycle:
 
     @property
     def true_closure(self) -> float:
-        """The fraction of the curve's area carried by discrete components."""
+        """The fraction of the curve's area carried by discrete components.
+
+        Returns
+        -------
+        float
+            The components' share of the total area, from 0 to 1.
+        """
         return float(
             self.true_areas.sum() / (self.true_areas.sum() + self.background_area)
         )
@@ -89,8 +115,29 @@ class SyntheticHalfCycle:
 
 def _background(v, kind, scale):
     """
-    Backgrounds are described by shape, not by polynomial degree, so that a
-    test is not rigged in favour of the polynomial the fitter happens to use.
+    Generate a background of a named shape.
+
+    Backgrounds are described by shape, not by polynomial degree, so that a test is not rigged in
+    favour of the polynomial the fitter happens to use.
+
+    Parameters
+    ----------
+    v : numpy.ndarray
+        Voltages at which to evaluate the background.
+    kind : str
+        One of ``"flat"``, ``"linear"``, ``"sigmoid"`` or ``"dome"``.
+    scale : float
+        Height that the shape is scaled by.
+
+    Returns
+    -------
+    numpy.ndarray
+        Height of the background at each voltage.
+
+    Raises
+    ------
+    ValueError
+        If `kind` is not a known shape.
     """
     x = (v - v.min()) / (v.max() - v.min())
     if kind == "flat":
@@ -101,7 +148,8 @@ def _background(v, kind, scale):
         return scale / (1 + np.exp(-12 * (x - 0.45)))
     if kind == "dome":  # broad, polynomial-mimicable
         return scale * np.exp(-((x - 0.5) ** 2) / (2 * 0.28**2))
-    raise ValueError(f"unknown background {kind!r}")
+    error_msg = f"unknown background {kind!r}"
+    raise ValueError(error_msg)
 
 
 def make_case(
@@ -117,10 +165,28 @@ def make_case(
     """
     Build one synthetic half-cycle.
 
-    lsb_mV       voltage least-significant bit. The P3 and LTO exports both
-                 record to 0.1 mV, which is what produces the +/-dQ/dV comb;
-                 set to 0 to disable quantisation and isolate its effect.
-    noise_frac   Gaussian noise as a fraction of the curve's maximum.
+    Parameters
+    ----------
+    case : str, optional
+        Name of an entry of `CASES`.
+    n_points : int, optional
+        Number of points in the curve.
+    v_range : tuple of float or None, optional
+        Lowest and highest voltage. Defaults to the case's own.
+    lsb_mV : float, optional
+        Voltage least-significant bit. The P3 and LTO exports both record to 0.1 mV, which is what
+        produces the +/-dQ/dV comb. Set to 0 to disable quantisation and isolate its effect.
+    noise_frac : float, optional
+        Gaussian noise as a fraction of the curve's maximum.
+    seed : int, optional
+        Seed of the random number generator.
+    quantise : bool, optional
+        Whether to round the voltages to `lsb_mV`.
+
+    Returns
+    -------
+    SyntheticHalfCycle
+        The curve, with the areas and background it was made from.
     """
     spec = CASES[case]
     lo, hi = v_range or spec["v_range"]
@@ -136,7 +202,7 @@ def make_case(
     areas = np.asarray(spec["areas"], float)
 
     clean = np.zeros_like(v)
-    for c, s, f, a in zip(centres, sigmas, fracs, areas):
+    for c, s, f, a in zip(centres, sigmas, fracs, areas, strict=True):
         clean += pseudo_voigt(v, c, s, f, a)
 
     bg = _background(v, spec["background"], spec["background_scale"])
@@ -154,7 +220,7 @@ def make_case(
     inwin = np.array(
         [
             float(trapezoid(pseudo_voigt(v, c, s, f, a), v))
-            for c, s, f, a in zip(centres, sigmas, fracs, areas)
+            for c, s, f, a in zip(centres, sigmas, fracs, areas, strict=True)
         ]
     )
 
@@ -169,14 +235,14 @@ def make_case(
         true_fractions=fracs,
         background_area=bg_area,
         case=case,
-        meta=dict(
-            lsb_mV=lsb_mV,
-            noise_frac=noise_frac,
-            seed=seed,
-            n_points=n_points,
-            background=spec["background"],
-            note=spec["note"],
-        ),
+        meta={
+            "lsb_mV": lsb_mV,
+            "noise_frac": noise_frac,
+            "seed": seed,
+            "n_points": n_points,
+            "background": spec["background"],
+            "note": spec["note"],
+        },
     )
 
 
@@ -186,49 +252,49 @@ def make_case(
 # ---------------------------------------------------------------------------
 
 CASES = {
-    "two_phase": dict(
-        v_range=(1.35, 1.75),
-        centres=[1.529],
-        sigmas=[0.008],
-        fractions=[0.5],
-        areas=[120.0],
-        background="flat",
-        background_scale=6.0,
-        note="LTO analogue: one sharp two-phase peak. Closure should be high "
+    "two_phase": {
+        "v_range": (1.35, 1.75),
+        "centres": [1.529],
+        "sigmas": [0.008],
+        "fractions": [0.5],
+        "areas": [120.0],
+        "background": "flat",
+        "background_scale": 6.0,
+        "note": "LTO analogue: one sharp two-phase peak. Closure should be high "
         "and insensitive to baseline degree.",
-    ),
-    "solid_solution": dict(
-        v_range=(3.0, 4.5),
-        centres=[3.80],
-        sigmas=[0.22],
-        fractions=[0.3],
-        areas=[60.0],
-        background="sigmoid",
-        background_scale=70.0,
-        note="NMC111 analogue: a broad envelope on a smooth rising "
+    },
+    "solid_solution": {
+        "v_range": (3.0, 4.5),
+        "centres": [3.80],
+        "sigmas": [0.22],
+        "fractions": [0.3],
+        "areas": [60.0],
+        "background": "sigmoid",
+        "background_scale": 70.0,
+        "note": "NMC111 analogue: a broad envelope on a smooth rising "
         "background. Closure should be LOW and, because the two are "
         "nearly the same function, poorly determined.",
-    ),
-    "mixed": dict(
-        v_range=(2.0, 4.2),
-        centres=[3.22, 3.30, 3.64, 3.70],
-        sigmas=[0.030, 0.028, 0.035, 0.040],
-        fractions=[0.4, 0.4, 0.5, 0.5],
-        areas=[18.0, 26.0, 22.0, 14.0],
-        background="linear",
-        background_scale=22.0,
-        note="P3 analogue: several discrete peaks over a continuum. Closure "
+    },
+    "mixed": {
+        "v_range": (2.0, 4.2),
+        "centres": [3.22, 3.30, 3.64, 3.70],
+        "sigmas": [0.030, 0.028, 0.035, 0.040],
+        "fractions": [0.4, 0.4, 0.5, 0.5],
+        "areas": [18.0, 26.0, 22.0, 14.0],
+        "background": "linear",
+        "background_scale": 22.0,
+        "note": "P3 analogue: several discrete peaks over a continuum. Closure "
         "should be intermediate and reasonably well determined.",
-    ),
-    "tracking": dict(
-        v_range=(3.05, 4.00),
-        centres=[3.20, 3.42, 3.44, 3.85],
-        sigmas=[0.030, 0.035, 0.012, 0.030],
-        fractions=[0.4, 0.4, 0.4, 0.4],
-        areas=[30.0, 34.0, 9.0, 22.0],
-        background="linear",
-        background_scale=14.0,
-        note="The TRACKING ground truth: three well-separated peaks plus one "
+    },
+    "tracking": {
+        "v_range": (3.05, 4.00),
+        "centres": [3.20, 3.42, 3.44, 3.85],
+        "sigmas": [0.030, 0.035, 0.012, 0.030],
+        "fractions": [0.4, 0.4, 0.4, 0.4],
+        "areas": [30.0, 34.0, 9.0, 22.0],
+        "background": "linear",
+        "background_scale": 14.0,
+        "note": "The TRACKING ground truth: three well-separated peaks plus one "
         "genuine shoulder 20 mV from its parent and a third its width. "
         "Deliberately RESOLVABLE, unlike `mixed`, whose 3.64/3.70 pair "
         "sit 60 mV apart with sigma 35-40 mV and therefore form one "
@@ -240,19 +306,19 @@ CASES = {
         "and every spurious component it seeds there costs four "
         "correlated parameters and seconds of optimiser time without "
         "telling anyone anything.",
-    ),
-    "degenerate": dict(
-        v_range=(3.0, 4.5),
-        centres=[3.75],
-        sigmas=[0.30],
-        fractions=[0.0],
-        areas=[100.0],
-        background="dome",
-        background_scale=40.0,
-        note="A broad Gaussian on a dome. A polynomial can absorb either. Any "
+    },
+    "degenerate": {
+        "v_range": (3.0, 4.5),
+        "centres": [3.75],
+        "sigmas": [0.30],
+        "fractions": [0.0],
+        "areas": [100.0],
+        "background": "dome",
+        "background_scale": 40.0,
+        "note": "A broad Gaussian on a dome. A polynomial can absorb either. Any "
         "honest metric MUST report this as indeterminate rather than "
         "quoting a closure.",
-    ),
+    },
 }
 
 
@@ -292,17 +358,38 @@ def make_series(
     """
     A run of half-cycles with a KNOWN trajectory, and that trajectory.
 
-    Returns `(cycles, truth)`:
-
-        cycles : {cycle_number: SyntheticHalfCycle}, numbered from 1
-        truth  : DataFrame-ready dict of lists with one row per
-                 (cycle, component): cycle, component, centre, sigma, area
-
     `drift_mV_per_cycle` moves every centre up by that much per cycle (the
     sign convention of a polarising cell). `fade_pct_per_cycle` is compound,
     so the area after n cycles is `area * (1 - fade/100) ** (n - 1)` — fade is
     multiplicative in every published capacity model and a linear ramp would
     make the test easier than reality.
+
+    Parameters
+    ----------
+    case : str, optional
+        Name of an entry of `CASES`.
+    n_cycles : int, optional
+        Number of cycles to make.
+    drift_mV_per_cycle : float, optional
+        Shift of every centre per cycle, in mV.
+    fade_pct_per_cycle : float, optional
+        Loss of area per cycle, as a percentage.
+    broadening_pct_per_cycle : float, optional
+        Growth of every width per cycle, as a percentage.
+    noise_frac : float, optional
+        Gaussian noise as a fraction of the curve's maximum.
+    seed : int, optional
+        Seed of the random number generator.
+    **kw : dict
+        Further arguments for `make_case`.
+
+    Returns
+    -------
+    cycles : dict of SyntheticHalfCycle
+        The half-cycles by cycle number, numbered from 1.
+    truth : dict of list
+        One row per cycle and component, in the columns ``cycle``, ``component``, ``centre``,
+        ``sigma`` and ``area``.
     """
     spec = CASES[case]
     base_c = np.asarray(spec["centres"], float)
@@ -330,15 +417,17 @@ def make_series(
         hc.case = case
         hc.meta["cycle"] = n
         cycles[n] = hc
-        for i in range(len(c)):
-            rows.append(
-                dict(
-                    cycle=n,
-                    component=i,
-                    centre=float(c[i]),
-                    sigma=float(sg_[i]),
-                    area=float(hc.true_areas[i]),
-                )
+        rows.extend(
+            {
+                "cycle": n,
+                "component": i,
+                "centre": float(centre),
+                "sigma": float(sigma),
+                "area": float(area),
+            }
+            for i, (centre, sigma, area) in enumerate(
+                zip(c, sg_, hc.true_areas, strict=True)
             )
+        )
     truth = {k: [r[k] for r in rows] for k in rows[0]}
     return cycles, truth

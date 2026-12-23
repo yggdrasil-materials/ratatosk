@@ -1,5 +1,7 @@
 """Tests for the entry_point module."""
 
+from __future__ import annotations
+
 import contextlib
 import os
 import sys

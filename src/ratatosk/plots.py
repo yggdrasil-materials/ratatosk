@@ -18,8 +18,10 @@ byte-for-byte the code that drew the figures you already have.
     shared          _get_display_name  _force_integer_cycles
                     _charge_label      _discharge_label   _apply_pub_style
 
-How the 1.9.0 objects reach 1.8.7's plotting code
--------------------------------------------------
+Notes
+-----
+**How the 1.9.0 objects reach 1.8.7's plotting code**
+
 Those functions take the notebook's dictionaries — `processed_dqdv`,
 `detected_peaks`, `fit_results`, `tracked_peaks`, `user_parameters` — and the
 alternative to keeping them was rewriting fourteen tested plotting functions
@@ -30,8 +32,8 @@ So the adapters go the other way. `as_processed_dqdv`, `as_detected_peaks`,
 `as_fit_results` and `as_tracked` build the 1.8.7 shapes from the 1.9.0
 objects. They are small, they are the only new code here, and they are tested.
 
-The one thing that could not be adapted directly
-------------------------------------------------
+**The one thing that could not be adapted directly**
+
 `plot_fit_quality` asks its fit for `.best_fit` and `.eval_components(x=...)` —
 that is, for a live lmfit `ModelResult`. 1.9.0 deliberately does not keep one:
 a `ModelResult` cannot cross a process boundary through stdlib pickle, and
@@ -43,8 +45,8 @@ rebuilt analytically from the stored parameters, through lmfit's own model
 classes, with no refit. Verified against the data to 3e-7. The plotting
 function is untouched and does not know the difference.
 
-The one change to the fitted model, and why it is not cosmetic
--------------------------------------------------------------
+**The one change to the fitted model, and why it is not cosmetic**
+
 1.9.0 originally prefixed its polynomial baseline `bkg_`; 1.8.7 uses `bg_`.
 `plot_fit_quality` decides which component to draw as the dashed black baseline
 by testing `'bg_' in comp_name`, which `'bkg_'` fails — the baseline would have
@@ -52,19 +54,24 @@ been drawn as a filled peak. The prefix is now `bg_` throughout, matching 1.8.7
 everywhere including the parameter names.
 """
 
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
-import os
 import re
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
 
-import matplotlib.colors as mcolors  # noqa: F401  (used by ported code)
 import matplotlib.patheffects as path_effects
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numpy as np
 import pandas as pd
+from loguru import logger
 from matplotlib import cm, gridspec
 from matplotlib.colors import Normalize
+from matplotlib.lines import Line2D
 
 from . import fitting as _ft
 from .style import (
@@ -99,19 +106,42 @@ __all__ = [
 # =============================================================================
 # FIGURE GEOMETRY — Cell 3's globals, as module state
 # =============================================================================
-# 6.73 in is the RSC double-column width. The ported functions read these as
-# globals, exactly as they did in the notebook.
-figure_width_inches = 6.73
-figure_height_inches = 5.0
+# 6.73 in is the RSC double-column width. The figures of `cycling` read it too.
+@dataclass
+class FigureSize:
+    """
+    Width and height that the figures start from.
+
+    Attributes
+    ----------
+    width : float
+        Width in inches.
+    height : float
+        Height in inches.
+    """
+
+    width: float = 6.73
+    height: float = 5.0
+
+
+# One shared object, so that `set_figure_size` reaches a module that imported it.
+FIGURE_SIZE = FigureSize()
 
 
 def set_figure_size(width_inches=None, height_inches=None):
-    """Set the figure geometry every plot in this module inherits."""
-    global figure_width_inches, figure_height_inches
+    """Set the figure geometry every plot in this module inherits.
+
+    Parameters
+    ----------
+    width_inches : float or None, optional
+        Width of the figures, or ``None`` to leave it as it is.
+    height_inches : float or None, optional
+        Height of the figures, or ``None`` to leave it as it is.
+    """
     if width_inches is not None:
-        figure_width_inches = float(width_inches)
+        FIGURE_SIZE.width = float(width_inches)
     if height_inches is not None:
-        figure_height_inches = float(height_inches)
+        FIGURE_SIZE.height = float(height_inches)
 
 
 # =============================================================================
@@ -203,21 +233,27 @@ _BAND_NOTE = (
 
 
 def _caption(text):
-    """Print a figure caption in the same house style as the cycling cells."""
-    print(section("  Suggested caption"))
-    print(bullet(text, indent=2, label_width=2))
+    """Print a figure caption in the same house style as the cycling cells.
+
+    Parameters
+    ----------
+    text : str
+        The caption.
+    """
+    logger.info(section("  Suggested caption"))
+    logger.info(bullet(text, indent=2, label_width=2))
 
 
 EXCLUDE_FORMATION_FROM_YLIM = True
 SHORT_HALFCYCLE_THRESHOLD = 0.8
 # ONE charge/discharge convention for the whole package. Blue means charge in
-# every figure Ratatosk draws; vermillion means discharge. Both figure
+# every figure Ratatosk draws; vermilion means discharge. Both figure
 # families import these rather than restating them, because until 1.9.1 they
 # disagreed — blue was charge in the dQ/dV figures and DISCHARGE in the
 # cycling figures, in the same run, which is indefensible whatever the
 # convention.
 #
-# From Okabe-Ito. Blue/vermillion is the most robustly distinguishable pair
+# From Okabe-Ito. Blue/vermilion is the most robustly distinguishable pair
 # under deuteranopia and protanopia, and the two differ in lightness so they
 # survive greyscale printing. There is no universal published convention for
 # which is which, so the obligation is internal consistency, and this is it.
@@ -251,14 +287,37 @@ def categorical_colours(n):
 
     Indexing the Okabe-Ito palette instead gives the colours it was designed
     with, in order, and cycles beyond eight rather than interpolating.
+
+    Parameters
+    ----------
+    n : int
+        Number of colours wanted.
+
+    Returns
+    -------
+    list of str
+        The colours, as hexadecimal codes.
     """
     n = max(int(n), 1)
     return [CATEGORICAL_PALETTE[i % len(CATEGORICAL_PALETTE)] for i in range(n)]
 
 
 def categorical_markers(n):
-    """The matching marker shapes, so a series is identified by SHAPE as well
-    as colour — the part that survives greyscale printing."""
+    """Choose the matching marker shapes, one for each series.
+
+    A series is then identified by SHAPE as well as colour, which is the part that survives
+    greyscale printing.
+
+    Parameters
+    ----------
+    n : int
+        Number of markers wanted.
+
+    Returns
+    -------
+    list of str
+        The markers, as matplotlib codes.
+    """
     n = max(int(n), 1)
     return [CATEGORICAL_MARKERS[i % len(CATEGORICAL_MARKERS)] for i in range(n)]
 
@@ -270,17 +329,17 @@ def categorical_markers(n):
 # beside them are distinguished by COLOUR ALONE, and red against green is
 # exactly the pair `CATEGORICAL_PALETTE` exists to keep out of this run.
 # NMC111 cell A draws three shoulders against four primaries in one panel.
-# Vermillion, bluish-green and reddish-purple are separable under both
+# Vermilion, bluish-green and reddish-purple are separable under both
 # deuteranopia and protanopia and differ in lightness for greyscale.
 PEAK_KIND_COLOURS = {
-    "primary": "#D55E00",  # Okabe-Ito vermillion
+    "primary": "#D55E00",  # Okabe-Ito vermilion
     "shoulder": "#009E73",  # Okabe-Ito bluish green
     "truncated": "#CC79A7",
 }  # Okabe-Ito reddish purple
 PEAK_KIND_EDGES = {"primary": "#8C3D00", "shoulder": "#006146", "truncated": "#8A4A6E"}
 
 COLOUR_CHARGE = "#0072B2"  # Okabe-Ito blue
-COLOUR_DISCHARGE = "#D55E00"  # Okabe-Ito vermillion
+COLOUR_DISCHARGE = "#D55E00"  # Okabe-Ito vermilion
 
 # The old names, kept so nothing outside breaks.
 DEFAULT_CHARGE_COLOUR = COLOUR_CHARGE
@@ -306,6 +365,18 @@ def _protocol_window(params, fallback=None):
 
     Cell 3b measured the real thing (the median of the per-cycle limits) and
     put it in `user_parameters`; this reads it back.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+    fallback : tuple of float or None, optional
+        Window to return when the parameters hold none.
+
+    Returns
+    -------
+    tuple of float or None
+        The lower and upper voltage limits, or `fallback`.
     """
     lo = (params or {}).get("voltage_lower_V")
     hi = (params or {}).get("voltage_upper_V")
@@ -318,11 +389,11 @@ def _protocol_window(params, fallback=None):
 
 def _get_display_name(name, params, all_params):
     """
-    Build a display name that distinguishes datasets with the same
-    composition. Uses composition alone if unique across loaded datasets.
-    If multiple datasets share a composition (triplicates), appends a
-    cell identifier extracted from the filename (e.g., 'Cell A') or
-    a numeric index.
+    Build a display name that distinguishes datasets with the same composition.
+
+    Uses composition alone if unique across loaded datasets. If multiple datasets share a
+    composition (triplicates), appends a cell identifier extracted from the filename (e.g., 'Cell
+    A') or a numeric index.
 
     v1.8.1 fix: when filenames contain multiple numbers (e.g.
     Sample_2_1, Sample_2_2 ... Sample_2_9), the function now finds
@@ -333,6 +404,20 @@ def _get_display_name(name, params, all_params):
 
     Usage in all plotting cells:
         composition = _get_display_name(name, params, user_parameters)
+
+    Parameters
+    ----------
+    name : str
+        Name of the dataset.
+    params : dict
+        The dataset's parameters.
+    all_params : dict of dict
+        Parameters of every dataset loaded, by name.
+
+    Returns
+    -------
+    str
+        The name to show.
     """
     composition = params.get("composition", name)
     # Prefer the identifier confirmed in Cell 3 over re-parsing the
@@ -377,15 +462,20 @@ def _get_display_name(name, params, all_params):
 def _force_integer_cycles(ax):
     """
     Force x-axis to show only integer tick values starting from 0.
-    Prevents matplotlib from displaying decimal cycle numbers (e.g.,
-    2.5, 7.5) when the data range is small. Cycle number is always
-    an integer — 2.5 cycles has no physical meaning.
+
+    Prevents matplotlib from displaying decimal cycle numbers (e.g., 2.5, 7.5) when the data range
+    is small. Cycle number is always an integer — 2.5 cycles has no physical meaning.
 
     v1.8: also enforces steps of 5 or 10 for datasets with >20 cycles,
     and ensures the axis starts at 0 with sensible tick placement.
 
     Usage in all plotting cells:
         _force_integer_cycles(ax)
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to change.
     """
     ax.set_xlim(left=0)
     x_max = ax.get_xlim()[1]
@@ -407,16 +497,50 @@ def _force_integer_cycles(ax):
 
 
 def _discharge_label(params):
-    """The label for the 'discharge' half-cycle. See `style.working_ion`."""
+    """The label for the 'discharge' half-cycle. See `style.working_ion`.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+
+    Returns
+    -------
+    str
+        The label, such as ``"Discharge"``.
+    """
     return half_cycle_labels(params)[1]
 
 
 def _charge_label(params):
-    """The label for the 'charge' half-cycle. See `style.working_ion`."""
+    """The label for the 'charge' half-cycle. See `style.working_ion`.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+
+    Returns
+    -------
+    str
+        The label, such as ``"Charge"``.
+    """
     return half_cycle_labels(params)[0]
 
 
 def _apply_pub_style(ax, xlabel="Voltage / V", ylabel="dQ/dV / mAh V$^{-1}$ g$^{-1}$"):
+    """
+    Set the axis labels, ticks and frame to the style used for publication.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to change.
+    xlabel : str, optional
+        Label of the x-axis.
+    ylabel : str, optional
+        Label of the y-axis.
+    """
     ax.set_xlabel(xlabel, fontsize=13)
     ax.set_ylabel(ylabel, fontsize=13)
     ax.tick_params(
@@ -438,10 +562,25 @@ def _detect_short_halfcycles(data, step, threshold=SHORT_HALFCYCLE_THRESHOLD):
     alike before v1.8.6; they are different tests and were separated
     so they can no longer be confused.
 
-    Returns (complete, short): two sorted lists of cycle numbers.
+    Parameters
+    ----------
+    data : dict of pandas.DataFrame
+        Curves by cycle number and step.
+    step : str
+        Half-cycle to check: ``"Charge"`` or ``"Discharge"``.
+    threshold : float, optional
+        Fraction of the median voltage span below which a half-cycle is short. Zero or less turns
+        the check off.
+
+    Returns
+    -------
+    complete : list of int
+        Cycles with a usable half-cycle, in order.
+    short : list of int
+        Cycles whose half-cycle is too short, in order.
     """
     if threshold <= 0.0:
-        all_cycles = sorted([c for c, s in data.keys() if s == step])
+        all_cycles = sorted([c for c, s in data if s == step])
         return all_cycles, []
 
     ranges = {}
@@ -471,6 +610,18 @@ def _waterfall_label_cycles(cycles, max_labels=WATERFALL_MAX_LABELS):
     Always includes the first and last cycle plotted. Everything else
     is evenly spaced, so the annotation density stays constant whether
     the run is 20 cycles or 500.
+
+    Parameters
+    ----------
+    cycles : list of int
+        Cycles plotted, in order.
+    max_labels : int, optional
+        Approximate number of labels wanted.
+
+    Returns
+    -------
+    set of int
+        Cycles to label.
     """
     if not cycles:
         return set()
@@ -488,30 +639,46 @@ def plot_dqdv_all_cycles(
     save_location=None,
     file_format=None,
 ):
+    """
+    Plot the dQ/dV curves of every cycle of each dataset on one axis.
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    exclude_formation : bool, optional
+        Whether to leave the formation cycles out when setting the y-axis limits.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
+    """
     for name, result in processed_dqdv.items():
         params = user_parameters.get(name, {})
         composition = _get_display_name(name, params, user_parameters)
         colour_palette = params.get("colour_palette", "viridis_r")
         data = result["data"]
 
-        all_cycles = sorted(set(c for c, s in data.keys()))
+        all_cycles = sorted({c for c, s in data})
 
-        complete_c, short_c = _detect_short_halfcycles(data, "Charge")
-        complete_d, short_d = _detect_short_halfcycles(data, "Discharge")
+        _, short_c = _detect_short_halfcycles(data, "Charge")
+        _, short_d = _detect_short_halfcycles(data, "Discharge")
         short_all = set(short_c + short_d)
         plot_cycles = [c for c in all_cycles if c not in short_all]
 
         if short_all:
-            print(
+            logger.info(
                 f"  Note: excluding short cycle(s) "
                 f"{sorted(short_all)} from all-cycle overlay"
             )
 
         if not plot_cycles:
-            print(f"  WARNING: No complete cycles for {name}")
+            logger.warning(f"  No complete cycles for {name}")
             continue
 
-        fig, ax = plt.subplots(figsize=(figure_width_inches, figure_height_inches))
+        fig, ax = plt.subplots(figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height))
 
         cmap = plt.get_cmap(colour_palette)
         norm = Normalize(vmin=min(plot_cycles), vmax=max(plot_cycles))
@@ -612,9 +779,9 @@ def plot_dqdv_all_cycles(
         _caption(caption)
 
         if save_location:
-            fpath = os.path.join(
-                save_location,
-                f"{name}_dQdV_all_cycles.{image_format(params, file_format)}",
+            fpath = (
+                Path(save_location)
+                / f"{name}_dQdV_all_cycles.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -630,6 +797,22 @@ def plot_dqdv_key_cycles_combined(
     save_location=None,
     file_format=None,
 ):
+    """
+    Plot the dQ/dV curves of the key cycles, with charge and discharge on one axis.
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    exclude_formation : bool, optional
+        Whether to leave the formation cycles out when setting the y-axis limits.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
+    """
     for name, result in processed_dqdv.items():
         params = user_parameters.get(name, {})
         key_cycles = params.get("key_cycles", DEFAULT_KEY_CYCLES)
@@ -637,14 +820,14 @@ def plot_dqdv_key_cycles_combined(
         colour_palette = params.get("colour_palette", "viridis_r")
         data = result["data"]
 
-        available_cycles = sorted(set(c for c, s in data.keys()))
+        available_cycles = sorted({c for c, s in data})
         key_cycles = [c for c in key_cycles if c in available_cycles]
 
         if not key_cycles:
-            print(f"  WARNING: No key cycles found for {name}")
+            logger.warning(f"  No key cycles found for {name}")
             continue
 
-        fig, ax = plt.subplots(figsize=(figure_width_inches, figure_height_inches))
+        fig, ax = plt.subplots(figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height))
 
         cmap = plt.get_cmap(colour_palette)
         norm = Normalize(vmin=min(key_cycles), vmax=max(key_cycles))
@@ -696,8 +879,6 @@ def plot_dqdv_key_cycles_combined(
             cbar.set_label("Cycle number", fontsize=12)
             cbar.ax.tick_params(labelsize=10)
         else:
-            from matplotlib.lines import Line2D
-
             handles = [
                 Line2D(
                     [0],
@@ -730,7 +911,7 @@ def plot_dqdv_key_cycles_combined(
         _inc = sorted(
             int(c)
             for c in (params.get("incomplete_cycles") or ())
-            if int(c) in set(int(x) for x in key_cycles)
+            if int(c) in {int(x) for x in key_cycles}
         )
         if _inc:
             caption += (
@@ -743,9 +924,9 @@ def plot_dqdv_key_cycles_combined(
         _caption(caption)
 
         if save_location:
-            fpath = os.path.join(
-                save_location,
-                f"{name}_dQdV_key_cycles.{image_format(params, file_format)}",
+            fpath = (
+                Path(save_location)
+                / f"{name}_dQdV_key_cycles.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -761,13 +942,29 @@ def plot_dqdv_key_cycles_split(
     save_location=None,
     file_format=None,
 ):
+    """
+    Plot the dQ/dV curves of the key cycles, with charge and discharge side by side.
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    exclude_formation : bool, optional
+        Whether to leave the formation cycles out when setting the y-axis limits.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
+    """
     for name, result in processed_dqdv.items():
         params = user_parameters.get(name, {})
         key_cycles = params.get("key_cycles", DEFAULT_KEY_CYCLES)
         composition = _get_display_name(name, params, user_parameters)
         data = result["data"]
 
-        available_cycles = sorted(set(c for c, s in data.keys()))
+        available_cycles = sorted({c for c, s in data})
         key_cycles = [c for c in key_cycles if c in available_cycles]
 
         if not key_cycles:
@@ -777,7 +974,7 @@ def plot_dqdv_key_cycles_split(
         fig, (ax_charge, ax_discharge) = plt.subplots(
             1,
             2,
-            figsize=(figure_width_inches, figure_height_inches * 0.75),
+            figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height * 0.75),
             sharey=False,
         )
         fig.suptitle(f"{composition}", fontsize=14, fontweight=FIGURE_TITLE_WEIGHT)
@@ -835,9 +1032,9 @@ def plot_dqdv_key_cycles_split(
         plt.tight_layout()
 
         if save_location:
-            fpath = os.path.join(
-                save_location,
-                f"{name}_dQdV_key_cycles_split.{image_format(params, file_format)}",
+            fpath = (
+                Path(save_location)
+                / f"{name}_dQdV_key_cycles_split.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -872,6 +1069,27 @@ def plot_dqdv_waterfall(
 
     Pass every_n > 1 to sample deliberately; the omitted cycles are
     then listed in the console so the choice is on the record.
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    step : str, optional
+        Half-cycle to draw: ``"Charge"`` or ``"Discharge"``.
+    every_n : int, optional
+        Step between the cycles plotted, where 1 plots them all.
+    offset_scale : float or None, optional
+        Vertical distance between traces, or ``None`` to work it out from `overlap`.
+    overlap : float, optional
+        Fraction of the median trace amplitude by which neighbouring traces overlap.
+    max_height_in : float, optional
+        Greatest height of the figure, in inches.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
     """
     for name, result in processed_dqdv.items():
         params = user_parameters.get(name, {})
@@ -880,7 +1098,7 @@ def plot_dqdv_waterfall(
 
         complete, short = _detect_short_halfcycles(data, step)
         if short:
-            print(
+            logger.info(
                 f"  Note: excluding short {step.lower()} cycle(s) "
                 f"{short} from waterfall"
             )
@@ -888,13 +1106,13 @@ def plot_dqdv_waterfall(
         cycles_to_plot = complete[::every_n]
         if every_n > 1:
             omitted = [c for c in complete if c not in set(cycles_to_plot)]
-            print(
+            logger.info(
                 f"  every_n={every_n}: plotting {len(cycles_to_plot)} of "
                 f"{len(complete)} cycles. Omitted: {omitted}"
             )
 
         if not cycles_to_plot:
-            print(f"  WARNING: No {step} data found for {name}.")
+            logger.warning(f"  No {step} data found for {name}.")
             continue
 
         n_cycles = len(cycles_to_plot)
@@ -915,17 +1133,17 @@ def plot_dqdv_waterfall(
 
         # --- Figure height, bounded --------------------------------
         wanted_h = n_cycles * WATERFALL_HEIGHT_PER_CYCLE_IN
-        _lo = min(max(WATERFALL_MIN_HEIGHT_IN, figure_height_inches), max_height_in)
+        _lo = min(max(WATERFALL_MIN_HEIGHT_IN, FIGURE_SIZE.height), max_height_in)
         fig_h = float(np.clip(wanted_h, _lo, max_height_in))
         if wanted_h > max_height_in and n_cycles > WATERFALL_DENSE_NOTE_ABOVE:
-            print(
+            logger.info(
                 f"  {n_cycles} cycles in {fig_h:.1f} in: traces overlap "
                 f"by {overlap:.0%}. All cycles are shown. Raise "
                 f"max_height_in for a taller figure, or use the "
                 f"heatmap for a compact overview."
             )
 
-        fig, ax = plt.subplots(figsize=(figure_width_inches, fig_h))
+        fig, ax = plt.subplots(figsize=(FIGURE_SIZE.width, fig_h))
 
         cmap = plt.colormaps["viridis_r"]
         norm = Normalize(vmin=min(cycles_to_plot), vmax=max(cycles_to_plot))
@@ -1037,9 +1255,10 @@ def plot_dqdv_waterfall(
             if _ratio > 1.5:
                 _big = sorted(
                     (c for c, a in _amp.items() if a / median_amp > 1.5),
-                    key=lambda c: -_amp[c],
+                    key=_amp.get,
+                    reverse=True,
                 )
-                print(
+                logger.info(
                     f"  {step}: cycle {_tall} is {_ratio:.1f}x the median "
                     f"trace and reaches {_over} row(s) above its own"
                     + (
@@ -1056,9 +1275,9 @@ def plot_dqdv_waterfall(
         plt.tight_layout()
 
         if save_location:
-            fpath = os.path.join(
-                save_location,
-                f"{name}_dQdV_waterfall_{step}.{image_format(params, file_format)}",
+            fpath = (
+                Path(save_location)
+                / f"{name}_dQdV_waterfall_{step}.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -1078,7 +1297,7 @@ def plot_dqdv_heatmap(
     suffix="",
 ):
     """
-    dQ/dV against voltage and cycle, as a heat map.
+    Plot dQ/dV against voltage and cycle, as a heat map.
 
     `envelope` draws the step line at the edge of the range each cycle
     actually traversed, and the note that goes with it. It is the honest
@@ -1086,6 +1305,25 @@ def plot_dqdv_heatmap(
     zero — but it is also a line across a figure, and a figure meant for a
     talk sometimes wants the shape alone. Both are produced by Cell 7b, which
     is why `suffix` exists: the two versions cannot share a filename.
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    step : str, optional
+        Half-cycle to draw: ``"Charge"`` or ``"Discharge"``.
+    v_bins : int, optional
+        Number of voltage bins.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
+    envelope : bool, optional
+        Whether to draw the edge of the range each cycle traversed.
+    suffix : str, optional
+        Text to add to the filename.
     """
     for name, result in processed_dqdv.items():
         params = user_parameters.get(name, {})
@@ -1097,7 +1335,7 @@ def plot_dqdv_heatmap(
 
         complete, short = _detect_short_halfcycles(data, step)
         if short:
-            print(
+            logger.info(
                 f"  Note: excluding short {step.lower()} cycle(s) {short} from heatmap"
             )
 
@@ -1116,7 +1354,9 @@ def plot_dqdv_heatmap(
         # below the first measured point was painted as a flat band of colour
         # that no measurement supports. Both faults are silent, and both are
         # present on every dataset in every run on disk.
-        _vals = [data[(c, step)]["Voltage"].values for c in cycles if (c, step) in data]
+        _vals = [
+            data[(c, step)]["Voltage"].to_numpy() for c in cycles if (c, step) in data
+        ]
         _vals = [v[np.isfinite(v)] for v in _vals]
         _vals = [v for v in _vals if v.size]
         if _vals:
@@ -1135,8 +1375,8 @@ def plot_dqdv_heatmap(
             if (cycle, step) not in data:
                 continue
             df = data[(cycle, step)]
-            _v = df["Voltage"].values
-            _y = df["dQ/dV_processed"].values
+            _v = df["Voltage"].to_numpy()
+            _y = df["dQ/dV_processed"].to_numpy()
             _m = np.isfinite(_v) & np.isfinite(_y)
             if _m.sum() < 2:
                 continue
@@ -1148,13 +1388,13 @@ def plot_dqdv_heatmap(
             _row[(v_centres < _v.min()) | (v_centres > _v.max())] = np.nan
             heatmap_data[i, :] = _row
 
-        fig, ax = plt.subplots(figsize=(figure_width_inches, figure_height_inches))
+        fig, ax = plt.subplots(figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height))
 
         plot_data = np.abs(heatmap_data) if step == "Discharge" else heatmap_data
         # An all-NaN panel is possible now that unvisited voltages are NaN
         # rather than a repeated endpoint, and `nanpercentile` raises on one.
         if not np.isfinite(plot_data).any():
-            print(
+            logger.warning(
                 f"  {name}: no {step.lower()} data in the analysed window, "
                 f"heatmap skipped"
             )
@@ -1297,10 +1537,9 @@ def plot_dqdv_heatmap(
         fig.tight_layout(rect=(0, _note_room, 1, 1))
 
         if save_location:
-            fpath = os.path.join(
-                save_location,
+            fpath = Path(save_location) / (
                 f"{name}_dQdV_heatmap_{step}{suffix}"
-                f".{image_format(params, file_format)}",
+                f".{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -1319,6 +1558,19 @@ def plot_preprocessing_qc(
     of it. Seven dQ/dV figures reached the run folder and the one that
     justifies the preprocessing did not — so a run folder read a month later
     had no record of what the smoothing and binning actually did.
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    cycle : int, optional
+        Cycle to draw.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
     """
     for name, result in processed_dqdv.items():
         params = user_parameters.get(name, {})
@@ -1327,7 +1579,7 @@ def plot_preprocessing_qc(
 
         # Two side-by-side panels: full journal width, shorter height
         fig, (ax_c, ax_d) = plt.subplots(
-            1, 2, figsize=(figure_width_inches, figure_height_inches * 0.75)
+            1, 2, figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height * 0.75)
         )
         fig.suptitle(f"{composition} — Cycle {cycle} preprocessing QC", fontsize=13)
 
@@ -1372,14 +1624,125 @@ def plot_preprocessing_qc(
 
         plt.tight_layout()
         if save_location:
-            fpath = os.path.join(
-                save_location,
-                f"{name}_preprocessing_qc.{image_format(params, file_format)}",
+            fpath = (
+                Path(save_location)
+                / f"{name}_preprocessing_qc.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
         plt.show()
         plt.close(fig)
+
+
+def _height_on_curve(voltage, dqdv, peaks):
+    """
+    Read the heights of peaks off the curve that is drawn.
+
+    Parameters
+    ----------
+    voltage : numpy.ndarray
+        Voltages of the drawn curve, in increasing order.
+    dqdv : numpy.ndarray
+        The drawn dQ/dV at each voltage.
+    peaks : pandas.DataFrame
+        Peaks to place, with their ``voltage``.
+
+    Returns
+    -------
+    numpy.ndarray
+        The height of the curve at each peak.
+    """
+    return np.interp(np.asarray(peaks["voltage"], float), voltage, dqdv)
+
+
+def _draw_peak_markers(ax, peaks, voltage, dqdv, step):
+    """
+    Mark and number the detected peaks of one half-cycle.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Panel to draw on.
+    peaks : pandas.DataFrame
+        Peaks of the half-cycle.
+    voltage : numpy.ndarray
+        Voltages of the drawn curve, in increasing order.
+    dqdv : numpy.ndarray
+        The drawn dQ/dV at each voltage.
+    step : str
+        ``Charge`` or ``Discharge``, which sets where the numbers go.
+    """
+    primary = peaks[~peaks["is_shoulder"] & ~peaks["is_truncated"]]
+    shoulders = peaks[peaks["is_shoulder"]]
+    truncated = peaks[peaks["is_truncated"]]
+    mk = "^" if step == "Charge" else "v"
+
+    # THE MARKER GOES ON THE CURVE THAT IS DRAWN. It used to
+    # be placed at `height_original`, which is the height on
+    # the RAW dQ/dV, while the line plotted here is
+    # `dQ/dV_processed`. Wherever processing changes the
+    # curve — a sharp formation spike is the clearest case —
+    # the marker floated off the line, and a peak found
+    # exactly at the maximum LOOKED like a miss. Detection was
+    # right and the picture said otherwise, which is the worse
+    # of the two failures.
+    #
+    # Interpolating onto the drawn curve is correct whatever
+    # the columns mean, so this cannot drift again if the
+    # processing changes.
+    if not primary.empty:
+        ax.scatter(
+            primary["voltage"],
+            _height_on_curve(voltage, dqdv, primary),
+            color=PEAK_KIND_COLOURS["primary"],
+            s=50,
+            zorder=5,
+            marker=mk,
+            edgecolors=PEAK_KIND_EDGES["primary"],
+            linewidths=0.5,
+        )
+    if not shoulders.empty:
+        ax.scatter(
+            shoulders["voltage"],
+            _height_on_curve(voltage, dqdv, shoulders),
+            color=PEAK_KIND_COLOURS["shoulder"],
+            s=50,
+            zorder=5,
+            marker="s",
+            edgecolors=PEAK_KIND_EDGES["shoulder"],
+            linewidths=0.5,
+        )
+    if not truncated.empty:
+        ax.scatter(
+            truncated["voltage"],
+            _height_on_curve(voltage, dqdv, truncated),
+            color=PEAK_KIND_COLOURS["truncated"],
+            s=60,
+            zorder=5,
+            marker="D",
+            edgecolors=PEAK_KIND_EDGES["truncated"],
+            linewidths=0.5,
+        )
+    for _, pk in peaks.iterrows():
+        if pk["is_truncated"]:
+            clr_a = PEAK_KIND_EDGES["truncated"]
+        elif pk["is_shoulder"]:
+            clr_a = PEAK_KIND_EDGES["shoulder"]
+        else:
+            clr_a = PEAK_KIND_EDGES["primary"]
+        ax.annotate(
+            f"{int(pk['peak_id'])}",
+            (
+                pk["voltage"],
+                float(np.interp(float(pk["voltage"]), voltage, dqdv)),
+            ),
+            textcoords="offset points",
+            xytext=(0, 12 if step == "Charge" else -14),
+            ha="center",
+            fontsize=9,
+            fontweight="bold",
+            color=clr_a,
+        )
 
 
 def plot_detected_peaks(
@@ -1391,14 +1754,28 @@ def plot_detected_peaks(
     file_format=None,
 ):
     """
-    Annotated dQ/dV plots with detected peaks marked.
+    Plot annotated dQ/dV curves with the detected peaks marked.
+
     Markers:
       ▲/▼  red   = primary peaks
       ■    green  = shoulder peaks (d² detected)
       ◆    purple = truncated peaks (retained but clipped at window edge)
-    """
-    import matplotlib.pyplot as plt
 
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    detected_peaks : dict of dict
+        The detected peaks of each dataset by name, as `as_detected_peaks` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    cycles_to_show : list of int or None, optional
+        Cycles to draw, or ``None`` to choose them.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
+    """
     for name in processed_dqdv:
         result = processed_dqdv[name]
         det = detected_peaks[name]
@@ -1407,10 +1784,10 @@ def plot_detected_peaks(
         ref_cycle = det["reference_cycle"]
         data = result["data"]
 
-        available = sorted(set(c for c, s in data.keys()))
+        available = sorted({c for c, s in data})
         # Which cycles have BOTH half-cycles present (a complete cycle).
         _steps_by_cycle = {}
-        for c, s in data.keys():
+        for c, s in data:
             _steps_by_cycle.setdefault(c, set()).add(s)
         complete_cycles = sorted(
             c
@@ -1452,87 +1829,14 @@ def plot_detected_peaks(
                     continue
 
                 df = data[(cycle, step)]
-                v, dq = df["Voltage"].values, df["dQ/dV_processed"].values
+                v, dq = df["Voltage"].to_numpy(), df["dQ/dV_processed"].to_numpy()
                 is_ref = cycle == ref_cycle
                 clr = COLOUR_CHARGE if step == "Charge" else COLOUR_DISCHARGE
                 ax.plot(v, dq, color=clr, linewidth=1.5 if is_ref else 1.0, alpha=0.9)
 
                 peaks = det["peaks"].get((cycle, step), pd.DataFrame())
                 if not peaks.empty:
-                    primary = peaks[~peaks["is_shoulder"] & ~peaks["is_truncated"]]
-                    shoulders = peaks[peaks["is_shoulder"]]
-                    truncated = peaks[peaks["is_truncated"]]
-                    mk = "^" if step == "Charge" else "v"
-
-                    # THE MARKER GOES ON THE CURVE THAT IS DRAWN. It used to
-                    # be placed at `height_original`, which is the height on
-                    # the RAW dQ/dV, while the line plotted here is
-                    # `dQ/dV_processed`. Wherever processing changes the
-                    # curve — a sharp formation spike is the clearest case —
-                    # the marker floated off the line, and a peak found
-                    # exactly at the maximum LOOKED like a miss. Detection was
-                    # right and the picture said otherwise, which is the worse
-                    # of the two failures.
-                    #
-                    # Interpolating onto the drawn curve is correct whatever
-                    # the columns mean, so this cannot drift again if the
-                    # processing changes.
-                    def _on_curve(sub):
-                        return np.interp(np.asarray(sub["voltage"], float), v, dq)
-
-                    if not primary.empty:
-                        ax.scatter(
-                            primary["voltage"],
-                            _on_curve(primary),
-                            color=PEAK_KIND_COLOURS["primary"],
-                            s=50,
-                            zorder=5,
-                            marker=mk,
-                            edgecolors=PEAK_KIND_EDGES["primary"],
-                            linewidths=0.5,
-                        )
-                    if not shoulders.empty:
-                        ax.scatter(
-                            shoulders["voltage"],
-                            _on_curve(shoulders),
-                            color=PEAK_KIND_COLOURS["shoulder"],
-                            s=50,
-                            zorder=5,
-                            marker="s",
-                            edgecolors=PEAK_KIND_EDGES["shoulder"],
-                            linewidths=0.5,
-                        )
-                    if not truncated.empty:
-                        ax.scatter(
-                            truncated["voltage"],
-                            _on_curve(truncated),
-                            color=PEAK_KIND_COLOURS["truncated"],
-                            s=60,
-                            zorder=5,
-                            marker="D",
-                            edgecolors=PEAK_KIND_EDGES["truncated"],
-                            linewidths=0.5,
-                        )
-                    for _, pk in peaks.iterrows():
-                        if pk["is_truncated"]:
-                            clr_a = PEAK_KIND_EDGES["truncated"]
-                        elif pk["is_shoulder"]:
-                            clr_a = PEAK_KIND_EDGES["shoulder"]
-                        else:
-                            clr_a = PEAK_KIND_EDGES["primary"]
-                        ax.annotate(
-                            f"{int(pk['peak_id'])}",
-                            (
-                                pk["voltage"],
-                                float(np.interp(float(pk["voltage"]), v, dq)),
-                            ),
-                            textcoords="offset points",
-                            xytext=(0, 12 if step == "Charge" else -14),
-                            ha="center",
-                            fontsize=9,
-                            fontweight="bold",
-                            color=clr_a,
-                        )
+                    _draw_peak_markers(ax, peaks, v, dq, step)
 
                 n_p = len(peaks)
                 n_sh = peaks["is_shoulder"].sum() if not peaks.empty else 0
@@ -1559,14 +1863,18 @@ def plot_detected_peaks(
                     fontsize=9,
                     va="top",
                     ha="left",
-                    bbox=dict(boxstyle="round,pad=0.3", facecolor="white", alpha=0.8),
+                    bbox={
+                        "boxstyle": "round,pad=0.3",
+                        "facecolor": "white",
+                        "alpha": 0.8,
+                    },
                 )
 
         plt.tight_layout()
         if save_location:
-            fpath = os.path.join(
-                save_location,
-                f"{name}_detected_peaks.{image_format(params, file_format)}",
+            fpath = (
+                Path(save_location)
+                / f"{name}_detected_peaks.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -1581,13 +1889,13 @@ def plot_detected_peaks(
         # with measured values in the same columns — on a broad layered oxide
         # where most detections are shoulders, almost every number in the
         # table was fabricated and nothing said so.
-        print(f"\n  Reference peak summary (Cycle {ref_cycle}):")
+        logger.info(f"  Reference peak summary (Cycle {ref_cycle}):")
         _any_estimated = False
         for step in ["Charge", "Discharge"]:
             rp = det["reference_peaks"][step]
             if rp is not None and not rp.empty:
-                print(f"\n  {step}:")
-                print(
+                logger.info(f"  {step}:")
+                logger.info(
                     f"  {'Peak':>4}  {'Voltage/V':>10}  {'Height':>10}  "
                     f"{'Prominence':>12}  {'FWHM/mV':>8}  {'Type':>12}"
                 )
@@ -1605,18 +1913,213 @@ def plot_detected_peaks(
                     )
                     _w = float(pk["width_V"]) * 1000.0
                     width = "--" if (not np.isfinite(_w) or _w <= 0.0) else f"{_w:.1f}"
-                    print(
+                    logger.info(
                         f"  {int(pk['peak_id']):>4}  {pk['voltage']:>10.4f}  "
                         f"{pk['height']:>10.3f}  {prom:>12}  "
                         f"{width:>8}  {ptype:>12}"
                     )
         if _any_estimated:
-            print(
-                "\n  ~ prominence NOT measured — a shoulder is not a local "
+            logger.info(
+                "  ~ prominence NOT measured — a shoulder is not a local "
                 "maximum, so this is a\n    placeholder of 0.1 x height, and "
                 "it is what ranks the peak if the list is\n    capped. "
                 "-- width not measured, for the same reason."
             )
+
+
+def _cycles_to_check(fit_summary, key_cycles, available, ref_cycle):
+    """
+    The cycles whose fits are drawn when none are asked for.
+
+    Parameters
+    ----------
+    fit_summary : pandas.DataFrame
+        One row for each fitted half-cycle.
+    key_cycles : list[int]
+        Cycles chosen for the dataset, of which the first five are used.
+    available : set[int]
+        Cycles there is data for.
+    ref_cycle : int
+        The reference cycle.
+
+    Returns
+    -------
+    list[int]
+        The key and reference cycles, with the worst fit not already among them
+        and one that failed, so that the figure is an honest check.
+    """
+    shown = set([c for c in key_cycles if c in available][:5])
+    if ref_cycle in available:
+        shown.add(ref_cycle)
+
+    # Add worst-fitting converged cycle for honest QC
+    converged = fit_summary[fit_summary["success"].eq(True)]
+    if not converged.empty:
+        rank = "lowest"
+        worst = converged.loc[converged["r_squared"].idxmin()]
+        if int(worst["cycle"]) in shown:
+            # Worst already shown — find worst unseen
+            rank = "lowest unseen"
+            converged = converged[~converged["cycle"].isin(shown)]
+            if not converged.empty:
+                worst = converged.loc[converged["r_squared"].idxmin()]
+        if int(worst["cycle"]) not in shown:
+            shown.add(int(worst["cycle"]))
+            logger.info(
+                f"  Including cycle {int(worst['cycle'])} "
+                f"({rank} R² = {worst['r_squared']:.4f}, "
+                f"{worst['step']}) for QC"
+            )
+
+    # Also include one failed cycle if any exist
+    failed = fit_summary[fit_summary["success"].eq(False)]
+    if not failed.empty and int(failed["cycle"].iloc[0]) not in shown:
+        shown.add(int(failed["cycle"].iloc[0]))
+        logger.info(
+            f"  Including cycle {int(failed['cycle'].iloc[0])} "
+            f"(FAILED, {failed['step'].iloc[0]}) for QC"
+        )
+    return sorted(shown)
+
+
+def _draw_fit(ax, voltage, fit, step, colour):
+    """
+    Draw a fitted curve and its components over the data.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Panel to draw on.
+    voltage : numpy.ndarray
+        Voltages to draw at.
+    fit : dict
+        The fit, with its ``lmfit_result``.
+    step : str
+        ``Charge`` or ``Discharge``. Discharge is drawn below zero.
+    colour : str
+        Colour of the curves.
+
+    Returns
+    -------
+    bool
+        Whether the model had a baseline to draw.
+    """
+    drew_baseline = False
+    result = fit["lmfit_result"]
+
+    best_fit = result.best_fit
+    if step == "Discharge":
+        best_fit = -best_fit
+
+    ax.plot(
+        voltage,
+        best_fit,
+        color=colour,
+        linewidth=1.5,
+        label="Composite fit",
+    )
+
+    # Individual components
+    comps = result.eval_components(x=voltage)
+    for comp_name, component in comps.items():
+        comp_vals = -component if step == "Discharge" else component
+
+        if "bg_" in comp_name:
+            # Only if there IS one. With no free background
+            # the component is identically zero, and a flat
+            # line at zero labelled "Baseline" tells the
+            # reader the model has something it has not.
+            if float(np.nanmax(np.abs(comp_vals))) <= 0.0:
+                continue
+            drew_baseline = True
+            ax.plot(
+                voltage,
+                comp_vals,
+                "k--",
+                linewidth=0.8,
+                alpha=0.5,
+                label="Baseline",
+            )
+        else:
+            ax.fill_between(voltage, comp_vals, alpha=0.15, color=colour)
+            ax.plot(
+                voltage,
+                comp_vals,
+                color=colour,
+                linewidth=0.6,
+                alpha=0.5,
+                linestyle="--",
+            )
+    return drew_baseline
+
+
+def _draw_residuals(ax, voltage, fit, step, colour):
+    """
+    Draw the difference between the data and a fit.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Panel to draw on.
+    voltage : numpy.ndarray
+        Voltages to draw at.
+    fit : dict
+        The fit, with its ``residuals``.
+    step : str
+        ``Charge`` or ``Discharge``. Discharge is drawn with its sign reversed.
+    colour : str
+        Colour of the curve.
+    """
+    residuals = -fit["residuals"] if step == "Discharge" else fit["residuals"]
+    ax.plot(voltage, residuals, color=colour, linewidth=0.6, alpha=0.7)
+    ax.axhline(y=0, color="grey", linewidth=0.4)
+    ax.fill_between(voltage, residuals, alpha=0.1, color=colour)
+
+
+def _zoom_to_curve(ax, voltage, dqdv):
+    """
+    Limit a panel to the voltages at which the curve rises above its floor.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Panel to limit.
+    voltage : numpy.ndarray
+        Voltages of the curve.
+    dqdv : numpy.ndarray
+        The dQ/dV at each voltage.
+    """
+    # THE PANEL SHOWS THE FEATURE, NOT THE WHOLE WINDOW.
+    # No x-limit was ever set here, so both panels spanned the
+    # full analysis range. On a sharp profile that is unreadable:
+    # LTO's single peak is about 40 mV wide inside a 1.3 V window
+    # — roughly 3% of the axis — and the discharge panel renders
+    # as a vertical line. A fit was misread by 4x because of it.
+    #
+    # The limits are taken from where the CURVE actually is: the
+    # span over which |dQ/dV| stays above PEAK_FIT_XLIM_FLOOR of
+    # its own maximum, padded, with a minimum width so a very
+    # narrow peak still gets context around it rather than
+    # filling the panel edge to edge. `sharex` carries it to the
+    # residual panel. Nothing is cropped that carries signal, and
+    # a curve that genuinely fills the window is unchanged.
+    with suppress(IndexError, TypeError, ValueError):
+        _amp = np.abs(np.asarray(dqdv, float))
+        _mx = float(np.nanmax(_amp)) if _amp.size else 0.0
+        if _mx > 0:
+            _keep = np.asarray(voltage, float)[_amp >= PEAK_FIT_XLIM_FLOOR * _mx]
+            if _keep.size:
+                _lo, _hi = float(_keep.min()), float(_keep.max())
+                _pad = max(
+                    PEAK_FIT_XLIM_PAD * (_hi - _lo),
+                    0.5 * (PEAK_FIT_XLIM_MIN_V - (_hi - _lo)),
+                    0.0,
+                )
+                _v0 = float(np.nanmin(voltage))
+                _v1 = float(np.nanmax(voltage))
+                _lo, _hi = max(_v0, _lo - _pad), min(_v1, _hi + _pad)
+                if _hi > _lo:
+                    ax.set_xlim(_lo, _hi)
 
 
 def plot_fit_quality(
@@ -1629,8 +2132,7 @@ def plot_fit_quality(
     file_format=None,
 ):
     """
-    Show fitted curves overlaid on data with individual components
-    and Rietveld-style residual panels.
+    Show fitted curves over the data, with components and Rietveld-style residuals.
 
     Grey = data, coloured line = composite fit, shaded fills = individual
     named components. The dashed black baseline is drawn only where one
@@ -1640,6 +2142,23 @@ def plot_fit_quality(
 
     Automatically includes the worst converged cycle and one failed
     cycle (if any) for honest quality assessment.
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    detected_peaks : dict of dict
+        The detected peaks of each dataset by name, as `as_detected_peaks` returns them.
+    fit_results : dict of dict
+        The fits of each dataset by name, as `as_fit_results` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    cycles_to_show : list of int or None, optional
+        Cycles to draw, or ``None`` to choose them.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
     """
     for name in fit_results:
         data = processed_dqdv[name]["data"]
@@ -1652,55 +2171,9 @@ def plot_fit_quality(
         ref_cycle = det["reference_cycle"]
 
         if cycles_to_show is None:
-            available = sorted(set(c for c, s in data.keys()))
-            cycles_to_show_actual = sorted(
-                set([c for c in key_cycles if c in available][:5])
+            cycles_to_show_actual = _cycles_to_check(
+                fs, key_cycles, {c for c, _ in data}, ref_cycle
             )
-            if ref_cycle not in cycles_to_show_actual and ref_cycle in available:
-                cycles_to_show_actual = sorted(set(cycles_to_show_actual + [ref_cycle]))
-
-            # Add worst-fitting converged cycle for honest QC
-            converged = fs[fs["success"] == True]
-            if not converged.empty:
-                worst = converged.loc[converged["r_squared"].idxmin()]
-                worst_cycle = int(worst["cycle"])
-                if worst_cycle not in cycles_to_show_actual:
-                    cycles_to_show_actual = sorted(
-                        set(cycles_to_show_actual + [worst_cycle])
-                    )
-                    print(
-                        f"  Including cycle {worst_cycle} "
-                        f"(lowest R² = {worst['r_squared']:.4f}, "
-                        f"{worst['step']}) for QC"
-                    )
-                else:
-                    # Worst already shown — find worst unseen
-                    unseen = converged[~converged["cycle"].isin(cycles_to_show_actual)]
-                    if not unseen.empty:
-                        worst2 = unseen.loc[unseen["r_squared"].idxmin()]
-                        w2_cycle = int(worst2["cycle"])
-                        cycles_to_show_actual = sorted(
-                            set(cycles_to_show_actual + [w2_cycle])
-                        )
-                        print(
-                            f"  Including cycle {w2_cycle} "
-                            f"(lowest unseen R² = "
-                            f"{worst2['r_squared']:.4f}, "
-                            f"{worst2['step']}) for QC"
-                        )
-
-            # Also include one failed cycle if any exist
-            failed = fs[fs["success"] == False]
-            if not failed.empty:
-                fail_cycle = int(failed["cycle"].iloc[0])
-                fail_step = failed["step"].iloc[0]
-                if fail_cycle not in cycles_to_show_actual:
-                    cycles_to_show_actual = sorted(
-                        set(cycles_to_show_actual + [fail_cycle])
-                    )
-                    print(
-                        f"  Including cycle {fail_cycle} (FAILED, {fail_step}) for QC"
-                    )
         else:
             cycles_to_show_actual = cycles_to_show
 
@@ -1733,8 +2206,8 @@ def plot_fit_quality(
                     continue
 
                 df = data[(cycle, step)]
-                voltage = df["Voltage"].values
-                dqdv = df["dQ/dV_processed"].values
+                voltage = df["Voltage"].to_numpy()
+                dqdv = df["dQ/dV_processed"].to_numpy()
 
                 colour = COLOUR_CHARGE if step == "Charge" else COLOUR_DISCHARGE
                 ax.plot(
@@ -1743,80 +2216,25 @@ def plot_fit_quality(
 
                 fit = fits.get((cycle, step))
                 if fit is not None and fit.get("lmfit_result") is not None:
-                    result = fit["lmfit_result"]
-
-                    best_fit = result.best_fit
-                    if step == "Discharge":
-                        best_fit = -best_fit
-
-                    ax.plot(
-                        voltage,
-                        best_fit,
-                        color=colour,
-                        linewidth=1.5,
-                        label="Composite fit",
-                    )
-
-                    # Individual components
-                    comps = result.eval_components(x=voltage)
-                    for comp_name, comp_vals in comps.items():
-                        if step == "Discharge":
-                            comp_vals = -comp_vals
-
-                        if "bg_" in comp_name:
-                            # Only if there IS one. With no free background
-                            # the component is identically zero, and a flat
-                            # line at zero labelled "Baseline" tells the
-                            # reader the model has something it has not.
-                            if float(np.nanmax(np.abs(comp_vals))) <= 0.0:
-                                continue
-                            _drew_baseline = True
-                            ax.plot(
-                                voltage,
-                                comp_vals,
-                                "k--",
-                                linewidth=0.8,
-                                alpha=0.5,
-                                label="Baseline",
-                            )
-                        else:
-                            ax.fill_between(
-                                voltage, comp_vals, alpha=0.15, color=colour
-                            )
-                            ax.plot(
-                                voltage,
-                                comp_vals,
-                                color=colour,
-                                linewidth=0.6,
-                                alpha=0.5,
-                                linestyle="--",
-                            )
-
-                    is_ref = cycle == ref_cycle
-                    suffix = " (REF)" if is_ref else ""
+                    _drew_baseline |= _draw_fit(ax, voltage, fit, step, colour)
+                    _suffix = " (REF)" if cycle == ref_cycle else ""
                     ax.text(
                         0.02,
                         0.95,
-                        f"R² = {fit['r_squared']:.4f}{suffix}",
+                        f"R² = {fit['r_squared']:.4f}{_suffix}",
                         transform=ax.transAxes,
                         fontsize=9,
                         va="top",
                         ha="left",
-                        bbox=dict(
-                            boxstyle="round,pad=0.3", facecolor="white", alpha=0.8
-                        ),
+                        bbox={
+                            "boxstyle": "round,pad=0.3",
+                            "facecolor": "white",
+                            "alpha": 0.8,
+                        },
                     )
 
-                    # Difference plot
-                    residuals = fit["residuals"]
-                    if residuals is not None:
-                        if step == "Discharge":
-                            residuals = -residuals
-                        ax_res.plot(
-                            voltage, residuals, color=colour, linewidth=0.6, alpha=0.7
-                        )
-                        ax_res.axhline(y=0, color="grey", linewidth=0.4)
-                        ax_res.fill_between(voltage, residuals, alpha=0.1, color=colour)
+                    if fit["residuals"] is not None:
+                        _draw_residuals(ax_res, voltage, fit, step, colour)
 
                 elif fit is not None and not fit.get("success", False):
                     ax.text(
@@ -1832,41 +2250,7 @@ def plot_fit_quality(
                         alpha=0.5,
                     )
 
-                # THE PANEL SHOWS THE FEATURE, NOT THE WHOLE WINDOW.
-                # No x-limit was ever set here, so both panels spanned the
-                # full analysis range. On a sharp profile that is unreadable:
-                # LTO's single peak is about 40 mV wide inside a 1.3 V window
-                # — roughly 3% of the axis — and the discharge panel renders
-                # as a vertical line. A fit was misread by 4x because of it.
-                #
-                # The limits are taken from where the CURVE actually is: the
-                # span over which |dQ/dV| stays above PEAK_FIT_XLIM_FLOOR of
-                # its own maximum, padded, with a minimum width so a very
-                # narrow peak still gets context around it rather than
-                # filling the panel edge to edge. `sharex` carries it to the
-                # residual panel. Nothing is cropped that carries signal, and
-                # a curve that genuinely fills the window is unchanged.
-                try:
-                    _amp = np.abs(np.asarray(dqdv, float))
-                    _mx = float(np.nanmax(_amp)) if _amp.size else 0.0
-                    if _mx > 0:
-                        _keep = np.asarray(voltage, float)[
-                            _amp >= PEAK_FIT_XLIM_FLOOR * _mx
-                        ]
-                        if _keep.size:
-                            _lo, _hi = float(_keep.min()), float(_keep.max())
-                            _pad = max(
-                                PEAK_FIT_XLIM_PAD * (_hi - _lo),
-                                0.5 * (PEAK_FIT_XLIM_MIN_V - (_hi - _lo)),
-                                0.0,
-                            )
-                            _v0 = float(np.nanmin(voltage))
-                            _v1 = float(np.nanmax(voltage))
-                            _lo, _hi = max(_v0, _lo - _pad), min(_v1, _hi + _pad)
-                            if _hi > _lo:
-                                ax.set_xlim(_lo, _hi)
-                except Exception:
-                    pass
+                _zoom_to_curve(ax, voltage, dqdv)
 
                 # Fit panel formatting
                 ax.set_title(f"Cycle {cycle} — {step}", fontsize=11)
@@ -1894,8 +2278,9 @@ def plot_fit_quality(
         )
 
         if save_location:
-            fpath = os.path.join(
-                save_location, f"{name}_peak_fits.{image_format(params, file_format)}"
+            fpath = (
+                Path(save_location)
+                / f"{name}_peak_fits.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -1932,18 +2317,145 @@ def plot_fit_quality(
 # "peak area, which is proportional to the capacity stored by that process" —
 # and that caption is the line that gets pasted into a manuscript.
 def _areas_are_capacities(summary, step=None):
-    """False if any tracked peak (of this step) had its area caveated."""
+    """False if any tracked peak (of this step) had its area caveated.
+
+    Parameters
+    ----------
+    summary : dict of dict or None
+        Summary of each tracked peak, by its identifier.
+    step : str or None, optional
+        Half-cycle to check, or ``None`` for both.
+
+    Returns
+    -------
+    tuple
+        Whether the areas can be read as capacities, and the first reason given if not.
+    """
     if not summary:
         return True, ""
     _reason = ""
     _ok = True
-    for _k, _s in summary.items():
+    for _s in summary.values():
         if step is not None and _s.get("step") != step:
             continue
         if _s.get("area_retention_trustworthy") is False:
             _ok = False
             _reason = _reason or str(_s.get("area_withheld_reason") or "")
     return _ok, _reason
+
+
+# The standard error behind the band of each trend panel, how many of it make one
+# standard error of what is plotted, and where the band is clipped for display.
+_TREND_STDERR = {
+    "centre": ("centre_stderr", 1.0, TREND_BAND_CLIP_V),
+    "amplitude_area": ("amplitude_stderr", 1.0, None),
+    "fwhm": ("sigma_stderr", 2.0, TREND_BAND_CLIP_V),
+}
+
+
+def _has_stderr(peak, column):
+    """
+    Whether the fits of a tracked peak carry the errors for a band.
+
+    Parameters
+    ----------
+    peak : pandas.DataFrame
+        The reliable cycles of one tracked peak.
+    column : str
+        Column that is plotted: ``centre``, ``amplitude_area`` or ``fwhm``.
+
+    Returns
+    -------
+    bool
+        ``True`` if there are two cycles or more and any has a standard error.
+    """
+    error_column = _TREND_STDERR[column][0]
+    return (
+        error_column in peak.columns
+        and len(peak) >= 2
+        and bool(peak[error_column].notna().any())
+    )
+
+
+def _has_split_widths(peak):
+    """
+    Whether a tracked peak was fitted with a separate width for each flank.
+
+    Parameters
+    ----------
+    peak : pandas.DataFrame
+        The cycles of one tracked peak.
+
+    Returns
+    -------
+    bool
+        ``True`` if any cycle has a standard error for the right-hand width.
+    """
+    return "sigma_r_stderr" in peak.columns and bool(
+        peak["sigma_r_stderr"].notna().any()
+    )
+
+
+def _stderr_band(peak, column):
+    """
+    The band of one standard error either side of a trend.
+
+    Until 1.9.0.4 only the centre carried one, although the fit returns a
+    standard error for every parameter and `track_peaks` carries them all into
+    `tracked_df`: the area panel simply was not reading `amplitude_stderr`, and
+    FWHM is 2 x sigma exactly (`fitting._FWHM_FACTOR`), so its error is
+    2 x sigma_stderr. A trend drawn without them invites the reader to believe
+    a wobble that the fit itself calls noise.
+
+    Parameters
+    ----------
+    peak : pandas.DataFrame
+        The reliable cycles of one tracked peak.
+    column : str
+        Column that is plotted: ``centre``, ``amplitude_area`` or ``fwhm``.
+
+    Returns
+    -------
+    tuple[pandas.Series, pandas.Series, int]
+        The lower edge, the upper edge and how many errors were clipped.
+    """
+    error_column, error_scale, limit = _TREND_STDERR[column]
+    error = peak[error_column].fillna(0) * error_scale
+    if column == "fwhm" and _has_split_widths(peak):
+        # FWHM IS NO LONGER 2 x SIGMA. With a split lineshape it is
+        # sigma + sigma_r, so its error is the two errors ADDED — not in
+        # quadrature: the widths are tied by one shared ratio
+        # (sigma_r = k * sigma), so they move together and a quadrature sum
+        # would understate a correlated pair. On LTO, where k is about 9, the
+        # old 2 x sigma_stderr drew a band five times too narrow.
+        error = peak["sigma_stderr"].fillna(0) + peak["sigma_r_stderr"].fillna(0)
+    clipped = 0
+    if limit is not None:
+        # Clipped for display: one unconverged cycle otherwise draws a triangle
+        # across the panel. COUNTED, because `_BAND_NOTE` in the caption tells
+        # the reader to look for a band wider than the trend it describes — and
+        # after a 20 mV cap no such band can be drawn on these two panels, so
+        # the instruction was unfollowable. NMC cell B has a `centre_stderr` of
+        # 14.7 V on a row flagged reliable; P3 cell C one of 153 V. Both
+        # rendered as a tidy +/-20 mV.
+        clipped = int((error > limit).sum())
+        error = error.clip(upper=limit)
+    else:
+        # No natural ceiling on an area, so clip to the peak's own median area
+        # instead of a constant.
+        median_area = float(peak["amplitude_area"].abs().median())
+        if np.isfinite(median_area) and median_area > 0:
+            error = error.clip(upper=median_area)
+    lower = peak[column] - error
+    if column in ("fwhm", "amplitude_area"):
+        # A NEGATIVE WIDTH IS NOT A LOWER BOUND. On LTO cell C cycle 10
+        # `sigma_stderr` (3.603e-3) exceeded `sigma` (3.000e-3) — a component
+        # sitting on its floor, whose error is therefore not a measurement
+        # either — and the band was drawn through zero into negative FWHM.
+        # Clipped here so the figure cannot state an impossibility; the flag
+        # that says WHY belongs in the table.
+        lower = lower.clip(lower=0.0)
+    return lower, peak[column] + error, clipped
 
 
 def plot_tracked_trends(tracked, user_parameters, save_location=None, file_format=None):
@@ -1953,6 +2465,17 @@ def plot_tracked_trends(tracked, user_parameters, save_location=None, file_forma
     Each tracked peak gets its own colour. Shoulder peaks use square
     markers; ghost peaks are omitted entirely from trend plots as their
     area values are meaningless.
+
+    Parameters
+    ----------
+    tracked : dict of dict
+        The tracked peaks of each dataset by name, as `as_tracked` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
     """
     for name, tr in tracked.items():
         params = user_parameters.get(name, {})
@@ -2008,10 +2531,10 @@ def plot_tracked_trends(tracked, user_parameters, save_location=None, file_forma
                     pk_good = pk
                     pk_bad = pk.iloc[0:0]
 
-                for ax, col, ylabel in [
-                    (ax1, "centre", "Centre voltage / V"),
-                    (ax2, "amplitude_area", "Peak area (∝ capacity)"),
-                    (ax3, "fwhm", "FWHM / mV"),
+                for ax, col in [
+                    (ax1, "centre"),
+                    (ax2, "amplitude_area"),
+                    (ax3, "fwhm"),
                 ]:
                     scale = 1000 if col == "fwhm" else 1
                     ax.plot(
@@ -2041,80 +2564,15 @@ def plot_tracked_trends(tracked, user_parameters, save_location=None, file_forma
                             fillstyle="none",
                             alpha=0.35,
                         )
-                    # A +/-1 sigma envelope on all three panels. Until
-                    # 1.9.0.4 only the centre carried one, although the fit
-                    # returns a standard error for every parameter and
-                    # `track_peaks` carries them all into `tracked_df`: the
-                    # area panel simply was not reading `amplitude_stderr`,
-                    # and FWHM is 2 x sigma exactly (`fitting._FWHM_FACTOR`),
-                    # so its error is 2 x sigma_stderr. A trend drawn without
-                    # them invites the reader to believe a wobble that the
-                    # fit itself calls noise.
-                    _err_col, _err_scale, _clip = {
-                        "centre": ("centre_stderr", 1.0, TREND_BAND_CLIP_V),
-                        "amplitude_area": ("amplitude_stderr", 1.0, None),
-                        "fwhm": ("sigma_stderr", 2.0, TREND_BAND_CLIP_V),
-                    }[col]
-                    if (
-                        _err_col in pk_good.columns
-                        and not pk_good.empty
-                        and pk_good[_err_col].notna().any()
-                        and len(pk_good) >= 2
-                    ):
-                        se = pk_good[_err_col].fillna(0) * _err_scale
-                        if (
-                            col == "fwhm"
-                            and "sigma_r_stderr" in pk_good.columns
-                            and pk_good["sigma_r_stderr"].notna().any()
-                        ):
-                            _split_seen = True
-                        if col == "fwhm" and "sigma_r_stderr" in pk_good.columns:
-                            # FWHM IS NO LONGER 2 x SIGMA. With a split
-                            # lineshape it is sigma + sigma_r, so its error is
-                            # the two errors ADDED — not in quadrature: the
-                            # widths are tied by one shared ratio
-                            # (sigma_r = k * sigma), so they move together and
-                            # a quadrature sum would understate a correlated
-                            # pair. On LTO, where k is about 9, the old
-                            # 2 x sigma_stderr drew a band five times too
-                            # narrow.
-                            _sr = pk_good["sigma_r_stderr"]
-                            if _sr.notna().any():
-                                se = pk_good["sigma_stderr"].fillna(0) + _sr.fillna(0)
-                        if _clip is not None:
-                            # Clipped for display: one unconverged cycle
-                            # otherwise draws a triangle across the panel.
-                            # COUNTED, because `_BAND_NOTE` in the caption
-                            # tells the reader to look for a band wider than
-                            # the trend it describes — and after a 20 mV cap
-                            # no such band can be drawn on these two panels,
-                            # so the instruction was unfollowable. NMC cell B
-                            # has a `centre_stderr` of 14.7 V on a row flagged
-                            # reliable; P3 cell C one of 153 V. Both rendered
-                            # as a tidy +/-20 mV.
-                            _n_band_clipped += int((se > _clip).sum())
-                            se = se.clip(upper=_clip)
-                        else:
-                            # No natural ceiling on an area, so clip to the
-                            # peak's own median area instead of a constant.
-                            _med = float(pk_good["amplitude_area"].abs().median())
-                            if np.isfinite(_med) and _med > 0:
-                                se = se.clip(upper=_med)
-                        _lo = (pk_good[col] - se) * scale
-                        if col in ("fwhm", "amplitude_area"):
-                            # A NEGATIVE WIDTH IS NOT A LOWER BOUND. On LTO
-                            # cell C cycle 10 `sigma_stderr` (3.603e-3)
-                            # exceeded `sigma` (3.000e-3) — a component
-                            # sitting on its floor, whose error is therefore
-                            # not a measurement either — and the band was
-                            # drawn through zero into negative FWHM. Clipped
-                            # here so the figure cannot state an impossibility;
-                            # the flag that says WHY belongs in the table.
-                            _lo = _lo.clip(lower=0.0)
+                    # A +/-1 sigma envelope on all three panels.
+                    if _has_stderr(pk_good, col):
+                        lower, upper, clipped = _stderr_band(pk_good, col)
+                        _n_band_clipped += clipped
+                        _split_seen |= col == "fwhm" and _has_split_widths(pk_good)
                         ax.fill_between(
                             pk_good["cycle"],
-                            _lo,
-                            (pk_good[col] + se) * scale,
+                            lower * scale,
+                            upper * scale,
                             alpha=0.15,
                             color=clr,
                         )
@@ -2142,9 +2600,9 @@ def plot_tracked_trends(tracked, user_parameters, save_location=None, file_forma
 
             plt.tight_layout()
             if save_location:
-                fpath = os.path.join(
-                    save_location,
-                    f"{name}_peak_trends_{step}.{image_format(params, file_format)}",
+                fpath = (
+                    Path(save_location)
+                    / f"{name}_peak_trends_{step}.{image_format(params, file_format)}"
                 )
                 fig.savefig(fpath, dpi=300, bbox_inches="tight")
                 saved(fpath)
@@ -2193,9 +2651,21 @@ def plot_tracked_trends(tracked, user_parameters, save_location=None, file_forma
 def _build_ref_voltage_lookup(tracked_peaks, name):
     """
     Build a fixed peak_id → reference_voltage lookup for labelling.
-    Uses the reference_peaks source (which always has ref_V) rather
-    than per-cycle tracked data (which may not include all peaks in
-    every cycle, causing nan labels).
+
+    Uses the reference_peaks source (which always has ref_V) rather than per-cycle tracked data
+    (which may not include all peaks in every cycle, causing nan labels).
+
+    Parameters
+    ----------
+    tracked_peaks : dict of dict
+        The tracked peaks of each dataset by name, as `as_tracked` returns them.
+    name : str
+        Name of the dataset.
+
+    Returns
+    -------
+    dict of float
+        Reference voltage of each peak, by step and peak identifier.
     """
     lookup = {}
     ref_peaks = tracked_peaks[name]["reference_peaks"]
@@ -2211,7 +2681,19 @@ def _build_ref_voltage_lookup(tracked_peaks, name):
 def plot_delta_v(
     delta_v_results, user_parameters, save_location=None, file_format=None
 ):
-    """Plot ΔV evolution with error bands and linear trend."""
+    """Plot ΔV evolution with error bands and linear trend.
+
+    Parameters
+    ----------
+    delta_v_results : dict of dict
+        The voltage gaps of each dataset by name, with their trends.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
+    """
     for name, dvr in delta_v_results.items():
         params = user_parameters.get(name, {})
         composition = _get_display_name(name, params, user_parameters)
@@ -2224,7 +2706,7 @@ def plot_delta_v(
         pair_labels = sorted(dv_df["pair_label"].unique())
         colours = categorical_colours(len(pair_labels))
 
-        fig, ax = plt.subplots(figsize=(figure_width_inches, figure_height_inches))
+        fig, ax = plt.subplots(figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height))
 
         _n_clipped = 0
         for i, label in enumerate(pair_labels):
@@ -2265,7 +2747,7 @@ def plot_delta_v(
 
         ax.set_xlabel("Cycle number", fontsize=13)
         _force_integer_cycles(ax)
-        ax.set_ylabel("ΔV (charge − discharge) / mV", fontsize=13)
+        ax.set_ylabel("ΔV (charge - discharge) / mV", fontsize=13)
         ax.set_title(f"{composition} — polarisation evolution (ΔV)", fontsize=14)
         if _n_clipped:
             ax.text(
@@ -2287,8 +2769,9 @@ def plot_delta_v(
 
         plt.tight_layout()
         if save_location:
-            fpath = os.path.join(
-                save_location, f"{name}_delta_v.{image_format(params, file_format)}"
+            fpath = (
+                Path(save_location)
+                / f"{name}_delta_v.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -2319,8 +2802,22 @@ def plot_capacity_attribution(
     attribution, tracked_peaks, user_parameters, save_location=None, file_format=None
 ):
     """
-    Two-panel capacity attribution: absolute areas + stacked fractions.
+    Plot the capacity attribution as absolute areas and as stacked fractions.
+
     Uses fixed reference voltage lookup for consistent labels.
+
+    Parameters
+    ----------
+    attribution : dict of dict
+        The attributed capacity of each dataset, by name and then by step.
+    tracked_peaks : dict of dict
+        The tracked peaks of each dataset by name, as `as_tracked` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
     """
     for name, step_dfs in attribution.items():
         params = user_parameters.get(name, {})
@@ -2356,7 +2853,7 @@ def plot_capacity_attribution(
             fig, (ax1, ax2) = plt.subplots(
                 2,
                 1,
-                figsize=(figure_width_inches, figure_height_inches * 1.5),
+                figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height * 1.5),
                 sharex=True,
             )
             fig.suptitle(
@@ -2366,7 +2863,7 @@ def plot_capacity_attribution(
             )
 
             # Panel 1: Absolute areas
-            for i, (pid, pid_str, ref_str, frac_col) in enumerate(peak_info):
+            for i, (pid, pid_str, ref_str, _) in enumerate(peak_info):
                 area_col = f"{pid_str}_area"
                 if area_col in adf.columns:
                     valid = adf[adf[area_col].notna()]
@@ -2415,7 +2912,7 @@ def plot_capacity_attribution(
             _plotted = adf.copy()
             _kept = np.zeros(len(_plotted), dtype=bool)
             for _, _, _, _fc in peak_info:
-                _kept |= _plotted[_fc].notna().values
+                _kept |= _plotted[_fc].notna().to_numpy()
             _plotted = _plotted[_kept]
             _n_withheld = int(len(adf) - len(_plotted))
             # ...AND WITHHELD PER PEAK IS NOT ZERO EITHER. The row filter above
@@ -2432,10 +2929,10 @@ def plot_capacity_attribution(
             _cells = int(len(_plotted) * len(peak_info))
             _cells_withheld = 0
             bottoms = np.zeros(len(_plotted))
-            for i, (pid, pid_str, ref_str, frac_col) in enumerate(peak_info):
+            for i, (pid, _, ref_str, frac_col) in enumerate(peak_info):
                 _miss = int(_plotted[frac_col].isna().sum())
                 _cells_withheld += _miss
-                fracs = _plotted[frac_col].fillna(0).values * 100
+                fracs = _plotted[frac_col].fillna(0).to_numpy() * 100
                 ax2.bar(
                     _plotted["cycle"],
                     fracs,
@@ -2464,20 +2961,20 @@ def plot_capacity_attribution(
                     (
                         "\n".join(_msg) + " —\nthe peak/background split is "
                         "not\ndetermined by the data"
-                        if not len(_plotted)
+                        if _plotted.empty
                         else "; ".join(_msg)
                     ),
                     transform=ax2.transAxes,
                     ha="center",
-                    va="center" if not len(_plotted) else "top",
-                    fontsize=10 if not len(_plotted) else 8,
+                    va="center" if _plotted.empty else "top",
+                    fontsize=10 if _plotted.empty else 8,
                     color="#666666",
-                    bbox=dict(
-                        boxstyle="round,pad=0.4",
-                        facecolor="white",
-                        alpha=0.85,
-                        edgecolor="#999999",
-                    ),
+                    bbox={
+                        "boxstyle": "round,pad=0.4",
+                        "facecolor": "white",
+                        "alpha": 0.85,
+                        "edgecolor": "#999999",
+                    },
                 )
 
             ax2.set_ylabel("Capacity fraction vs reference total / %", fontsize=12)
@@ -2496,9 +2993,9 @@ def plot_capacity_attribution(
 
             plt.tight_layout()
             if save_location:
-                fpath = os.path.join(
-                    save_location,
-                    f"{name}_capacity_attribution_{step}.{image_format(params, file_format)}",
+                fpath = (
+                    Path(save_location)
+                    / f"{name}_capacity_attribution_{step}.{image_format(params, file_format)}"
                 )
                 fig.savefig(fpath, dpi=300, bbox_inches="tight")
                 saved(fpath)
@@ -2542,12 +3039,32 @@ def plot_capacity_attribution(
 
 def as_processed_dqdv(dataset, signals, params=None, *, window=None, profile=None):
     """
-    `{name: {'data': {(cycle, step): DataFrame}, 'voltage_range': (lo, hi),
-              'parameters_used': {...}}}` — Module 1's shape.
+    Build Module 1's shape from the 1.9.0 signals.
+
+    The shape is `{name: {'data': {(cycle, step): DataFrame}, 'voltage_range': (lo, hi),
+    'parameters_used': {...}}}`.
 
     The frames carry exactly the three columns the plotting code reads, in
     voltage order, which is the order `signal.half_cycle_report` already
     returns them in.
+
+    Parameters
+    ----------
+    dataset : ratatosk.classes.Dataset
+        The dataset the signals came from.
+    signals : dict
+        The processed half-cycles, by cycle number and step.
+    params : dict or None, optional
+        Preprocessing settings to record as those used.
+    window : tuple of float or None, optional
+        Voltage range to report, which defaults to the extent of the curves.
+    profile : dict, str or None, optional
+        The dataset's profile, or the name of its class, which is recorded with the settings.
+
+    Returns
+    -------
+    dict of dict
+        The curves, by dataset name.
     """
     data = {}
     for (cycle, step), sig in signals.items():
@@ -2583,8 +3100,20 @@ def as_processed_dqdv(dataset, signals, params=None, *, window=None, profile=Non
 
 
 def as_detected_peaks(detection):
-    """`{name: {'peaks', 'reference_cycle', 'reference_peaks', ...}}` —
-    Module 3's shape."""
+    """Build Module 3's shape from a 1.9.0 `Detection`.
+
+    The shape is `{name: {'peaks', 'reference_cycle', 'reference_peaks', ...}}`.
+
+    Parameters
+    ----------
+    detection : ratatosk.detect.Detection
+        The detected peaks of one dataset.
+
+    Returns
+    -------
+    dict of dict
+        The peaks, by dataset name.
+    """
     return {
         detection.name: {
             "peaks": detection.peaks,
@@ -2604,17 +3133,47 @@ class _FitView:
     `fitting.evaluate`, which rebuilds the component curves analytically from
     the stored parameters through lmfit's own model classes. No refit, and no
     `ModelResult` anywhere near a process boundary — see the module docstring.
+
+    Parameters
+    ----------
+    result : dict
+        The stored result of one fit, as `fitting.fit_one` returns it.
+    voltage : array-like
+        Voltages to evaluate the fit at.
     """
 
     __slots__ = ("_comps", "_result", "_voltage", "best_fit")
 
     def __init__(self, result, voltage):
+        """
+        Evaluate the fit at the voltages given.
+
+        Parameters
+        ----------
+        result : dict
+            The stored result of one fit, as `fitting.fit_one` returns it.
+        voltage : array-like
+            Voltages to evaluate the fit at.
+        """
         self._result = result
         self._voltage = np.asarray(voltage, float)
         self._comps = _ft.evaluate(result, self._voltage)
         self.best_fit = self._comps["total"]
 
     def eval_components(self, x=None):
+        """
+        Evaluate each component of the fit.
+
+        Parameters
+        ----------
+        x : array-like or None, optional
+            Voltages to evaluate at, which default to those of the fit.
+
+        Returns
+        -------
+        dict of numpy.ndarray
+            Curve of each component, by name.
+        """
         if x is None:
             comps = self._comps
         else:
@@ -2629,8 +3188,25 @@ class _FitView:
 
 def as_fit_results(fit_results, signals, params_df=None, name=""):
     """
-    `{name: {'fits': {(cycle, step): {...}}, 'parameters_df', 'fit_summary'}}`
-    — Module 4's shape, with `_FitView` standing in for the ModelResult.
+    Build Module 4's shape, with `_FitView` standing in for the ModelResult.
+
+    The shape is `{name: {'fits': {(cycle, step): {...}}, 'parameters_df', 'fit_summary'}}`.
+
+    Parameters
+    ----------
+    fit_results : iterable of dict
+        The stored result of each fit.
+    signals : dict
+        The processed half-cycles, by cycle number and step.
+    params_df : pandas.DataFrame or None, optional
+        Table of the fitted parameters.
+    name : str, optional
+        Name of the dataset.
+
+    Returns
+    -------
+    dict of dict
+        The fits, by dataset name.
     """
     fits, summary = {}, []
     for fr in fit_results:
@@ -2659,19 +3235,19 @@ def as_fit_results(fit_results, signals, params_df=None, name=""):
             "residuals": (resid if view is not None else None),
         }
         summary.append(
-            dict(
-                dataset=name,
-                cycle=cycle,
-                step=step,
+            {
+                "dataset": name,
+                "cycle": cycle,
+                "step": step,
                 # `success`, not `fit_success`: plot_fit_quality
                 # selects its worst converged and its failed
                 # half-cycles from this column by that name.
-                success=bool(fr.get("success")),
-                r_squared=fr.get("r_squared", np.nan),
-                reduced_chi_sq=fr.get("redchi", np.nan),
-                n_peaks=len(fr.get("components", [])),
-                seconds=fr.get("seconds", np.nan),
-            )
+                "success": bool(fr.get("success")),
+                "r_squared": fr.get("r_squared", np.nan),
+                "reduced_chi_sq": fr.get("redchi", np.nan),
+                "n_peaks": len(fr.get("components", [])),
+                "seconds": fr.get("seconds", np.nan),
+            }
         )
     return {
         name: {
@@ -2683,8 +3259,20 @@ def as_fit_results(fit_results, signals, params_df=None, name=""):
 
 
 def as_tracked(tracking):
-    """`{name: {'tracked_df', 'summary', 'reference_peaks', ...}}` —
-    Module 5's shape."""
+    """Build Module 5's shape from a 1.9.0 `Tracking`.
+
+    The shape is `{name: {'tracked_df', 'summary', 'reference_peaks', ...}}`.
+
+    Parameters
+    ----------
+    tracking : ratatosk.analyse.Tracking
+        The tracked peaks of one dataset.
+
+    Returns
+    -------
+    dict of dict
+        The tracked peaks, by dataset name.
+    """
     return {
         tracking.name: {
             "tracked_df": tracking.tracked_df,
@@ -2709,26 +3297,51 @@ def as_user_parameters(
     **extra,
 ):
     """
-    The subset of Cell 3's parameters the plotting code actually reads:
-    `composition`, `cell_id`, `key_cycles`, `colour_palette`,
-    `battery_chemistry`, `charge_rate_c` and `anode_labels_swapped`.
+    Build the subset of Cell 3's parameters the plotting code actually reads.
+
+    These are `composition`, `cell_id`, `key_cycles`, `colour_palette`, `battery_chemistry`,
+    `charge_rate_c` and `anode_labels_swapped`.
 
     `anode_labels_swapped` is taken from the Dataset rather than asked for —
     it is a fact about how the file was read, not a preference.
+
+    Parameters
+    ----------
+    dataset : ratatosk.classes.Dataset
+        The dataset the parameters describe.
+    composition : str or None, optional
+        Composition of the active material, which defaults to the dataset's own.
+    cell_id : str or None, optional
+        Identifier of the cell, which defaults to the dataset's own.
+    key_cycles : iterable of int or None, optional
+        Cycles to highlight, which default to `DEFAULT_KEY_CYCLES`.
+    colour_palette : str, optional
+        Name of a matplotlib colormap.
+    battery_chemistry : str, optional
+        ``"Li-ion"`` or ``"Na-ion"``.
+    charge_rate_c : float or None, optional
+        C-rate of the charge, which defaults to the dataset's own.
+    **extra : dict
+        Further parameters to add.
+
+    Returns
+    -------
+    dict of dict
+        The parameters, by dataset name.
     """
-    p = dict(
-        composition=composition or dataset.meta.get("composition", dataset.name),
-        cell_id=cell_id or dataset.meta.get("cell_id", ""),
-        key_cycles=list(key_cycles) if key_cycles else list(DEFAULT_KEY_CYCLES),
-        colour_palette=colour_palette,
-        battery_chemistry=battery_chemistry,
-        charge_rate_c=(
+    p = {
+        "composition": composition or dataset.meta.get("composition", dataset.name),
+        "cell_id": cell_id or dataset.meta.get("cell_id", ""),
+        "key_cycles": list(key_cycles) if key_cycles else list(DEFAULT_KEY_CYCLES),
+        "colour_palette": colour_palette,
+        "battery_chemistry": battery_chemistry,
+        "charge_rate_c": (
             charge_rate_c
             if charge_rate_c is not None
             else dataset.meta.get("charge_rate_c", "the specified")
         ),
-        anode_labels_swapped=bool(getattr(dataset, "labels_swapped", False)),
-        electrode_type=getattr(dataset, "electrode_type", "Positive"),
-    )
+        "anode_labels_swapped": bool(getattr(dataset, "labels_swapped", False)),
+        "electrode_type": getattr(dataset, "electrode_type", "Positive"),
+    }
     p.update(extra)
     return {dataset.name: p}

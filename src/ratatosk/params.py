@@ -13,8 +13,10 @@ rather than invented.
                               and record which came from the file and which
                               from a person
 
-Why it prompts rather than takes a dict
----------------------------------------
+Notes
+-----
+**Why it prompts rather than takes a dict**
+
 Because the default shown is the answer in most cases, and seeing it is the
 point. `_input_with_default` prints "[from file: 12.72]" against a mass read
 out of the workbook and "[default: 12.0]" against one that is only a
@@ -27,8 +29,8 @@ dict keyed by dataset name whose entries pre-answer any prompt. Anything not
 answered there falls back to the metadata default without asking. Nothing is
 ever silently invented: the manifest records the source of every value.
 
-Estimated quantities are marked as estimates
---------------------------------------------
+**Estimated quantities are marked as estimates**
+
 The counter-electrode mass is estimated from geometry and metal density when
 the operator has not weighed it, and the record carries both the mass and the
 metal, with `counter_electrode_measured` saying which it is.
@@ -42,31 +44,47 @@ use only the active mass, the blend fraction and the electrode area, so no
 number currently depends on either quantity.
 """
 
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
-import builtins as _builtins
 import os
 import re
+import sys
+import warnings
+import zipfile
+from contextlib import suppress
+from functools import partial
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from loguru import logger
+from python_calamine import CalamineError
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog
+except ImportError:  # Python built without Tk, as on many servers
+    tk = None
 
 # The final summary block prints display names. `_get_display_name` lives in
 # `plots` because every figure needs it; importing it here rather than keeping
 # a second copy is what stops the two drifting apart. `plots` does not import
 # `params`, so there is no cycle.
+from . import plots as _plots
 from .cycling import rate_protocol, snap_crate
+from .io import _get_cell_value, _parse_numeric
 from .plots import _get_display_name
 from .preprocess import KEYS_BY_DQDV_METHOD, PREPROCESS_DEFAULTS
 from .style import _S, entry, half_cycle_labels
 
 __all__ = [
     "DATA_DIR_ENV",
+    "FARADAY_MAH_PER_MOL",
     "SPECIFIC_CAPACITY_LIBRARY",
     "USE_FILE_DIALOG",
-    "FARADAY_mAh_PER_MOL",
     "analysis_overrides",
     "choose_files",
     "collect_parameters",
@@ -142,7 +160,20 @@ assert set(PREPROCESS_KEYS) | set(DETECTION_KEYS) | set(ANALYSIS_KEYS) == set(
 
 
 def _explicit(params, keys):
-    """The subset of `keys` the operator actually set. See ANALYSIS_DEFAULTS."""
+    """The subset of `keys` the operator actually set. See ANALYSIS_DEFAULTS.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+    keys : iterable of str
+        Names of the settings to look for.
+
+    Returns
+    -------
+    dict
+        The settings that differ from their defaults, by name.
+    """
     out = {}
     for k in keys:
         default = ANALYSIS_DEFAULTS[k]
@@ -151,6 +182,27 @@ def _explicit(params, keys):
             continue
         out[k] = v
     return out
+
+
+def _number_or_none(value):
+    """
+    A spreadsheet cell as a number.
+
+    Parameters
+    ----------
+    value : object
+        Contents of the cell.
+
+    Returns
+    -------
+    float | None
+        The number, or ``None`` if the cell is empty or holds something else.
+    """
+    try:
+        number = float(value)
+    except TypeError, ValueError:
+        return None
+    return None if np.isnan(number) else number
 
 
 def extract_neware_metadata(source):
@@ -168,6 +220,16 @@ def extract_neware_metadata(source):
 
     Falls back to label_col + 1 if +2 is empty, so also works with
     non-merged layouts from other cycler brands.
+
+    Parameters
+    ----------
+    source : str, pathlib.Path or pandas.ExcelFile
+        The workbook, or the path to it.
+
+    Returns
+    -------
+    dict
+        The values found, by name, with ``None`` for each that is missing.
     """
     metadata = {
         "active_material_mass_mg": None,
@@ -185,49 +247,40 @@ def extract_neware_metadata(source):
     # by one `except Exception`, so a corrupt file looked exactly like a
     # cycler that had not written its metadata: no prompt was pre-filled and
     # nothing said why. They are separated here, and neither is silent.
-    if isinstance(source, pd.ExcelFile):
-        if "test" not in source.sheet_names:
-            print(
-                f"      no 'test' sheet in this workbook "
-                f"(sheets: {', '.join(map(str, source.sheet_names))}) "
-                f"— nothing to pre-fill from"
-            )
-            return metadata
+    if isinstance(source, pd.ExcelFile) and "test" not in source.sheet_names:
+        logger.info(
+            f"      no 'test' sheet in this workbook "
+            f"(sheets: {', '.join(map(str, source.sheet_names))}) "
+            f"— nothing to pre-fill from"
+        )
+        return metadata
     try:
         # These exports carry no default cell style, and openpyxl warns about
         # it once per file. It is not a problem with the data and it buries
         # the loading messages, so it is silenced here rather than left to
         # scroll past eight times.
-        import warnings as _w
-
-        with _w.catch_warnings():
-            _w.filterwarnings("ignore", message=".*no default style.*")
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*no default style.*")
             df_test = pd.read_excel(source, sheet_name="test", header=None)
     except ValueError:
         # pandas raises ValueError for a sheet that is not in the workbook.
-        print("      no 'test' sheet in this workbook — nothing to pre-fill")
+        logger.info("      no 'test' sheet in this workbook — nothing to pre-fill")
         return metadata
-    except Exception as exc:  # noqa: BLE001
-        print(
+    except (
+        CalamineError,
+        ImportError,
+        KeyError,
+        OSError,
+        SyntaxError,  # malformed XML inside the workbook
+        zipfile.BadZipFile,
+    ) as exc:
+        logger.warning(
             f"      *** the 'test' sheet could not be read ({exc}); "
             f"every parameter will have to be typed ***"
         )
         return metadata
 
-    def _get(row, col):
-        """Safely get a cell value, returning None for NaN/missing."""
-        try:
-            val = df_test.iloc[row, col]
-            return None if pd.isna(val) else val
-        except IndexError, KeyError:
-            return None
-
-    def _parse_numeric(text):
-        """Extract leading numeric value from '12.72mg', '4.3V', etc."""
-        if text is None:
-            return None
-        match = re.match(r"^([+-]?\d*\.?\d+)", str(text).strip())
-        return float(match.group(1)) if match else None
+    _get = partial(_get_cell_value, df_test)
 
     n_rows = min(10, len(df_test))
     n_cols = min(15, len(df_test.columns))
@@ -263,10 +316,8 @@ def extract_neware_metadata(source):
                     metadata["voltage_lower_V"] = v
 
             elif "cycle" in ll and "count" in ll:
-                try:
+                with suppress(TypeError, ValueError):
                     metadata["cycle_count"] = int(float(str(value)))
-                except ValueError, TypeError:
-                    pass
 
             elif "barcode" in ll:
                 for offset in [2, 1, 3]:
@@ -318,39 +369,21 @@ def extract_neware_metadata(source):
 
         if step_name_idx is not None:
             for row in range(step_header_row + 1, len(df_test)):
-                sn = str(_get(row, step_name_idx) or "").lower()
-
-                if any(t in sn for t in ["chg", "charge"]):
-                    if crate_idx is not None:
-                        try:
-                            cr = float(_get(row, crate_idx))
-                            if not np.isnan(cr):
-                                metadata["c_rate"] = cr
-                        except ValueError, TypeError:
-                            pass
-                    if current_idx is not None:
-                        try:
-                            cu = float(_get(row, current_idx))
-                            if not np.isnan(cu):
-                                metadata["charge_current_A"] = cu
-                        except ValueError, TypeError:
-                            pass
-
-                elif any(t in sn for t in ["dchg", "discharge"]):
-                    if crate_idx is not None and metadata["c_rate"] is None:
-                        try:
-                            cr = float(_get(row, crate_idx))
-                            if not np.isnan(cr):
-                                metadata["c_rate"] = cr
-                        except ValueError, TypeError:
-                            pass
-                    if current_idx is not None:
-                        try:
-                            cu = float(_get(row, current_idx))
-                            if not np.isnan(cu):
-                                metadata["discharge_current_A"] = cu
-                        except ValueError, TypeError:
-                            pass
+                step_name = str(_get(row, step_name_idx) or "").lower()
+                rate, current = (
+                    None if col is None else _number_or_none(_get(row, col))
+                    for col in (crate_idx, current_idx)
+                )
+                if any(word in step_name for word in ("chg", "charge")):
+                    if rate is not None:
+                        metadata["c_rate"] = rate
+                    if current is not None:
+                        metadata["charge_current_A"] = current
+                elif any(word in step_name for word in ("dchg", "discharge")):
+                    if rate is not None and metadata["c_rate"] is None:
+                        metadata["c_rate"] = rate
+                    if current is not None:
+                        metadata["discharge_current_A"] = current
 
     return metadata
 
@@ -380,37 +413,25 @@ recommended_palettes = [
 ]
 
 
-default_palette = "viridis_r"
+DEFAULT_PALETTE = "viridis_r"
 
 
-default_dqdv_charge_colour = "#0072B2"
+DEFAULT_DQDV_CHARGE_COLOUR = "#0072B2"
 
 
-default_dqdv_discharge_colour = "#D55E00"
+DEFAULT_DQDV_DISCHARGE_COLOUR = "#D55E00"
 
 
-default_dqdv_charge_linestyle = "-"
+DEFAULT_DQDV_CHARGE_LINESTYLE = "-"
 
 
-default_dqdv_discharge_linestyle = "-"
+DEFAULT_DQDV_DISCHARGE_LINESTYLE = "-"
 
 
-default_key_cycles = [1, 5, 10, 20, 30, 40, 50]
-# `plots.DEFAULT_KEY_CYCLES` mirrors this (importing params into plots would
-# be a cycle), so the two are checked against each other rather than trusted.
-_plots_key_cycles = None
-try:
-    from .plots import DEFAULT_KEY_CYCLES as _plots_key_cycles
-except Exception:  # pragma: no cover
-    pass
-if _plots_key_cycles is not None and list(_plots_key_cycles) != default_key_cycles:
-    raise RuntimeError(
-        "params.default_key_cycles and plots.DEFAULT_KEY_CYCLES disagree: "
-        f"{default_key_cycles} vs {list(_plots_key_cycles)}"
-    )
+default_key_cycles = list(_plots.DEFAULT_KEY_CYCLES)
 
 
-default_electrode_diameter_mm = 12.0
+DEFAULT_ELECTRODE_DIAMETER_MM = 12.0
 
 
 _VALID_CMAPS = set(plt.colormaps())
@@ -431,8 +452,19 @@ _DEFAULT_COUNTER_DIAMETER_MM = 16.0  # same as separator punch
 def _validate_palette(name):
     """
     Return True if name is a valid matplotlib colormap.
-    All downstream cells use plt.get_cmap(), so only matplotlib
-    colormaps are valid — seaborn-only names will crash at runtime.
+
+    All downstream cells use plt.get_cmap(), so only matplotlib colormaps are valid. Names that only
+    seaborn knows will crash at runtime.
+
+    Parameters
+    ----------
+    name : str
+        Name of the colormap.
+
+    Returns
+    -------
+    bool
+        Whether matplotlib knows the name.
     """
     return name in _VALID_CMAPS
 
@@ -462,6 +494,18 @@ def _suggest_cell_id(name, all_names):
     `Nik_LTO-DD2_CellB` matched nothing at all and the dataset was labelled
     with its composition alone, so two single-cell runs of two different
     cells produced two identically named folders.
+
+    Parameters
+    ----------
+    name : str
+        Name of the dataset.
+    all_names : iterable of str
+        Names of every dataset loaded.
+
+    Returns
+    -------
+    str
+        The suggested identifier, or ``""``.
     """
     m = re.search(r"[Cc]ell[\s_-]?([A-Za-z0-9])(?![A-Za-z0-9])", name)
     if m:
@@ -479,12 +523,47 @@ def _suggest_cell_id(name, all_names):
     return ""
 
 
+def _tell(text=""):
+    """
+    Write a line of the conversation with the person at the keyboard.
+
+    The choices a question offers have to reach whoever is answering it. A log
+    message may be filtered by level or sent to a file, so these lines go to
+    standard output with the prompts that `input()` writes.
+
+    Parameters
+    ----------
+    text : str
+        The line to write. By default a blank line.
+    """
+    sys.stdout.write(f"{text}\n")
+
+
 def _input_with_default(
     prompt, default_value, cast_type=str, min_val=None, source=None
 ):
-    """Prompt for input with a pre-filled default shown in brackets."""
+    """Prompt for input with a pre-filled default shown in brackets.
+
+    Parameters
+    ----------
+    prompt : str
+        Text to show.
+    default_value : object
+        Answer used when nothing is typed, or ``None`` to insist on one.
+    cast_type : type, optional
+        Type to convert the answer to.
+    min_val : float or None, optional
+        Smallest answer to accept, or ``None`` for no limit.
+    source : str or None, optional
+        Where the default came from, as ``"file"`` or ``"library"``, which is shown beside it.
+
+    Returns
+    -------
+    object
+        The answer, converted to `cast_type`.
+    """
     # input() does not render ANSI codes — build a plain-text prompt.
-    # Styling is applied only to print() calls (errors, confirmations).
+    # Styling is applied only to messages (errors, confirmations).
     if default_value is not None:
         if source == "file":
             src_tag = "[from file: "
@@ -496,28 +575,30 @@ def _input_with_default(
     else:
         full_prompt = f"{prompt}: "
     while True:
-        raw = _builtins.input(full_prompt).strip()
+        raw = input(full_prompt).strip()
         if not raw:
             if default_value is not None:
                 return cast_type(default_value) if cast_type != str else default_value
-            print(f"  {_S.WARN}No default available — please enter a value.{_S.RESET}")
+            _tell(f"  {_S.WARN}No default available — please enter a value.{_S.RESET}")
             continue
         try:
             value = cast_type(raw)
             if min_val is not None and value < min_val:
-                print(f"  {_S.WARN}Value must be >= {min_val}.{_S.RESET}")
+                _tell(f"  {_S.WARN}Value must be >= {min_val}.{_S.RESET}")
                 continue
-            return value
         except ValueError, TypeError:
-            print(
+            _tell(
                 f"  {_S.WARN}Invalid input. Please enter a {cast_type.__name__}.{_S.RESET}"
             )
+        else:
+            return value
 
 
 def _skip_module(module_name, reason="RUN_PEAK_FITTING=False (set in Cell 3)"):
     """
-    Print a clear skip message. Does NOT raise — the caller is
-    expected to guard the module body with an if/else block so
+    Print a clear skip message.
+
+    Does NOT raise. The caller is expected to guard the module body with an if/else block so
     execution simply falls through to the next cell.
 
     Typical usage at the top of a module cell:
@@ -526,13 +607,22 @@ def _skip_module(module_name, reason="RUN_PEAK_FITTING=False (set in Cell 3)"):
             _skip_module("Module 3")
         else:
             # existing module body, indented +4 spaces
+
+    Parameters
+    ----------
+    module_name : str
+        Name of the module skipped.
+    reason : str, optional
+        Why it was skipped.
     """
-    print(f"{_S.WARN}--- {module_name} skipped ({reason}). ---{_S.RESET}")
-    print(
+    logger.warning(f"{_S.WARN}--- {module_name} skipped ({reason}). ---{_S.RESET}")
+    logger.info(
         "    To run this analysis now, set "
         "RUN_PEAK_FITTING = True in Cell 3, re-run Cell 3,"
     )
-    print("    then run this module's cell manually. No other cells need to re-run.")
+    logger.info(
+        "    then run this module's cell manually. No other cells need to re-run."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -556,7 +646,7 @@ def _skip_module(module_name, reason="RUN_PEAK_FITTING=False (set in Cell 3)"):
 # library that guessed would be worse than no library.
 #
 # F = 96485.33212 C/mol / 3600 s/h = 26801.48 mAh/mol.
-FARADAY_mAh_PER_MOL = 96485.33212 / 3.6
+FARADAY_MAH_PER_MOL = 96485.33212 / 3.6
 
 # Molar masses computed from IUPAC 2021 conventional atomic weights:
 #   Li 6.94  Na 22.98977  Ti 47.867  Mn 54.93804  Ni 58.6934
@@ -590,26 +680,31 @@ FARADAY_mAh_PER_MOL = 96485.33212 / 3.6
 # is deliberately not aliased to this one. The 0.67 spelling is the one used
 # here because it is the one written on the samples.)
 SPECIFIC_CAPACITY_LIBRARY = {
-    "LiCoO2": dict(
-        n=1.0,
-        M=97.871,
-        ion="Li",
-        note="1 Li per formula unit (full extraction to CoO2)",
-        aliases=("lco", "licoo2", "lithiumcobaltoxide", "lithiumcobaltate"),
-    ),
-    "LiMn2O4": dict(
-        n=1.0,
-        M=180.812,
-        ion="Li",
-        note="1 Li per formula unit (spinel, 4 V plateau)",
-        aliases=("lmo", "limn2o4", "lithiummanganeseoxide", "lithiummanganatespinel"),
-    ),
-    "LiNi1/3Mn1/3Co1/3O2": dict(
-        n=1.0,
-        M=96.460,
-        ion="Li",
-        note="1 Li per formula unit (full delithiation)",
-        aliases=(
+    "LiCoO2": {
+        "n": 1.0,
+        "M": 97.871,
+        "ion": "Li",
+        "note": "1 Li per formula unit (full extraction to CoO2)",
+        "aliases": ("lco", "licoo2", "lithiumcobaltoxide", "lithiumcobaltate"),
+    },
+    "LiMn2O4": {
+        "n": 1.0,
+        "M": 180.812,
+        "ion": "Li",
+        "note": "1 Li per formula unit (spinel, 4 V plateau)",
+        "aliases": (
+            "lmo",
+            "limn2o4",
+            "lithiummanganeseoxide",
+            "lithiummanganatespinel",
+        ),
+    },
+    "LiNi1/3Mn1/3Co1/3O2": {
+        "n": 1.0,
+        "M": 96.460,
+        "ion": "Li",
+        "note": "1 Li per formula unit (full delithiation)",
+        "aliases": (
             "nmc111",
             "ncm111",
             "mnc111",
@@ -617,41 +712,41 @@ SPECIFIC_CAPACITY_LIBRARY = {
             "lini033mn033co033o2",
             "lini0333mn0333co0333o2",
         ),
-    ),
-    "LiNi0.8Mn0.1Co0.1O2": dict(
-        n=1.0,
-        M=97.280,
-        ion="Li",
-        note="1 Li per formula unit (full delithiation)",
-        aliases=("nmc811", "ncm811", "mnc811", "lini08mn01co01o2"),
-    ),
-    "LiCoMnO4": dict(
-        n=1.0,
-        M=184.807,
-        ion="Li",
-        note="1 Li per formula unit (5 V spinel)",
-        aliases=("licomno4", "lcmo", "limncoo4"),
-    ),
-    "Li4Ti5O12": dict(
-        n=3.0,
-        M=459.083,
-        ion="Li",
-        note="3 Li per formula unit (8a -> 16c, Ti4+/Ti3+)",
-        aliases=("lto", "li4ti5o12", "lithiumtitanate", "lithiumtitaniumoxide"),
-    ),
-    "Na0.67Ni0.33Mn0.67O2": dict(
-        n=0.67,
-        M=103.578,
-        ion="Na",
-        note="0.67 Na per formula unit, UNDOPED parent P3 composition — "
+    },
+    "LiNi0.8Mn0.1Co0.1O2": {
+        "n": 1.0,
+        "M": 97.280,
+        "ion": "Li",
+        "note": "1 Li per formula unit (full delithiation)",
+        "aliases": ("nmc811", "ncm811", "mnc811", "lini08mn01co01o2"),
+    },
+    "LiCoMnO4": {
+        "n": 1.0,
+        "M": 184.807,
+        "ion": "Li",
+        "note": "1 Li per formula unit (5 V spinel)",
+        "aliases": ("licomno4", "lcmo", "limncoo4"),
+    },
+    "Li4Ti5O12": {
+        "n": 3.0,
+        "M": 459.083,
+        "ion": "Li",
+        "note": "3 Li per formula unit (8a -> 16c, Ti4+/Ti3+)",
+        "aliases": ("lto", "li4ti5o12", "lithiumtitanate", "lithiumtitaniumoxide"),
+    },
+    "Na0.67Ni0.33Mn0.67O2": {
+        "n": 0.67,
+        "M": 103.578,
+        "ion": "Na",
+        "note": "0.67 Na per formula unit, UNDOPED parent P3 composition — "
         "a doped sample is not this number",
         # NOT `Na2/3Ni1/3Mn2/3O2`: that stoichiometry is M = 103.514 and
         # 172.6 mAh/g, and answering it with 173.4 under a formula the
         # operator did not write is exactly the near-match this library
         # refuses everywhere else. It gets no default until it is entered
         # here with its own arithmetic.
-        aliases=("nnm", "na067ni033mn067o2"),
-    ),
+        "aliases": ("nnm", "na067ni033mn067o2"),
+    },
 }
 
 
@@ -661,27 +756,47 @@ def _capacity_key(text):
     Case, spaces, hyphens, brackets and the separators people put in formulae
     are not chemistry. `NMC-111`, `nmc 111` and `NMC111` are one material;
     so are `Li4Ti5O12` and `li4ti5o12`.
+
+    Parameters
+    ----------
+    text : str or None
+        Composition as it was typed.
+
+    Returns
+    -------
+    str
+        The composition in lower case, without separators.
     """
     return re.sub(r"[\s\-_,.()\[\]/·]", "", str(text or "")).lower()
 
 
 def lookup_specific_capacity(composition):
     """
-    `(capacity_mAh_g, canonical_formula, note)` for a known material, else
-    `(None, None, None)`.
+    Look up the theoretical specific capacity of a known material.
 
     The capacity is DERIVED from the stored `n` and `M` and rounded to one
     decimal place. Matching is on the normalised composition against the
     canonical formula and its aliases — nothing is inferred from a partial
     match, because "NMC" with no digits is not a stoichiometry and a library
     that guessed 111 would put a number on a cell nobody chose it for.
+
+    Parameters
+    ----------
+    composition : str or None
+        Composition of the active material.
+
+    Returns
+    -------
+    tuple
+        The capacity in mAh/g, the canonical formula and a note, or three ``None`` values for a
+        material that is not in the library.
     """
     key = _capacity_key(composition)
     if not key:
         return (None, None, None)
     for formula, rec in SPECIFIC_CAPACITY_LIBRARY.items():
         if key == _capacity_key(formula) or key in rec["aliases"]:
-            cap = round(rec["n"] * FARADAY_mAh_PER_MOL / rec["M"], 1)
+            cap = round(rec["n"] * FARADAY_MAH_PER_MOL / rec["M"], 1)
             return (cap, formula, rec["note"])
     return (None, None, None)
 
@@ -699,9 +814,20 @@ def infer_chemistry(composition, electrolyte=""):
     vs Na 0.97 g/cm3, a 1.8x mass error) and the areal-capacity benchmark
     lines, so the two entry points produced different energy densities from
     the same cell.
+
+    Parameters
+    ----------
+    composition : str or None
+        Composition of the active material.
+    electrolyte : str, optional
+        Name of the electrolyte or its salt.
+
+    Returns
+    -------
+    str
+        ``"Li-ion"``, ``"Na-ion"`` or ``"Unknown"``.
     """
     e = str(electrolyte or "").lower()
-    c = str(composition or "").lower()
     if "napf6" in e or "naclo4" in e or "natfsi" in e:
         return "Na-ion"
     if "lipf6" in e or "litfsi" in e or "libf4" in e or "liclo4" in e:
@@ -750,7 +876,25 @@ COUNTER_METAL_DEFAULT = "Na"
 def counter_electrode_metal(
     params_or_composition, *, stated=None, battery_chemistry=None, electrolyte=""
 ):
-    """`(metal_symbol, source)` — see COUNTER_METAL_DEFAULT."""
+    """`(metal_symbol, source)` — see COUNTER_METAL_DEFAULT.
+
+    Parameters
+    ----------
+    params_or_composition : dict, str or None
+        The dataset's parameters, or its composition alone.
+    stated : str or None, optional
+        Symbol of the metal the operator gave, which wins over any inference.
+    battery_chemistry : str or None, optional
+        ``"Li-ion"`` or ``"Na-ion"``. Inferred from the composition when it is missing.
+    electrolyte : str, optional
+        Name of the electrolyte or its salt.
+
+    Returns
+    -------
+    tuple of str
+        The metal's symbol and where it came from: ``"stated"``, ``"chemistry"``, ``"library"`` or
+        ``"assumed"``.
+    """
     if stated:
         return str(stated).strip().title()[:2], "stated"
     chem = battery_chemistry or infer_chemistry(
@@ -780,7 +924,22 @@ def _estimate_counter_electrode_mass_mg(
 ):
     """
     Estimate counter electrode mass from geometry and metal density.
-    Returns (mass_mg, metal_symbol). `metal` overrides the inference.
+
+    Parameters
+    ----------
+    diameter_mm : float or None, optional
+        Diameter of the electrode, in mm.
+    thickness_mm : float or None, optional
+        Thickness of the electrode, in mm.
+    battery_chemistry : str or None, optional
+        ``"Li-ion"`` or ``"Na-ion"``, from which the metal is inferred.
+    metal : str or None, optional
+        Symbol of the metal, which overrides the inference.
+
+    Returns
+    -------
+    tuple
+        The mass in mg and the metal's symbol.
     """
     if diameter_mm is None:
         diameter_mm = _DEFAULT_COUNTER_DIAMETER_MM
@@ -823,27 +982,56 @@ def collect_parameters(
     `{"NNM_cellA": {"Theoretical capacity": 168}}`. `headless=True` accepts
     every default without asking. Both exist for scheduled runs and tests; the
     interactive path is the one a researcher should use.
+
+    Parameters
+    ----------
+    electrochemical_data : dict of pandas.DataFrame
+        Records of each dataset, by name.
+    cycler_metadata : dict of dict or None, optional
+        What `extract_neware_metadata` read from each file, by dataset name.
+    answers : dict of dict or None, optional
+        Answers to prompts, by dataset name and then by the start of the prompt.
+    headless : bool, optional
+        Whether to accept every default without asking.
+    verbose : bool, optional
+        Whether to log what was done.
+
+    Returns
+    -------
+    tuple
+        The parameters of each dataset by name, and whether to run the peak fitting.
     """
     cycler_metadata = cycler_metadata or {}
-    _ANSWERS = dict(answers or {})
-    _CURRENT = {"name": None}
+    _answers = dict(answers or {})
+    _current = {"name": None}
     _last_electrode_type = None
     _asked = {}
 
-    # `input` is shadowed UNCONDITIONALLY. Defining it inside `if headless:`
-    # makes the name local to this whole function anyway, so on the interactive
-    # path every raw `input()` call would raise UnboundLocalError before
-    # reaching a person.
-    def input(prompt=""):
+    # Every question goes through here, so that `answers` and `headless` cover
+    # all of them.
+    def read_answer(prompt=""):
+        """
+        Read an answer, from `answers` if it is there and from the user otherwise.
+
+        Parameters
+        ----------
+        prompt : str, optional
+            Text to show.
+
+        Returns
+        -------
+        str
+            The answer.
+        """
         text = str(prompt).lower().strip()
-        pre = _ANSWERS.get(_CURRENT["name"], {})
+        pre = _answers.get(_current["name"], {})
         for k, v in pre.items():
             if text.startswith(str(k).lower().strip()):
                 if verbose:
-                    print(f"{prompt}{v}   [answered]")
+                    _tell(f"{prompt}{v}   [answered]")
                 return str(v)
         if not headless:
-            return _builtins.input(prompt)
+            return input(prompt)
         # Only the confirmation prompt is auto-confirmed. Answering "y" to
         # every (yes/no) question made a headless run silently opt IN to
         # full peak fitting, whose own prompt says "leave blank for no";
@@ -852,17 +1040,37 @@ def collect_parameters(
         reply = "y" if "correct?" in text else ""
         _asked[text] = _asked.get(text, 0) + 1
         if _asked[text] > 3:
-            raise ValueError(
-                f"headless run is stuck on {_CURRENT['name']!r}: {prompt!r} "
+            error_msg = (
+                f"headless run is stuck on {_current['name']!r}: {prompt!r} "
                 f"rejects a blank answer and has no default. Supply it in "
                 f"`answers`."
             )
+            raise ValueError(error_msg)
         if verbose:
-            print(f"{prompt}{reply}   [auto]")
+            _tell(f"{prompt}{reply}   [auto]")
         return reply
 
     def _ask(prompt, default_value, cast_type=str, min_val=None, source=None):
-        """`_input_with_default`, answerable for a headless run."""
+        """`_input_with_default`, answerable for a headless run.
+
+        Parameters
+        ----------
+        prompt : str
+            Text to show.
+        default_value : object
+            Answer used when nothing is typed, or ``None`` to insist on one.
+        cast_type : type, optional
+            Type to convert the answer to.
+        min_val : float or None, optional
+            Smallest answer to accept, or ``None`` for no limit.
+        source : str or None, optional
+            Where the default came from, as ``"file"`` or ``"library"``, which is shown beside it.
+
+        Returns
+        -------
+        object
+            The answer, converted to `cast_type`.
+        """
         # PREFIX FIRST, THEN CONTAINMENT — longest key wins.
         # The match was `prompt.startswith(key)` alone, so the obvious key for
         # a headless run, `"Composition"`, silently matched NOTHING: the
@@ -873,7 +1081,7 @@ def collect_parameters(
         # the problem. Containment is what a caller means by a key, and
         # taking the LONGEST match keeps "Theoretical capacity" from being
         # captured by a bare "capacity".
-        pre = _ANSWERS.get(_CURRENT["name"], {})
+        pre = _answers.get(_current["name"], {})
         _pl = str(prompt).lower().strip()
         _cands = [
             (k, v) for k, v in pre.items() if _pl.startswith(str(k).lower().strip())
@@ -883,16 +1091,17 @@ def collect_parameters(
         hit = max(_cands, key=lambda kv: len(str(kv[0])))[1] if _cands else None
         if hit is not None:
             if verbose:
-                print(f"  {prompt}: {hit}   [answered]")
+                _tell(f"  {prompt}: {hit}   [answered]")
             return cast_type(hit) if cast_type is not str else hit
         if headless:
             if default_value is None:
-                raise ValueError(
-                    f"headless run needs an answer for {_CURRENT['name']!r}: "
+                error_msg = (
+                    f"headless run needs an answer for {_current['name']!r}: "
                     f"{prompt!r} has no default from the cycler file."
                 )
+                raise ValueError(error_msg)
             if verbose:
-                print(f"  {prompt}: {default_value}   [default accepted]")
+                _tell(f"  {prompt}: {default_value}   [default accepted]")
             return cast_type(default_value) if cast_type is not str else default_value
         return _input_with_default(prompt, default_value, cast_type, min_val, source)
 
@@ -906,10 +1115,10 @@ def collect_parameters(
     # power-analysis question. None = not yet asked; True/False = user
     # answered. Cells 8-12 each guard their body with
     # `if not RUN_PEAK_FITTING: _skip_module("Module N")`.
-    RUN_PEAK_FITTING = None
-    _POWER_ENERGY_GLOBAL = None
-    _FILE_FORMAT_GLOBAL = None
-    _ELECTROLYTE_COMP_GLOBAL = None
+    run_peak_fitting = None
+    _power_energy_for_all = None
+    _file_format_for_all = None
+    _electrolyte_for_all = None
     # The cycle cut-off carries forward, like the electrolyte above it.
     # Datasets analysed together are usually replicates of one experiment, so a
     # cap set on the first is almost always wanted on the rest — and when it is
@@ -917,25 +1126,25 @@ def collect_parameters(
     # different cycle ranges, which is how the NNM triplicate came to be
     # analysed to cycle 80 in one build and 75 in the next. None means nothing
     # is being carried, and then the prompt is exactly as it was.
-    _MAX_CYCLE_CARRIED = None
+    _max_cycle_carried = None
 
     for name, df in electrochemical_data.items():
-        _CURRENT["name"] = name
+        _current["name"] = name
         # 1.8.7 guarded this with `if 'cycler_metadata' in globals()` because
         # Cell 2 might not have run. Here it is a PARAMETER, so the guard is
         # always False and every metadata default silently vanishes — which
         # leaves prompts with no default sitting in a `while True` that
         # rejects a blank answer.
         meta = cycler_metadata.get(name, {}) or {}
-        print(f"\n{_S.HEADER}{'=' * 60}")
-        print(f"  Setting parameters for: {name}")
+        _tell(f"\n{_S.HEADER}{'=' * 60}")
+        _tell(f"  Setting parameters for: {name}")
         if any(v is not None for v in meta.values()):
-            print("  (Values marked [from file] were read from the cycler)")
-        print(f"{'=' * 60}{_S.RESET}")
+            _tell("  (Values marked [from file] were read from the cycler)")
+        _tell(f"{'=' * 60}{_S.RESET}")
         confirmed = False
         while not confirmed:
             # ----- MATERIAL -----
-            print(f"\n{_S.SECTION}--- Material ---{_S.RESET}")
+            _tell(f"\n{_S.SECTION}--- Material ---{_S.RESET}")
             # A BLANK COMPOSITION IS NOT A MISSING LABEL, IT CHANGES THE
             # MODEL. `quality.reconcile_mechanisms` groups cells by
             # composition and reconciles a group to its most permissive
@@ -974,7 +1183,7 @@ def collect_parameters(
             if len(electrochemical_data) > 1:
                 while True:
                     _cid_in = (
-                        input(
+                        read_answer(
                             f"Cell identifier (A, B, 1, 2 ...) "
                             f"[{_cid_suggest or 'none'}]: "
                         )
@@ -983,7 +1192,7 @@ def collect_parameters(
                     )
                     cell_id = _cid_in or _cid_suggest
                     if not cell_id:
-                        print(
+                        _tell(
                             f"  {_S.WARN}Enter an identifier. Without one you "
                             f"cannot tell which cell a figure came from."
                             f"{_S.RESET}"
@@ -995,11 +1204,11 @@ def collect_parameters(
                         if str(p.get("cell_id", "")).upper() == cell_id
                     ]
                     if _clash:
-                        print(
+                        _tell(
                             f"  {_S.WARN}'{cell_id}' is already used by "
                             f"{_clash[0]}.{_S.RESET}"
                         )
-                        print(
+                        _tell(
                             f"  {_S.WARN}Two datasets labelled as the same "
                             f"physical cell is exactly the ambiguity this "
                             f"field prevents.{_S.RESET}"
@@ -1009,7 +1218,7 @@ def collect_parameters(
             else:
                 cell_id = _cid_suggest
             while True:
-                blend_input = input(
+                blend_input = read_answer(
                     "Electrode blend ratio (e.g., 80/10/10, leave blank for 80/10/10): "
                 )
                 blend = blend_input or "80/10/10"
@@ -1021,11 +1230,11 @@ def collect_parameters(
                         and sum(blend_values) > 0
                     ):
                         break
-                    print(
+                    _tell(
                         f"  {_S.WARN}Need at least 2 components, all non-negative.{_S.RESET}"
                     )
                 except ValueError:
-                    print(
+                    _tell(
                         f"  {_S.WARN}Invalid format. Use numbers separated by '/'.{_S.RESET}"
                     )
             active_material_mass_mg = _ask(
@@ -1059,13 +1268,13 @@ def collect_parameters(
                     # is accepted by pressing return, so the assumption behind
                     # it has to be visible at that moment and not in a
                     # manifest read afterwards.
-                    print(
+                    _tell(
                         f"  {_S.VALUE}Library: {_lib_formula} -> "
                         f"{_lib_cap} mAh/g{_S.RESET}  ({_lib_note})"
                     )
                     _theo_default = _lib_cap
                     _theo_source = "library"
-            theoretical_capacity_mAh_g = _ask(
+            theoretical_capacity_mah_g = _ask(
                 "Theoretical capacity (mAh/g)",
                 _theo_default,
                 cast_type=float,
@@ -1078,7 +1287,7 @@ def collect_parameters(
             if (
                 _theo_source == "library"
                 and _theo_default is not None
-                and float(theoretical_capacity_mAh_g) != float(_theo_default)
+                and float(theoretical_capacity_mah_g) != float(_theo_default)
             ):
                 _theo_source = f"entered (library offered {_theo_default})"
             elif _theo_source is None:
@@ -1086,10 +1295,10 @@ def collect_parameters(
             _theo_provenance = _theo_source
             _theo_library_formula = _lib_formula
             # ----- ELECTRODE GEOMETRY -----
-            print(f"\n{_S.SECTION}--- Electrode geometry ---{_S.RESET}")
+            _tell(f"\n{_S.SECTION}--- Electrode geometry ---{_S.RESET}")
             electrode_diameter_mm = _ask(
                 "Electrode punch diameter (mm)",
-                default_electrode_diameter_mm,
+                DEFAULT_ELECTRODE_DIAMETER_MM,
                 cast_type=float,
                 min_val=0.1,
                 source=None,
@@ -1111,29 +1320,26 @@ def collect_parameters(
             # first dataset in a mixed load sets the default for all of them.
             _detected_electrode = None
             _first_step = None
-            try:
-                if "Step" in df.columns and not df.empty:
-                    _first_step = str(df["Step"].iloc[0]).strip()
-                    if _first_step == "Discharge":
-                        _detected_electrode = "Negative"
-                    elif _first_step == "Charge":
-                        _detected_electrode = "Positive"
-            except Exception:
-                pass
+            if "Step" in df.columns and not df.empty:
+                _first_step = str(df["Step"].iloc[0]).strip()
+                if _first_step == "Discharge":
+                    _detected_electrode = "Negative"
+                elif _first_step == "Charge":
+                    _detected_electrode = "Positive"
 
             _suggested_electrode = (
                 _detected_electrode or _last_electrode_type or "Positive"
             )
 
             if _detected_electrode is not None:
-                print(
+                _tell(
                     f"  Protocol starts with {_first_step} — "
                     f"suggesting {_detected_electrode} electrode"
                 )
 
             _suggest_str = _suggested_electrode
             while True:
-                electrode_type_input = input(
+                electrode_type_input = read_answer(
                     f"Positive (cathode) or negative (anode) electrode? "
                     f"(p/n, leave blank for {_suggest_str}): "
                 ).lower()
@@ -1146,27 +1352,27 @@ def collect_parameters(
                 if electrode_type_input in ["negative", "neg", "n"]:
                     electrode_type = "Negative"
                     break
-                print(f"  {_S.WARN}Enter 'positive'/'p' or 'negative'/'n'.{_S.RESET}")
+                _tell(f"  {_S.WARN}Enter 'positive'/'p' or 'negative'/'n'.{_S.RESET}")
 
             _last_electrode_type = electrode_type
             # ----- PIPELINE-LEVEL: POWER/ENERGY (asked once) -----
-            if _POWER_ENERGY_GLOBAL is None:
-                pe_input = input(
+            if _power_energy_for_all is None:
+                pe_input = read_answer(
                     "Run power and energy density analysis (Cell 6c)? "
                     "(yes/no, leave blank for yes): "
                 ).lower()
-                _POWER_ENERGY_GLOBAL = pe_input not in ["no", "n"]
+                _power_energy_for_all = pe_input not in ["no", "n"]
             else:
                 _pe_state = (
                     f"{_S.CONFIRM}ON{_S.RESET}"
-                    if _POWER_ENERGY_GLOBAL
+                    if _power_energy_for_all
                     else f"{_S.WARN}SKIP{_S.RESET}"
                 )
-                print(
+                _tell(
                     f"Power/energy (Cell 6c): {_pe_state} "
                     f"{_S.FILE}(set on first dataset){_S.RESET}"
                 )
-            power_energy_analysis = _POWER_ENERGY_GLOBAL
+            power_energy_analysis = _power_energy_for_all
 
             # ----- PIPELINE-LEVEL: dQ/dV PEAK FITTING (asked once) -----
             # Cell 7 (dQ/dV curve plotting) runs regardless and is fast.
@@ -1176,7 +1382,7 @@ def collect_parameters(
             # features worth quantifying. Asked once on the first dataset;
             # the answer applies to the whole notebook run. Can be changed
             # by re-running Cell 3.
-            if RUN_PEAK_FITTING is None:
+            if run_peak_fitting is None:
                 # Blank means YES. dQ/dV peak fitting is what this tool is
                 # FOR — everything from Cell 9 to Cell 13 depends on it, and
                 # a blank default of "no" meant a full run could complete
@@ -1185,7 +1391,7 @@ def collect_parameters(
                 # prompts earlier. Answer 'no' for a quick cycling-only pass.
                 while True:
                     _pk_input = (
-                        input(
+                        read_answer(
                             "Run full dQ/dV peak fitting (Cells 8-12)? "
                             "Slower, and the point of the tool. "
                             "(yes/no, blank = YES): "
@@ -1194,27 +1400,27 @@ def collect_parameters(
                         .lower()
                     )
                     if _pk_input in ("n", "no"):
-                        RUN_PEAK_FITTING = False
+                        run_peak_fitting = False
                         break
                     if _pk_input in ("", "y", "yes"):
-                        RUN_PEAK_FITTING = True
+                        run_peak_fitting = True
                         break
-                    print(f"  {_S.WARN}Enter 'yes' or 'no'.{_S.RESET}")
+                    _tell(f"  {_S.WARN}Enter 'yes' or 'no'.{_S.RESET}")
             else:
                 # Second and subsequent datasets: show the existing choice
                 # for reassurance, without asking again.
                 _pk_state = (
                     f"{_S.CONFIRM}ON{_S.RESET}"
-                    if RUN_PEAK_FITTING
+                    if run_peak_fitting
                     else f"{_S.WARN}SKIP{_S.RESET}"
                 )
-                print(
+                _tell(
                     f"dQ/dV peak fitting (Cells 8-12): {_pk_state} "
                     f"{_S.FILE}(set on first dataset){_S.RESET}"
                 )
 
             # ----- CYCLING CONDITIONS -----
-            print(f"\n{_S.SECTION}--- Cycling conditions ---{_S.RESET}")
+            _tell(f"\n{_S.SECTION}--- Cycling conditions ---{_S.RESET}")
             # ASKING WHAT THE C-RATE WAS MAKES NO SENSE WHEN THE FILE RECORDS
             # THE CURRENT. The cycler's header states one rate — its FIRST
             # step — and on a rate-capability run that is a value the
@@ -1237,10 +1443,10 @@ def collect_parameters(
             # between the two would otherwise still be quoting the header.
             _proto = rate_protocol(
                 df,
-                dict(
-                    active_material_mass_mg=active_material_mass_mg,
-                    theoretical_capacity_mAh_g=theoretical_capacity_mAh_g,
-                ),
+                {
+                    "active_material_mass_mg": active_material_mass_mg,
+                    "theoretical_capacity_mAh_g": theoretical_capacity_mah_g,
+                },
             )
             _rate_meas = None
             if _proto.get("available") and _proto.get("blocks"):
@@ -1263,7 +1469,7 @@ def collect_parameters(
                         + ", ".join(str(c) for c in _proto["transition_cycles"])
                     )
                 if _proto.get("returns_to_start"):
-                    print(
+                    _tell(
                         f"      returns to {_proto['blocks'][0]['label']} "
                         f"at the end — recovery will be reported"
                     )
@@ -1320,7 +1526,7 @@ def collect_parameters(
             # certainly wrong in the other direction.
             _v_meas_lo = _v_meas_hi = None
             _v_source = None
-            try:
+            with suppress(TypeError, ValueError):
                 if {"Cycle", "Voltage"} <= set(df.columns) and not df.empty:
                     _pc = df.groupby("Cycle")["Voltage"].agg(["min", "max"])
                     if len(_pc) >= 3:
@@ -1331,55 +1537,53 @@ def collect_parameters(
                         _v_meas_lo = round(float(_pc["min"].min()), 2)
                         _v_meas_hi = round(float(_pc["max"].max()), 2)
                         _v_source = "observed range (short record)"
-            except Exception:
-                pass
 
             _v_file_lo = meta.get("voltage_lower_V")
             _v_file_hi = meta.get("voltage_upper_V")
 
             if _v_meas_lo is not None:
-                voltage_lower_V, voltage_upper_V = _v_meas_lo, _v_meas_hi
+                lower_voltage, upper_voltage = _v_meas_lo, _v_meas_hi
                 voltage_window_source = _v_source
                 if _v_source == "measured from data":
-                    print(
+                    _tell(
                         f"  {_S.FILE}Voltage window measured from data: "
-                        f"{voltage_lower_V}--{voltage_upper_V} V{_S.RESET}"
+                        f"{lower_voltage}--{upper_voltage} V{_S.RESET}"
                     )
                 else:
-                    print(
+                    _tell(
                         f"  {_S.WARN}Only "
                         f"{len(_pc)} cycle(s) — too few to measure the "
                         f"protocol window from the per-cycle medians. Using "
                         f"the range the cell was OBSERVED to reach, "
-                        f"{voltage_lower_V}--{voltage_upper_V} V: the "
+                        f"{lower_voltage}--{upper_voltage} V: the "
                         f"protocol window is at least this wide.{_S.RESET}"
                     )
                 if (
                     _v_file_lo is not None
                     and _v_file_hi is not None
                     and (
-                        abs(float(_v_file_lo) - voltage_lower_V) > 0.05
-                        or abs(float(_v_file_hi) - voltage_upper_V) > 0.05
+                        abs(float(_v_file_lo) - lower_voltage) > 0.05
+                        or abs(float(_v_file_hi) - upper_voltage) > 0.05
                     )
                 ):
-                    print(
+                    _tell(
                         f"  {_S.FILE}(file reports "
                         f"{_v_file_lo}--{_v_file_hi} V, which are the channel "
                         f"limits rather than the protocol){_S.RESET}"
                     )
             else:
-                voltage_lower_V, voltage_upper_V = _v_file_lo, _v_file_hi
+                lower_voltage, upper_voltage = _v_file_lo, _v_file_hi
                 voltage_window_source = "channel limits from file"
-                if voltage_lower_V is not None:
-                    print(
+                if lower_voltage is not None:
+                    _tell(
                         f"  {_S.WARN}Voltage window taken from the file's "
-                        f"channel limits ({voltage_lower_V}--"
-                        f"{voltage_upper_V} V). Too few cycles to measure the "
+                        f"channel limits ({lower_voltage}--"
+                        f"{upper_voltage} V). Too few cycles to measure the "
                         f"tested window, so this may be wider than the "
                         f"protocol.{_S.RESET}"
                     )
             while True:
-                key_cycles_str = input(
+                key_cycles_str = read_answer(
                     f"Key cycles to plot "
                     f"(comma-separated, leave blank for "
                     f"{', '.join(map(str, default_key_cycles))}): "
@@ -1394,7 +1598,7 @@ def collect_parameters(
                     key_cycles = [int(c.strip()) for c in key_cycles_str.split(",")]
                     break
                 except ValueError:
-                    print(f"  {_S.WARN}Enter comma-separated integers.{_S.RESET}")
+                    _tell(f"  {_S.WARN}Enter comma-separated integers.{_S.RESET}")
 
             # ----- OPTIONAL CYCLE CUT-OFF (v1.8.5) -----
             # Cap analysis at a chosen cycle for this dataset. Applied to the
@@ -1414,15 +1618,15 @@ def collect_parameters(
             # the answer wanted far more often than "drop it", so 'all' is the
             # word that drops it and it is named in the prompt rather than
             # left to be guessed.
-            if _MAX_CYCLE_CARRIED is not None:
-                print(
-                    f"  Current: {_S.VALUE}cycles 1-{_MAX_CYCLE_CARRIED}"
+            if _max_cycle_carried is not None:
+                _tell(
+                    f"  Current: {_S.VALUE}cycles 1-{_max_cycle_carried}"
                     f"{_S.RESET} {_S.FILE}(carried from the previous "
                     f"dataset){_S.RESET}"
                 )
                 _maxcyc_prompt = (
                     f"Maximum cycle to analyse for this dataset{_cyc_hint} "
-                    f"— blank keeps {_MAX_CYCLE_CARRIED}, a number changes "
+                    f"— blank keeps {_max_cycle_carried}, a number changes "
                     f"it, 'all' removes the cap: "
                 )
             else:
@@ -1431,10 +1635,10 @@ def collect_parameters(
                     f"(leave blank for all cycles): "
                 )
             while True:
-                _maxcyc_str = input(_maxcyc_prompt).strip()
+                _maxcyc_str = read_answer(_maxcyc_prompt).strip()
                 if not _maxcyc_str:
                     # None on the first dataset, which is the old behaviour.
-                    max_cycle = _MAX_CYCLE_CARRIED
+                    max_cycle = _max_cycle_carried
                     break
                 if _maxcyc_str.lower() in ("all", "none"):
                     max_cycle = None
@@ -1443,52 +1647,52 @@ def collect_parameters(
                     max_cycle = int(_maxcyc_str)
                     if max_cycle >= 1:
                         break
-                    print(
+                    _tell(
                         f"  {_S.WARN}Enter a cycle number >= 1, "
                         f"'all' for no cap, or leave blank.{_S.RESET}"
                     )
                 except ValueError:
-                    print(
+                    _tell(
                         f"  {_S.WARN}Enter a whole number, 'all' for no "
                         f"cap, or leave blank.{_S.RESET}"
                     )
             # Carry whatever this dataset settled on, including 'all': if the
             # cap is dropped here it stays dropped for the next one, and the
             # prompt goes back to its original form.
-            _MAX_CYCLE_CARRIED = max_cycle
+            _max_cycle_carried = max_cycle
             # ----- CELL ASSEMBLY -----
-            print(
+            _tell(
                 f"\n{_S.SECTION}--- Cell assembly (for methods section) ---{_S.RESET}"
             )
             separator_type = (
-                input("Separator type (leave blank for GF/6): ")
+                read_answer("Separator type (leave blank for GF/6): ")
                 or "SLS Select GF/6 glass microfibre (SLS4522)"
             )
             while True:
-                elyte_vol_input = input(
+                elyte_vol_input = read_answer(
                     "Electrolyte volume in uL (leave blank for 100): "
                 )
                 if not elyte_vol_input:
-                    electrolyte_volume_uL = 100.0
+                    electrolyte_volume_ul = 100.0
                     break
                 try:
-                    electrolyte_volume_uL = float(elyte_vol_input)
-                    if electrolyte_volume_uL >= 0:
+                    electrolyte_volume_ul = float(elyte_vol_input)
+                    if electrolyte_volume_ul >= 0:
                         break
-                    print(f"  {_S.WARN}Volume must be non-negative.{_S.RESET}")
+                    _tell(f"  {_S.WARN}Volume must be non-negative.{_S.RESET}")
                 except ValueError:
-                    print(f"  {_S.WARN}Please enter a number.{_S.RESET}")
-            print(f"\n{_S.SECTION}Electrolyte composition:{_S.RESET}")
-            if _ELECTROLYTE_COMP_GLOBAL is not None:
-                print(
-                    f"  Current: {_S.VALUE}{_ELECTROLYTE_COMP_GLOBAL}{_S.RESET} "
+                    _tell(f"  {_S.WARN}Please enter a number.{_S.RESET}")
+            _tell(f"\n{_S.SECTION}Electrolyte composition:{_S.RESET}")
+            if _electrolyte_for_all is not None:
+                _tell(
+                    f"  Current: {_S.VALUE}{_electrolyte_for_all}{_S.RESET} "
                     f"{_S.FILE}(set on first dataset){_S.RESET}"
                 )
-                _elyte_override = input(
+                _elyte_override = read_answer(
                     "Press Enter to keep, or enter 1-4 to change: "
                 ).strip()
                 if not _elyte_override:
-                    electrolyte_composition = _ELECTROLYTE_COMP_GLOBAL
+                    electrolyte_composition = _electrolyte_for_all
                 else:
                     elyte_choice = _elyte_override
                     if elyte_choice == "1":
@@ -1499,20 +1703,21 @@ def collect_parameters(
                         electrolyte_composition = "1M NaPF6 in EC:PC 1:1 v/v"
                     elif elyte_choice == "4":
                         electrolyte_composition = (
-                            input("Enter electrolyte composition: ") or "Not specified"
+                            read_answer("Enter electrolyte composition: ")
+                            or "Not specified"
                         )
                     else:
-                        print(f"  {_S.WARN}Invalid choice, keeping previous.{_S.RESET}")
-                        electrolyte_composition = _ELECTROLYTE_COMP_GLOBAL
-                    _ELECTROLYTE_COMP_GLOBAL = electrolyte_composition
+                        _tell(f"  {_S.WARN}Invalid choice, keeping previous.{_S.RESET}")
+                        electrolyte_composition = _electrolyte_for_all
+                    _electrolyte_for_all = electrolyte_composition
             else:
-                print("  1. 1M LiPF6 in EC:DMC 1:1 v/v")
-                print("  2. 1M NaPF6 in EC:DMC 1:1 v/v")
-                print("  3. 1M NaPF6 in EC:PC 1:1 v/v")
-                print("  4. Other")
-                print(f"  {_S.FILE}(leave blank to skip){_S.RESET}")
+                _tell("  1. 1M LiPF6 in EC:DMC 1:1 v/v")
+                _tell("  2. 1M NaPF6 in EC:DMC 1:1 v/v")
+                _tell("  3. 1M NaPF6 in EC:PC 1:1 v/v")
+                _tell("  4. Other")
+                _tell(f"  {_S.FILE}(leave blank to skip){_S.RESET}")
                 while True:
-                    elyte_choice = input("Enter 1, 2, 3, 4, or blank: ").strip()
+                    elyte_choice = read_answer("Enter 1, 2, 3, 4, or blank: ").strip()
                     if not elyte_choice:
                         electrolyte_composition = "Not specified"
                         break
@@ -1527,11 +1732,12 @@ def collect_parameters(
                         break
                     if elyte_choice == "4":
                         electrolyte_composition = (
-                            input("Enter electrolyte composition: ") or "Not specified"
+                            read_answer("Enter electrolyte composition: ")
+                            or "Not specified"
                         )
                         break
-                    print(f"  {_S.WARN}Enter 1, 2, 3, 4, or leave blank.{_S.RESET}")
-                _ELECTROLYTE_COMP_GLOBAL = electrolyte_composition
+                    _tell(f"  {_S.WARN}Enter 1, 2, 3, 4, or leave blank.{_S.RESET}")
+                _electrolyte_for_all = electrolyte_composition
             # ----- COUNTER ELECTRODE -----
             # ASK RATHER THAN ASSUME. `infer_chemistry` returns Unknown for an
             # abbreviation, and the estimate then used to fall through to
@@ -1552,13 +1758,15 @@ def collect_parameters(
                     else "a guess: neither the electrolyte nor the composition "
                     "names a working ion"
                 )
-                print(
+                _tell(
                     f"  {_S.WARN}Counter electrode metal not established "
                     f"({_why}).{_S.RESET}"
                 )
                 while True:
                     _m = (
-                        input(f"Counter electrode metal (Li or Na) [{_ce_metal}]: ")
+                        read_answer(
+                            f"Counter electrode metal (Li or Na) [{_ce_metal}]: "
+                        )
                         .strip()
                         .title()
                     )
@@ -1570,12 +1778,12 @@ def collect_parameters(
                     if _m in _COUNTER_METAL_DENSITY:
                         _ce_metal, _ce_metal_src = _m, "stated"
                         break
-                    print(
+                    _tell(
                         f"  {_S.WARN}Enter Li or Na, or leave blank for "
                         f"{_ce_metal}.{_S.RESET}"
                     )
             while True:
-                ce_input = input(
+                ce_input = read_answer(
                     "Counter electrode mass in mg "
                     "(leave blank for estimate from geometry): "
                 )
@@ -1588,41 +1796,41 @@ def collect_parameters(
                     if counter_electrode_mass_mg > 0:
                         counter_electrode_measured = True
                         break
-                    print(f"  {_S.WARN}Mass must be positive.{_S.RESET}")
+                    _tell(f"  {_S.WARN}Mass must be positive.{_S.RESET}")
                 except ValueError:
-                    print(f"  {_S.WARN}Please enter a number.{_S.RESET}")
+                    _tell(f"  {_S.WARN}Please enter a number.{_S.RESET}")
             # ----- OUTPUT PREFERENCES -----
-            print(f"\n{_S.SECTION}--- Output preferences ---{_S.RESET}")
-            print(
+            _tell(f"\n{_S.SECTION}--- Output preferences ---{_S.RESET}")
+            _tell(
                 f"Recommended colour palettes "
                 f"{_S.FILE}(all are valid matplotlib colormaps){_S.RESET}:"
             )
             for i, p in enumerate(recommended_palettes):
-                print(f"  {i + 1:>2}. {p}")
-            print(
+                _tell(f"  {i + 1:>2}. {p}")
+            _tell(
                 f"\n  {_S.WARN}Note: seaborn-only names (bright, deep, dark, hls, husl,"
             )
-            print(
+            _tell(
                 f"  Greys_d, etc.) are not valid here — they will crash at Cell 5.{_S.RESET}"
             )
             while True:
-                palette_choice = input(
+                palette_choice = read_answer(
                     f"\nEnter number or colormap name "
-                    f"(leave blank for '{default_palette}'): "
+                    f"(leave blank for '{DEFAULT_PALETTE}'): "
                 ).strip()
                 if not palette_choice:
-                    colour_palette = default_palette
-                    print(f"  {_S.CONFIRM}Colour palette: {colour_palette} ✓{_S.RESET}")
+                    colour_palette = DEFAULT_PALETTE
+                    _tell(f"  {_S.CONFIRM}Colour palette: {colour_palette} ✓{_S.RESET}")
                     break
                 try:
                     idx = int(palette_choice) - 1
                     if 0 <= idx < len(recommended_palettes):
                         colour_palette = recommended_palettes[idx]
-                        print(
+                        _tell(
                             f"  {_S.CONFIRM}Colour palette: {colour_palette} ✓{_S.RESET}"
                         )
                         break
-                    print(
+                    _tell(
                         f"  {_S.WARN}Enter a number between 1 and "
                         f"{len(recommended_palettes)}.{_S.RESET}"
                     )
@@ -1631,7 +1839,7 @@ def collect_parameters(
                     pass
                 if _validate_palette(palette_choice):
                     colour_palette = palette_choice
-                    print(f"  {_S.CONFIRM}Colour palette: {colour_palette} ✓{_S.RESET}")
+                    _tell(f"  {_S.CONFIRM}Colour palette: {colour_palette} ✓{_S.RESET}")
                     break
                 _suggestions = sorted(
                     [
@@ -1641,28 +1849,28 @@ def collect_parameters(
                         in c.lower()
                     ]
                 )[:6]
-                print(
+                _tell(
                     f"  {_S.WARN}✗ '{palette_choice}' is not a valid matplotlib colormap.{_S.RESET}"
                 )
                 if _suggestions:
-                    print(
+                    _tell(
                         f"    Did you mean: {_S.VALUE}{', '.join(_suggestions)}{_S.RESET}?"
                     )
                 else:
-                    print("    Check spelling, or choose a number from the list above.")
-            if _FILE_FORMAT_GLOBAL is None:
+                    _tell("    Check spelling, or choose a number from the list above.")
+            if _file_format_for_all is None:
                 while True:
-                    file_format = input(
+                    file_format = read_answer(
                         "Plot file format (png or tiff, leave blank for png): "
                     ).lower()
                     if file_format in ["png", "tiff", ""]:
                         file_format = file_format or "png"
-                        _FILE_FORMAT_GLOBAL = file_format
+                        _file_format_for_all = file_format
                         break
-                    print(f"  {_S.WARN}Enter 'png' or 'tiff'.{_S.RESET}")
+                    _tell(f"  {_S.WARN}Enter 'png' or 'tiff'.{_S.RESET}")
             else:
-                file_format = _FILE_FORMAT_GLOBAL
-                print(
+                file_format = _file_format_for_all
+                _tell(
                     f"File format: {_S.VALUE}{file_format}{_S.RESET} "
                     f"{_S.FILE}(set on first dataset){_S.RESET}"
                 )
@@ -1677,12 +1885,12 @@ def collect_parameters(
             total_electrode_coating_mg = active_material_mass_mg / active_fraction
             active_loading_mg_cm2 = active_material_mass_mg / electrode_area_cm2
             total_loading_mg_cm2 = total_electrode_coating_mg / electrode_area_cm2
-            theoretical_capacity_mAh = (
-                active_material_mass_g * theoretical_capacity_mAh_g
+            theoretical_capacity_mah = (
+                active_material_mass_g * theoretical_capacity_mah_g
             )
-            theoretical_charge_current_mA = charge_rate_c * theoretical_capacity_mAh
-            theoretical_charge_rate_mAh_g = (
-                theoretical_charge_current_mA / active_material_mass_g
+            theoretical_charge_current_ma = charge_rate_c * theoretical_capacity_mah
+            theoretical_charge_rate_mah_g = (
+                theoretical_charge_current_ma / active_material_mass_g
             )
 
             # Infer battery chemistry from electrolyte and composition (v1.7.2)
@@ -1704,7 +1912,7 @@ def collect_parameters(
                 "cell_id": cell_id,
                 "blend": blend,
                 "active_material_mass_mg": active_material_mass_mg,
-                "theoretical_capacity_mAh_g": theoretical_capacity_mAh_g,
+                "theoretical_capacity_mAh_g": theoretical_capacity_mah_g,
                 "theoretical_capacity_source": _theo_provenance,
                 "theoretical_capacity_library_formula": _theo_library_formula,
                 "electrode_type": electrode_type,
@@ -1723,16 +1931,16 @@ def collect_parameters(
                 "charge_rate_c": charge_rate_c,
                 "key_cycles": key_cycles,
                 "max_cycle": max_cycle,
-                "theoretical_capacity_mAh": theoretical_capacity_mAh,
-                "theoretical_charge_current_mA": theoretical_charge_current_mA,
-                "theoretical_charge_rate_mAh_g": theoretical_charge_rate_mAh_g,
-                "voltage_upper_V": voltage_upper_V,
-                "voltage_lower_V": voltage_lower_V,
+                "theoretical_capacity_mAh": theoretical_capacity_mah,
+                "theoretical_charge_current_mA": theoretical_charge_current_ma,
+                "theoretical_charge_rate_mAh_g": theoretical_charge_rate_mah_g,
+                "voltage_upper_V": upper_voltage,
+                "voltage_lower_V": lower_voltage,
                 "voltage_window_source": voltage_window_source,
                 "voltage_limit_upper_V_from_file": _v_file_hi,
                 "voltage_limit_lower_V_from_file": _v_file_lo,
                 "separator_type": separator_type,
-                "electrolyte_volume_uL": electrolyte_volume_uL,
+                "electrolyte_volume_uL": electrolyte_volume_ul,
                 "electrolyte_composition": electrolyte_composition,
                 "counter_electrode_mass_mg": (
                     counter_electrode_mass_mg
@@ -1776,16 +1984,16 @@ def collect_parameters(
                 rate_src = f" {_S.FILE}[from file]{_S.RESET}"
             else:
                 rate_src = ""
-            print(f"\n{_S.HEADER}{'=' * 60}")
-            print(f"  Review parameters for: {name}")
-            print(f"{'=' * 60}{_S.RESET}")
-            print(f"\n{_S.SECTION}  Material:{_S.RESET}")
-            print(f"    Composition:          {_S.VALUE}{composition}{_S.RESET}")
-            print(
+            _tell(f"\n{_S.HEADER}{'=' * 60}")
+            _tell(f"  Review parameters for: {name}")
+            _tell(f"{'=' * 60}{_S.RESET}")
+            _tell(f"\n{_S.SECTION}  Material:{_S.RESET}")
+            _tell(f"    Composition:          {_S.VALUE}{composition}{_S.RESET}")
+            _tell(
                 f"    Cell identifier:      {_S.VALUE}"
                 f"{cell_id or '(not recorded)'}{_S.RESET}"
             )
-            print(f"    Battery chemistry:    {_S.VALUE}{battery_chemistry}{_S.RESET}")
+            _tell(f"    Battery chemistry:    {_S.VALUE}{battery_chemistry}{_S.RESET}")
             # WHAT THE FIGURES WILL CALL THE HALF-CYCLES, said here where the
             # answer can still be changed. A negative electrode names the
             # process rather than the direction, and until 1.9.0.75 an
@@ -1796,19 +2004,19 @@ def collect_parameters(
             # says what to do about it.
             if str(electrode_type).lower().startswith("neg"):
                 _ci, _co = half_cycle_labels(
-                    dict(
-                        anode_labels_swapped=True,
-                        counter_electrode_metal=_ce_metal,
-                        counter_electrode_metal_source=_ce_metal_src,
-                        battery_chemistry=battery_chemistry,
-                    )
+                    {
+                        "anode_labels_swapped": True,
+                        "counter_electrode_metal": _ce_metal,
+                        "counter_electrode_metal_source": _ce_metal_src,
+                        "battery_chemistry": battery_chemistry,
+                    }
                 )
                 if _ci == "Charge":
-                    print(
+                    _tell(
                         f"    Half-cycle labels:    {_S.WARN}Charge / "
                         f"Discharge{_S.RESET}"
                     )
-                    print(
+                    _tell(
                         f"      {_S.WARN}The working ion is not "
                         f"established, so the figures will not name the "
                         f"process. Give the electrolyte, or a formula "
@@ -1816,97 +2024,97 @@ def collect_parameters(
                         f"counter electrode metal.{_S.RESET}"
                     )
                 else:
-                    print(
+                    _tell(
                         f"    Half-cycle labels:    {_S.VALUE}{_ci} / "
                         f"{_co}{_S.RESET} (working ion "
                         f"{_ce_metal}, {_ce_metal_src})"
                     )
-            print(
-                f"    Theoretical capacity: {_S.VALUE}{theoretical_capacity_mAh_g:.1f} mAh/g{_S.RESET}"
+            _tell(
+                f"    Theoretical capacity: {_S.VALUE}{theoretical_capacity_mah_g:.1f} mAh/g{_S.RESET}"
             )
-            print(f"    Electrode type:       {_S.VALUE}{electrode_type}{_S.RESET}")
-            print(f"\n{_S.SECTION}  Electrode:{_S.RESET}")
-            print(
+            _tell(f"    Electrode type:       {_S.VALUE}{electrode_type}{_S.RESET}")
+            _tell(f"\n{_S.SECTION}  Electrode:{_S.RESET}")
+            _tell(
                 f"    Active mass:          {_S.VALUE}{active_material_mass_mg:.2f} mg{_S.RESET}{mass_src}"
             )
-            print(
+            _tell(
                 f"    Blend:                {_S.VALUE}{blend} ({active_fraction * 100:.1f}% active){_S.RESET}"
             )
-            print(
+            _tell(
                 f"    Punch diameter:       {_S.VALUE}{electrode_diameter_mm:.1f} mm "
                 f"(area = {electrode_area_cm2:.3f} cm2){_S.RESET}"
             )
-            print(
+            _tell(
                 f"    Active loading:       {_S.VALUE}{active_loading_mg_cm2:.2f} mg/cm2{_S.RESET}"
             )
-            print(
+            _tell(
                 f"    Total loading:        {_S.VALUE}{total_loading_mg_cm2:.2f} mg/cm2{_S.RESET}"
             )
-            print(f"\n{_S.SECTION}  Cycling:{_S.RESET}")
-            print(
+            _tell(f"\n{_S.SECTION}  Cycling:{_S.RESET}")
+            _tell(
                 f"    C-rate:               {_S.VALUE}{charge_rate_c:.2f} C{_S.RESET}{rate_src}"
             )
-            print(
-                f"    Theoretical current:  {_S.VALUE}{theoretical_charge_current_mA:.3f} mA{_S.RESET}"
+            _tell(
+                f"    Theoretical current:  {_S.VALUE}{theoretical_charge_current_ma:.3f} mA{_S.RESET}"
             )
             # The window BEING STORED, not the file's. The file's figures
             # are channel safety limits — an LTO cell cycled 1.2-2.5 V
             # reports 0-3.25 V — and the code above deliberately prefers the
             # measured window. Showing the file's under "are these correct?"
             # asked the operator to confirm a number that was not being used.
-            if voltage_lower_V is not None and voltage_upper_V is not None:
-                print(
+            if lower_voltage is not None and upper_voltage is not None:
+                _tell(
                     f"    Voltage window:       {_S.VALUE}"
-                    f"{voltage_lower_V:.3f}--{voltage_upper_V:.3f} V"
+                    f"{lower_voltage:.3f}--{upper_voltage:.3f} V"
                     f"{_S.RESET} {_S.FILE}[{voltage_window_source}]"
                     f"{_S.RESET}"
                 )
-            print(f"    Key cycles:           {_S.VALUE}{key_cycles}{_S.RESET}")
+            _tell(f"    Key cycles:           {_S.VALUE}{key_cycles}{_S.RESET}")
             if max_cycle is not None:
-                print(
+                _tell(
                     f"    Cycle cut-off:        {_S.VALUE}cycles 1-{max_cycle} "
                     f"(later cycles removed){_S.RESET}"
                 )
             else:
-                print(
+                _tell(
                     f"    Cycle cut-off:        {_S.VALUE}none (all cycles){_S.RESET}"
                 )
             if meta.get("charge_current_A") is not None:
-                file_current_mA = meta["charge_current_A"] * 1000
-                calc_current_mA = theoretical_charge_current_mA
+                file_current_ma = meta["charge_current_A"] * 1000
+                calculated_current_ma = theoretical_charge_current_ma
                 pct_diff = (
-                    abs(file_current_mA - calc_current_mA)
-                    / max(file_current_mA, 1e-9)
+                    abs(file_current_ma - calculated_current_ma)
+                    / max(file_current_ma, 1e-9)
                     * 100
                 )
                 if pct_diff > 5:
-                    print(
+                    _tell(
                         f"    {_S.WARN}WARNING: Current mismatch: calculated "
-                        f"{calc_current_mA:.4f} mA vs file "
-                        f"{file_current_mA:.4f} mA "
+                        f"{calculated_current_ma:.4f} mA vs file "
+                        f"{file_current_ma:.4f} mA "
                         f"({pct_diff:.0f}% difference)"
                     )
-                    print(
+                    _tell(
                         f"      Check active mass and theoretical capacity.{_S.RESET}"
                     )
                 else:
-                    print(
+                    _tell(
                         f"    {_S.CONFIRM}Current matches file: "
-                        f"{file_current_mA:.4f} mA ✓{_S.RESET}"
+                        f"{file_current_ma:.4f} mA ✓{_S.RESET}"
                     )
-            print(f"\n{_S.SECTION}  Cell assembly:{_S.RESET}")
-            print(f"    Separator:            {_S.VALUE}{separator_type}{_S.RESET}")
-            if electrolyte_volume_uL is not None:
-                print(
+            _tell(f"\n{_S.SECTION}  Cell assembly:{_S.RESET}")
+            _tell(f"    Separator:            {_S.VALUE}{separator_type}{_S.RESET}")
+            if electrolyte_volume_ul is not None:
+                _tell(
                     f"    Electrolyte:          {_S.VALUE}{electrolyte_composition} "
-                    f"({electrolyte_volume_uL:.0f} uL){_S.RESET}"
+                    f"({electrolyte_volume_ul:.0f} uL){_S.RESET}"
                 )
             else:
-                print(
+                _tell(
                     f"    Electrolyte:          {_S.VALUE}{electrolyte_composition}{_S.RESET}"
                 )
             if counter_electrode_measured:
-                print(
+                _tell(
                     f"    Counter electrode:    {_S.VALUE}"
                     f"{counter_electrode_mass_mg:.1f} mg "
                     f"(weighed){_S.RESET}"
@@ -1926,7 +2134,7 @@ def collect_parameters(
                     "library": "from the composition library",
                     "assumed": "ASSUMED",
                 }.get(_ce_metal_src, "")
-                print(
+                _tell(
                     f"    Counter electrode:    {_S.VALUE}"
                     f"~{_est_ce:.0f} mg ({_est_metal} metal, "
                     f"{_DEFAULT_COUNTER_DIAMETER_MM:.0f} mm x "
@@ -1934,7 +2142,7 @@ def collect_parameters(
                     f"estimated){_S.RESET}"
                     + (f" {_S.FILE}[{_src_word}]{_S.RESET}" if _src_word else "")
                 )
-            print(f"\n{_S.SECTION}  Analysis:{_S.RESET}")
+            _tell(f"\n{_S.SECTION}  Analysis:{_S.RESET}")
             pe_str = (
                 f"{_S.CONFIRM}ON{_S.RESET}"
                 if power_energy_analysis
@@ -1942,62 +2150,62 @@ def collect_parameters(
             )
             pk_str = (
                 f"{_S.CONFIRM}ON{_S.RESET}"
-                if RUN_PEAK_FITTING
+                if run_peak_fitting
                 else f"{_S.WARN}SKIP{_S.RESET}"
             )
-            print(f"    Power/energy (Cell 6c):           {pe_str}")
-            print(f"    dQ/dV curves (Cell 7):            {_S.CONFIRM}ON{_S.RESET}")
-            print(f"    dQ/dV peak fitting (Cells 8-12):  {pk_str}")
+            _tell(f"    Power/energy (Cell 6c):           {pe_str}")
+            _tell(f"    dQ/dV curves (Cell 7):            {_S.CONFIRM}ON{_S.RESET}")
+            _tell(f"    dQ/dV peak fitting (Cells 8-12):  {pk_str}")
             # dQ/dV preprocessing summary
             _sw = sample_parameters["smoothing_window"]
             _sr = sample_parameters["spike_removal"]
             _st = sample_parameters["spike_threshold_multiplier"]
             _auto_count = sum(1 for v in [_sw, _sr, _st] if v == "auto")
             if _auto_count == 3:
-                print(
+                _tell(
                     f"    dQ/dV preprocessing:               "
                     f"{_S.CONFIRM}AUTO{_S.RESET} "
                     f"(adapts to material type)"
                 )
             elif _auto_count > 0:
-                print(
+                _tell(
                     f"    dQ/dV preprocessing:               "
                     f"{_S.VALUE}MIXED{_S.RESET} "
                     f"({_auto_count} auto, {3 - _auto_count} manual)"
                 )
             else:
-                print(
+                _tell(
                     f"    dQ/dV preprocessing:               "
                     f"{_S.VALUE}MANUAL{_S.RESET} "
                     f"(window={_sw}, spike={_sr}, "
                     f"threshold={_st})"
                 )
-            print(f"\n{_S.SECTION}  Output:{_S.RESET}")
-            print(f"    Palette:              {_S.VALUE}{colour_palette}{_S.RESET}")
-            print(f"    File format:          {_S.VALUE}{file_format}{_S.RESET}")
-            print(f"\n{_S.HEADER}{'=' * 60}{_S.RESET}")
+            _tell(f"\n{_S.SECTION}  Output:{_S.RESET}")
+            _tell(f"    Palette:              {_S.VALUE}{colour_palette}{_S.RESET}")
+            _tell(f"    File format:          {_S.VALUE}{file_format}{_S.RESET}")
+            _tell(f"\n{_S.HEADER}{'=' * 60}{_S.RESET}")
             while True:
-                confirmation = input(
+                confirmation = read_answer(
                     "\nAre these parameters correct? (yes/no): "
                 ).lower()
                 if confirmation in ["yes", "y"]:
                     confirmed = True
                     _last_composition = composition
-                    _last_theoretical_capacity = theoretical_capacity_mAh_g
-                    print(f"{_S.CONFIRM}  ✓ Parameters confirmed.{_S.RESET}")
+                    _last_theoretical_capacity = theoretical_capacity_mah_g
+                    _tell(f"{_S.CONFIRM}  ✓ Parameters confirmed.{_S.RESET}")
                     break
                 if confirmation in ["no", "n"]:
-                    print(f"\n{_S.WARN}  Re-entering parameters...{_S.RESET}\n")
+                    _tell(f"\n{_S.WARN}  Re-entering parameters...{_S.RESET}\n")
                     break
-                print(f"  {_S.WARN}Enter 'yes' or 'no'.{_S.RESET}")
+                _tell(f"  {_S.WARN}Enter 'yes' or 'no'.{_S.RESET}")
         user_parameters[name] = sample_parameters
 
     # =============================================================================
     # FINAL SUMMARY
     # =============================================================================
-    print(f"\n{_S.HEADER}{'=' * 60}")
-    print(f"  Parameters set for {len(user_parameters)} dataset(s)")
-    print(f"{'=' * 60}{_S.RESET}")
+    _tell(f"\n{_S.HEADER}{'=' * 60}")
+    _tell(f"  Parameters set for {len(user_parameters)} dataset(s)")
+    _tell(f"{'=' * 60}{_S.RESET}")
     for name, params in user_parameters.items():
         display = _get_display_name(name, params, user_parameters)
         mass = params["active_material_mass_mg"]
@@ -2008,30 +2216,30 @@ def collect_parameters(
             if params.get("power_energy_analysis", True)
             else f"{_S.WARN}SKIP{_S.RESET}"
         )
-        print(f"  {_S.VALUE}{display}{_S.RESET}")
-        print(
+        _tell(f"  {_S.VALUE}{display}{_S.RESET}")
+        _tell(
             f"    {mass:.2f} mg active | "
             f"{loading:.2f} mg/cm2 | "
             f"{rate:.2f} C | "
             f"P/E: {pe_flag}"
         )
 
-    print(f"\n{_S.SECTION}  Pipeline-level:{_S.RESET}")
+    _tell(f"\n{_S.SECTION}  Pipeline-level:{_S.RESET}")
     pk_flag = (
-        f"{_S.CONFIRM}ON{_S.RESET}" if RUN_PEAK_FITTING else f"{_S.WARN}SKIP{_S.RESET}"
+        f"{_S.CONFIRM}ON{_S.RESET}" if run_peak_fitting else f"{_S.WARN}SKIP{_S.RESET}"
     )
-    print(f"    dQ/dV peak fitting (Cells 8-12):  {pk_flag}")
-    if not RUN_PEAK_FITTING:
-        print(f"    {_S.FILE}(Cell 7 still runs. To enable fitting later,")
-        print(f"     set RUN_PEAK_FITTING = True above and re-run Cell 3.){_S.RESET}")
+    _tell(f"    dQ/dV peak fitting (Cells 8-12):  {pk_flag}")
+    if not run_peak_fitting:
+        _tell(f"    {_S.FILE}(Cell 7 still runs. To enable fitting later,")
+        _tell(f"     set RUN_PEAK_FITTING = True above and re-run Cell 3.){_S.RESET}")
 
-    print(f"{_S.HEADER}{'=' * 60}{_S.RESET}")
-    print(
+    _tell(f"{_S.HEADER}{'=' * 60}{_S.RESET}")
+    _tell(
         f"\n{_S.SECTION}  Helper functions available for all downstream cells:{_S.RESET}"
     )
-    print("    _get_display_name(name, params, user_parameters)")
-    print("    _force_integer_cycles(ax)")
-    print(
+    _tell("    _get_display_name(name, params, user_parameters)")
+    _tell("    _force_integer_cycles(ax)")
+    _tell(
         f"    _skip_module(module_name)  {_S.FILE}— used by Modules 3-8 guards{_S.RESET}"
     )
 
@@ -2054,11 +2262,11 @@ def collect_parameters(
     }
     _cuts = {n: c for n, c in _all_cuts.items() if c}
     if _cuts:
-        print(f"\n{_S.HEADER}{'=' * 60}")
-        print("  Cycle cut-offs recorded")
-        print(f"{'=' * 60}{_S.RESET}")
+        _tell(f"\n{_S.HEADER}{'=' * 60}")
+        _tell("  Cycle cut-offs recorded")
+        _tell(f"{'=' * 60}{_S.RESET}")
         for n, c in _cuts.items():
-            print(
+            _tell(
                 f"  {_S.VALUE}"
                 f"{_get_display_name(n, user_parameters[n], user_parameters)}"
                 f"{_S.RESET}: cycles above {c} will be excluded"
@@ -2071,23 +2279,23 @@ def collect_parameters(
         # here rather than left to be noticed.
         if len(_all_cuts) > 1 and len(set(_all_cuts.values())) > 1:
             _uncapped = [n for n, c in _all_cuts.items() if not c]
-            print(
+            _tell(
                 f"\n  {_S.WARN}The cut-offs are not the same for every "
                 f"dataset.{_S.RESET}"
             )
             if _uncapped:
-                print(
+                _tell(
                     f"  {_S.FILE}No cap on: "
                     f"{', '.join(_get_display_name(n, user_parameters[n], user_parameters) for n in _uncapped)}"
                     f"{_S.RESET}"
                 )
-            print(
+            _tell(
                 "  Cells 6b and 6c draw these on shared axes, so those "
                 "figures will compare different cycle ranges. Deliberate "
                 "for a cell that died early; otherwise re-run this cell."
             )
-        print(f"{_S.HEADER}{'=' * 60}{_S.RESET}")
-    return user_parameters, RUN_PEAK_FITTING
+        _tell(f"{_S.HEADER}{'=' * 60}{_S.RESET}")
+    return user_parameters, run_peak_fitting
 
 
 # =============================================================================
@@ -2112,6 +2320,36 @@ _REQUIRED = ("composition", "theoretical_capacity_mAh_g", "electrode_type")
 _ELECTRODE_TYPES = ("Positive", "Negative")
 
 
+def _first_given(spec, meta, key, default=None, meta_key=None):
+    """
+    The value stated for a field, or the one the cycler file holds.
+
+    Parameters
+    ----------
+    spec : dict
+        Fields stated for the dataset. ``None`` and ``""`` count as not stated.
+    meta : dict
+        Fields read from the cycler file.
+    key : str
+        Field to look up in ``spec``.
+    default : object
+        Answer when neither source has the field.
+    meta_key : str | None
+        Field to look up in ``meta``. By default ``meta`` is not consulted.
+
+    Returns
+    -------
+    object
+        The first value found.
+    """
+    value = spec.get(key)
+    if value not in (None, ""):
+        return value
+    if meta_key and meta.get(meta_key) not in (None, ""):
+        return meta[meta_key]
+    return default
+
+
 def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
     """
     Build the same parameter record as `collect_parameters`, without prompting.
@@ -2125,11 +2363,25 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
     it: electrode area from the diameter, active fraction from the blend,
     loadings from the mass and area, and the theoretical current from the
     capacity and the C-rate.
+
+    Parameters
+    ----------
+    specs : dict of dict
+        Values of the fields given for each dataset, by dataset name.
+    cycler_metadata : dict of dict or None, optional
+        What `extract_neware_metadata` read from each file, by dataset name.
+    verbose : bool, optional
+        Whether to log what was done.
+
+    Returns
+    -------
+    dict of dict
+        The parameters of each dataset, by name.
     """
     cycler_metadata = cycler_metadata or {}
     out = {}
-    for name, spec in specs.items():
-        spec = dict(spec or {})
+    for name, given in specs.items():
+        spec = dict(given or {})
         meta = dict(cycler_metadata.get(name) or {})
         # THE LIBRARY IS A DEFAULT HERE TOO. A declarative run that names a
         # material the library knows should not have to restate its
@@ -2145,57 +2397,56 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
                 spec["theoretical_capacity_mAh_g"] = _lib_cap
                 spec.setdefault("theoretical_capacity_source", "library")
                 if verbose:
-                    print(
+                    logger.info(
                         f"  {name}: theoretical capacity {_lib_cap} mAh/g "
                         f"from the library ({_lib_formula}, {_lib_note})"
                     )
         missing = [k for k in _REQUIRED if spec.get(k) in (None, "")]
         if missing:
-            raise ValueError(
+            error_msg = (
                 f"{name}: {', '.join(missing)} must be given — "
                 f"the cycler file cannot supply "
                 f"{'them' if len(missing) > 1 else 'it'}."
             )
+            raise ValueError(error_msg)
         # A theoretical capacity of NaN is not a missing value the guards can
         # see: `x > 1.2 * nan` is False, so the over-theoretical check simply
         # stopped firing and said nothing. Rejected here instead.
         _tc = spec.get("theoretical_capacity_mAh_g")
         try:
             _tc = float(_tc)
-        except TypeError, ValueError:
-            raise ValueError(
+        except (TypeError, ValueError) as exc:
+            error_msg = (
                 f"{name}: theoretical_capacity_mAh_g must be a "
                 f"number, not {spec.get('theoretical_capacity_mAh_g')!r}"
             )
+            raise ValueError(error_msg) from exc
         if not np.isfinite(_tc) or _tc <= 0:
-            raise ValueError(
+            error_msg = (
                 f"{name}: theoretical_capacity_mAh_g is {_tc} — "
                 f"it must be a positive number, because the "
                 f"over-theoretical capacity check compares "
                 f"against it and a NaN silently disables it."
             )
+            raise ValueError(error_msg)
         spec["theoretical_capacity_mAh_g"] = _tc
         if str(spec["electrode_type"]).strip().title() not in _ELECTRODE_TYPES:
-            raise ValueError(
+            error_msg = (
                 f"{name}: electrode_type is {spec['electrode_type']!r}; it "
                 f"must be one of {', '.join(_ELECTRODE_TYPES)}."
             )
+            raise ValueError(error_msg)
         spec["electrode_type"] = str(spec["electrode_type"]).strip().title()
 
-        def g(key, default=None, meta_key=None):
-            v = spec.get(key)
-            if v not in (None, ""):
-                return v
-            if meta_key and meta.get(meta_key) not in (None, ""):
-                return meta[meta_key]
-            return default
-
+        setting = partial(_first_given, spec, meta)
         mass = float(
-            g("active_material_mass_mg", 0.0, "active_material_mass_mg") or 0.0
+            setting("active_material_mass_mg", 0.0, "active_material_mass_mg") or 0.0
         )
-        diameter = float(g("electrode_diameter_mm", default_electrode_diameter_mm))
+        diameter = float(
+            setting("electrode_diameter_mm", DEFAULT_ELECTRODE_DIAMETER_MM)
+        )
         area = np.pi * (diameter / 20.0) ** 2  # mm -> cm, then pi r^2
-        blend = str(g("blend", "80/10/10"))
+        blend = str(setting("blend", "80/10/10"))
         try:
             parts = [float(x) for x in blend.split("/")]
             frac = parts[0] / sum(parts) if sum(parts) else 0.8
@@ -2203,60 +2454,64 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
             frac = 0.8
         coating = mass / frac if frac else np.nan
         theo_g = float(spec["theoretical_capacity_mAh_g"])
-        theo_mAh = theo_g * mass / 1000.0
-        c_rate = g("charge_rate_c", None, "c_rate")
+        theoretical_capacity_mah = theo_g * mass / 1000.0
+        c_rate = setting("charge_rate_c", None, "c_rate")
         try:
             c_rate_f = float(c_rate)
         except TypeError, ValueError:
             c_rate_f = np.nan
 
-        _chem = g(
+        _chem = setting(
             "battery_chemistry",
-            infer_chemistry(spec.get("composition"), g("electrolyte_composition", "")),
+            infer_chemistry(
+                spec.get("composition"), setting("electrolyte_composition", "")
+            ),
         )
         # Same order as the interactive path, minus the question it cannot
         # ask. `assumed` is recorded and printed as such rather than passing
         # for an inference.
         _ce_metal, _ce_metal_src = counter_electrode_metal(
             spec.get("composition"),
-            stated=g("counter_electrode_metal", None),
+            stated=setting("counter_electrode_metal", None),
             battery_chemistry=_chem,
-            electrolyte=g("electrolyte_composition", ""),
+            electrolyte=setting("electrolyte_composition", ""),
         )
         _counter = _estimate_counter_electrode_mass_mg(
             battery_chemistry=_chem, metal=_ce_metal
         )
-        _pal = str(g("colour_palette", default_palette))
+        _pal = str(setting("colour_palette", DEFAULT_PALETTE))
         if not isinstance(_counter, tuple):
             _counter = (_counter, None)
 
         rec = {
             "composition": spec["composition"],
-            "cell_id": g("cell_id", _suggest_cell_id(name, list(specs))),
+            "cell_id": setting("cell_id", _suggest_cell_id(name, list(specs))),
             "blend": blend,
             "active_material_mass_mg": mass,
             "theoretical_capacity_mAh_g": theo_g,
-            "theoretical_capacity_source": g("theoretical_capacity_source", "given"),
+            "theoretical_capacity_source": setting(
+                "theoretical_capacity_source", "given"
+            ),
             "theoretical_capacity_library_formula": _lib_formula,
-            "electrode_type": g("electrode_type", "Positive"),
+            "electrode_type": setting("electrode_type", "Positive"),
             "electrode_diameter_mm": diameter,
             "electrode_area_cm2": area,
             "active_fraction": frac,
             "total_electrode_coating_mg": coating,
             "active_loading_mg_cm2": mass / area if area else np.nan,
             "total_loading_mg_cm2": coating / area if area else np.nan,
-            "power_energy_analysis": bool(g("power_energy_analysis", True)),
+            "power_energy_analysis": bool(setting("power_energy_analysis", True)),
             # The COERCED rate. Storing the raw answer let a string or None
             # through, which printed as "None C" in the report and the
             # dataset_info file while the derived currents used the float.
             "charge_rate_c": (float(c_rate_f) if np.isfinite(c_rate_f) else None),
-            "key_cycles": list(g("key_cycles", default_key_cycles)),
-            "max_cycle": g("max_cycle"),
-            "theoretical_capacity_mAh": theo_mAh,
-            "theoretical_charge_current_mA": theo_mAh * c_rate_f,
+            "key_cycles": list(setting("key_cycles", default_key_cycles)),
+            "max_cycle": setting("max_cycle"),
+            "theoretical_capacity_mAh": theoretical_capacity_mah,
+            "theoretical_charge_current_mA": theoretical_capacity_mah * c_rate_f,
             "theoretical_charge_rate_mAh_g": theo_g * c_rate_f,
-            "voltage_upper_V": g("voltage_upper_V", None, "voltage_upper_V"),
-            "voltage_lower_V": g("voltage_lower_V", None, "voltage_lower_V"),
+            "voltage_upper_V": setting("voltage_upper_V", None, "voltage_upper_V"),
+            "voltage_lower_V": setting("voltage_lower_V", None, "voltage_lower_V"),
             "voltage_window_source": (
                 "file"
                 if meta.get("voltage_upper_V") and "voltage_upper_V" not in spec
@@ -2264,13 +2519,15 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
             ),
             "voltage_limit_upper_V_from_file": meta.get("voltage_upper_V"),
             "voltage_limit_lower_V_from_file": meta.get("voltage_lower_V"),
-            "separator_type": g("separator_type", "glass fibre"),
-            "electrolyte_volume_uL": g("electrolyte_volume_uL", 100.0),
-            "electrolyte_composition": g("electrolyte_composition", ""),
+            "separator_type": setting("separator_type", "glass fibre"),
+            "electrolyte_volume_uL": setting("electrolyte_volume_uL", 100.0),
+            "electrolyte_composition": setting("electrolyte_composition", ""),
             # The estimator returns (mass, metal); 1.8.6 unpacked it and kept
             # both, because "97.6 mg of sodium" is a very different claim from
             # "97.6 mg" on its own.
-            "counter_electrode_mass_mg": g("counter_electrode_mass_mg", _counter[0]),
+            "counter_electrode_mass_mg": setting(
+                "counter_electrode_mass_mg", _counter[0]
+            ),
             "counter_electrode_metal": _counter[1],
             "counter_electrode_metal_source": _ce_metal_src,
             "counter_electrode_measured": "counter_electrode_mass_mg" in spec,
@@ -2282,20 +2539,20 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
             # `_validate_palette` returns a BOOLEAN — it answers "is this a
             # real matplotlib colormap", not "give me one". Storing its result
             # put True in the palette field and seaborn tried to iterate it.
-            "colour_palette": (_pal if _validate_palette(_pal) else default_palette),
-            "file_format": g("file_format", "png"),
+            "colour_palette": (_pal if _validate_palette(_pal) else DEFAULT_PALETTE),
+            "file_format": setting("file_format", "png"),
             # The analysis knobs, from the one table — the SAME defaults the
             # interactive path uses, taken from the same place so they cannot
             # drift apart again. 'auto' hands the choice to the code that
             # reads this dataset's own curve; give a number to override it.
-            **{k: g(k, v) for k, v in ANALYSIS_DEFAULTS.items()},
-            "anode_labels_swapped": str(g("electrode_type", "Positive")).lower()
+            **{k: setting(k, v) for k, v in ANALYSIS_DEFAULTS.items()},
+            "anode_labels_swapped": str(setting("electrode_type", "Positive")).lower()
             == "negative",
         }
         out[name] = rec
         if verbose:
             src = "file" if meta.get("active_material_mass_mg") else "given"
-            print(
+            logger.info(
                 f"  {name}: {rec['composition']} cell {rec['cell_id']}, "
                 f"{mass:.2f} mg [{src}], {rec['electrode_type'].lower()} "
                 f"electrode, {rec['active_loading_mg_cm2']:.2f} mg/cm2"
@@ -2311,14 +2568,26 @@ def detection_overrides(params):
     instruction and is kept. The defaults come from ANALYSIS_DEFAULTS — the
     same table the record was built from — so a value equal to one of them is
     not an operator choice.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+
+    Returns
+    -------
+    dict
+        The detection settings that were set, by name.
     """
     return _explicit(params, DETECTION_KEYS)
 
 
 def analysis_overrides(params):
     """
-    The ANALYSIS knobs a user set explicitly: reference cycle and tracking
-    tolerance. Same contract as `detection_overrides`.
+    Find the ANALYSIS knobs a user set explicitly.
+
+    These are the reference cycle and the tracking tolerance. The contract is the same as that of
+    `detection_overrides`.
 
     These two are kept, and the four that used to sit beside them
     (`fit_centre_tolerance_mV`, `fit_sigma_min_mV`, `fit_sigma_max_mV`,
@@ -2334,18 +2603,39 @@ def analysis_overrides(params):
     varies with peak spacing, and published ICA practice is unambiguous that
     the reference should be a POST-FORMATION cycle, which only the operator
     knows the length of.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+
+    Returns
+    -------
+    dict
+        The analysis settings that were set, by name.
     """
     return _explicit(params, ANALYSIS_KEYS)
 
 
 def preprocess_overrides(params):
     """
-    The dQ/dV preprocessing fields a user set explicitly, as a dict to merge
-    over `signal.auto_preprocess_params`.
+    Find the dQ/dV preprocessing fields a user set explicitly.
+
+    They are returned as a dict to merge over `signal.auto_preprocess_params`.
 
     'auto' means "let the profile decide" and is dropped; anything else is an
     instruction and is kept. This is how the smoothing, spike and rebin
     controls from 1.8.6's Cell 3 reach the preprocessing again.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+
+    Returns
+    -------
+    dict
+        The preprocessing settings that were set, by name.
     """
     # Compared against ANALYSIS_DEFAULTS — the values BOTH record builders
     # write when nobody asked for anything — so an override means the OPERATOR
@@ -2363,7 +2653,7 @@ USE_FILE_DIALOG = True
 
 def pick_files_dialog(initialdir=None, title="Select one or more cycler files"):
     """
-    1.8.7's Tkinter file picker. Returns a list of paths, or None.
+    Show 1.8.7's Tkinter file picker.
 
     Returns None — not an empty list — when no dialog could be shown at all
     (no display, no tkinter, a headless kernel), so the caller can tell
@@ -2371,13 +2661,21 @@ def pick_files_dialog(initialdir=None, title="Select one or more cycler files"):
 
     The `-topmost` / `update()` pair is not decoration: without it the dialog
     opens BEHIND the Jupyter window on Windows and the run appears to hang.
+
+    Parameters
+    ----------
+    initialdir : str, pathlib.Path or None, optional
+        Folder to open the dialog in.
+    title : str, optional
+        Title of the dialog.
+
+    Returns
+    -------
+    list of str or None
+        Paths of the files chosen, which is empty if the dialog was cancelled, or ``None`` if there
+        is no dialog.
     """
-    if not USE_FILE_DIALOG:
-        return None
-    try:
-        import tkinter as tk
-        from tkinter import filedialog
-    except Exception:
+    if not USE_FILE_DIALOG or tk is None:
         return None
     root = None
     try:
@@ -2387,18 +2685,16 @@ def pick_files_dialog(initialdir=None, title="Select one or more cycler files"):
         root.update()
         paths = filedialog.askopenfilenames(
             title=title,
-            initialdir=initialdir if initialdir and os.path.isdir(initialdir) else None,
+            initialdir=initialdir if initialdir and Path(initialdir).is_dir() else None,
             filetypes=[("Excel files", "*.xlsx *.xls"), ("All files", "*.*")],
         )
-    except Exception:
+    except RuntimeError, tk.TclError:
         return None
     finally:
         if root is not None:
-            try:
+            with suppress(RuntimeError, tk.TclError):
                 root.destroy()
-            except Exception:
-                pass
-    return [os.path.abspath(p) for p in paths]
+    return [str(Path(p).absolute()) for p in paths]
 
 
 def select_files(
@@ -2416,6 +2712,26 @@ def select_files(
     `candidates` is what the folder holds, used for the typed fallback and as
     the answer when neither route can ask. The dialog is not restricted to
     them — the whole point of a file browser is to go somewhere else.
+
+    Parameters
+    ----------
+    candidates : list of str
+        Paths of the files found in the folder.
+    initialdir : str, pathlib.Path or None, optional
+        Folder to open the dialog in.
+    verbose : bool, optional
+        Whether to log what was done.
+    headless : bool, optional
+        Whether to accept every default without asking.
+    answer : str or None, optional
+        Answer to the typed prompt, given in advance.
+    use_dialog : bool or None, optional
+        Whether to try the dialog. Defaults to `USE_FILE_DIALOG`.
+
+    Returns
+    -------
+    list of str
+        Paths of the files to load.
     """
     want_dialog = USE_FILE_DIALOG if use_dialog is None else use_dialog
     if want_dialog and not headless and answer is None:
@@ -2423,14 +2739,14 @@ def select_files(
         if picked is not None:
             if picked:
                 if verbose:
-                    print(f"  {len(picked)} file(s) chosen from the dialog:")
+                    _tell(f"  {len(picked)} file(s) chosen from the dialog:")
                     for p in picked:
-                        print(f"    {os.path.basename(p)}")
+                        _tell(f"    {Path(p).name}")
                 return picked
             # An explicit Cancel. Fall through to the typed list rather than
             # loading everything, which is what Cancel plainly does not mean.
             if verbose:
-                print(
+                _tell(
                     "  File dialog cancelled — choose from the folder listing instead."
                 )
     return choose_files(candidates, verbose=verbose, headless=headless, answer=answer)
@@ -2448,12 +2764,28 @@ def choose_files(paths, verbose=True, headless=False, answer=None):
     Accepts a comma-separated list, ranges (`1-3`), `all`, or a blank line
     meaning all. Groups the listing by the leading token of each filename, so
     a triplicate reads as a triplicate.
+
+    Parameters
+    ----------
+    paths : list of str
+        Paths of the files to choose from.
+    verbose : bool, optional
+        Whether to log what was done.
+    headless : bool, optional
+        Whether to accept every default without asking.
+    answer : str or None, optional
+        Answer to the prompt, given in advance.
+
+    Returns
+    -------
+    list of str
+        Paths of the files chosen.
     """
     if not paths:
         return []
     groups = {}
     for i, p in enumerate(paths, 1):
-        base = os.path.splitext(os.path.basename(p))[0]
+        base = Path(p).stem
         # The chemistry is usually the second underscore- or hyphen-delimited
         # token; falling back to the first keeps unusual names together.
         toks = re.split(r"[_-]", base)
@@ -2461,23 +2793,23 @@ def choose_files(paths, verbose=True, headless=False, answer=None):
         groups.setdefault(key, []).append((i, base))
 
     if verbose:
-        print(f"{len(paths)} file(s) found:\n")
+        _tell(f"{len(paths)} file(s) found:\n")
         for key, items in groups.items():
-            print(f"  {key}")
+            _tell(f"  {key}")
             for i, base in items:
-                print(f"    {i:>2}. {base}")
-        print()
+                _tell(f"    {i:>2}. {base}")
+        _tell()
 
     if headless or answer is not None:
         raw = "" if answer is None else str(answer)
     else:
-        raw = _builtins.input(
+        raw = input(
             "Which files? (numbers, ranges like 1-3, or blank for all): "
         ).strip()
 
     if not raw or raw.lower() in ("all", "a", "*"):
         if verbose:
-            print(f"  loading all {len(paths)}")
+            _tell(f"  loading all {len(paths)}")
         return list(paths)
 
     picked = []
@@ -2498,17 +2830,28 @@ def choose_files(paths, verbose=True, headless=False, answer=None):
     out = [paths[i - 1] for i in sorted(set(picked)) if 1 <= i <= len(paths)]
     if not out:
         if verbose:
-            print("  nothing recognised in that answer — loading all")
+            _tell("  nothing recognised in that answer — loading all")
         return list(paths)
     if verbose:
-        print(f"  loading {len(out)} of {len(paths)}:")
+        _tell(f"  loading {len(out)} of {len(paths)}:")
         for p in out:
-            print(f"    {os.path.splitext(os.path.basename(p))[0]}")
+            _tell(f"    {Path(p).stem}")
     return out
 
 
 def describe_defaults(metadata):
-    """One line per dataset saying what the file already told us."""
+    """One line per dataset saying what the file already told us.
+
+    Parameters
+    ----------
+    metadata : dict of dict
+        What was read from each file, by dataset name.
+
+    Returns
+    -------
+    str
+        The lines, joined by line breaks.
+    """
     out = []
     for name, meta in metadata.items():
         bits = []
@@ -2548,8 +2891,8 @@ DATA_DIR_ENV = "RATATOSK_DATA_DIR"
 
 # Folder names to look for under each root, most specific first.
 DATA_DIR_LEAVES = (
-    os.path.join("Python Scripting", "Example Battery Data"),
-    os.path.join("Python Scripting", "Battery Data"),
+    str(Path("Python Scripting") / "Example Battery Data"),
+    str(Path("Python Scripting") / "Battery Data"),
     "Example Battery Data",
     "Battery Data",
     "",
@@ -2557,39 +2900,79 @@ DATA_DIR_LEAVES = (
 
 
 def _candidate_roots():
-    """Places a data folder plausibly lives, most likely first."""
-    roots, home = [], os.path.expanduser("~")
+    """List the places a data folder plausibly lives, most likely first.
+
+    Returns
+    -------
+    list of str
+        Paths of the places, without repeats.
+    """
+    roots = []
 
     def add(p):
-        if p and p not in roots:
-            roots.append(p)
+        """
+        Add a place to the list, unless it is there already.
+
+        Parameters
+        ----------
+        p : pathlib.Path or str
+            Path of the place.
+        """
+        if str(p) not in roots:
+            roots.append(str(p))
 
     # Cloud-drive mounts, however this machine spells them.
     if os.name == "nt":
         # Only drives that actually exist — probing a missing letter on
         # Windows can block for seconds on a disconnected network mapping.
-        for _L in "GHIJKLMNOPQRSTUVWXYZABCDEF":
-            _d = f"{_L}:\\"
+        for _letter in "GHIJKLMNOPQRSTUVWXYZABCDEF":
+            _d = Path(f"{_letter}:\\")
             try:
-                if not os.path.exists(_d):
+                if not _d.exists():
                     continue
             except OSError:
                 continue
-            add(os.path.join(_d, "My Drive"))
-            add(os.path.join(_d, "Shared drives"))
+            add(_d / "My Drive")
+            add(_d / "Shared drives")
             add(_d)
+    home = Path("~").expanduser()
     for _n in ("Google Drive", "GoogleDrive", "OneDrive", "Dropbox"):
-        add(os.path.join(home, _n, "My Drive"))
-        add(os.path.join(home, _n))
-    add(os.path.join(home, "My Drive"))
-    add(os.path.join(home, "Documents"))
+        add(home / _n / "My Drive")
+        add(home / _n)
+    add(home / "My Drive")
+    add(home / "Documents")
     add(home)
     # Beside the notebook, and wherever the kernel happens to be running.
-    try:
-        add(os.getcwd())
-    except OSError:
-        pass
+    with suppress(OSError):
+        add(Path.cwd())
     return roots
+
+
+def _matching_files(folder, pattern):
+    """
+    The entries of `folder` whose names match `pattern`, hidden ones left out.
+
+    An Excel lock file or a macOS `._` companion matches `*.xlsx` and holds no
+    data, so a folder of nothing else must not count as the data folder. An
+    empty pattern matches the folder itself.
+
+    Parameters
+    ----------
+    folder : str | Path
+        Folder to look in.
+    pattern : str
+        Shell-style pattern, such as ``*.xlsx``.
+
+    Returns
+    -------
+    list[Path]
+        The matching paths, in no particular order.
+    """
+    if not pattern:
+        return [Path(folder)]
+    return [
+        match for match in Path(folder).glob(pattern) if not match.name.startswith(".")
+    ]
 
 
 def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
@@ -2606,11 +2989,23 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
     fallback and reported as such, because "I found it but it is empty" and
     "I could not find it" are different problems with different fixes.
 
-    Returns the path, or "" if nothing was found. Everything tried is left on
+    Everything tried is left on
     `find_data_dir.searched` so the caller's error message can list it.
-    """
-    import glob as _glob
 
+    Parameters
+    ----------
+    pattern : str, optional
+        Glob pattern that the exports match.
+    extra : iterable of str or pathlib.Path, optional
+        Folders to look in before the usual places.
+    verbose : bool, optional
+        Whether to log what was done.
+
+    Returns
+    -------
+    str
+        Path of the folder, or ``""`` if none was found.
+    """
     tried, empty = [], []
     env = os.environ.get(DATA_DIR_ENV, "").strip()
     order = ([env] if env else []) + [str(p) for p in (extra or [])]
@@ -2622,9 +3017,7 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
     # wins wherever it lives, and the bare roots are only reached when no
     # named folder exists anywhere.
     _roots = _candidate_roots()
-    for leaf in DATA_DIR_LEAVES:
-        for root in _roots:
-            order.append(os.path.join(root, leaf) if leaf else root)
+    order.extend(str(Path(root) / leaf) for leaf in DATA_DIR_LEAVES for root in _roots)
 
     found = ""
     for cand in order:
@@ -2632,9 +3025,9 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
             continue
         tried.append(cand)
         try:
-            if not os.path.isdir(cand):
+            if not Path(cand).is_dir():
                 continue
-            if _glob.glob(os.path.join(cand, pattern)):
+            if _matching_files(cand, pattern):
                 found = cand
                 break
             empty.append(cand)
@@ -2648,13 +3041,13 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
             _why = (
                 "$" + DATA_DIR_ENV
                 if env and found == env
-                else f"{len(_glob.glob(os.path.join(found, pattern)))} "
+                else f"{len(_matching_files(found, pattern))} "
                 f"file(s) matching {pattern}"
             )
-            print(entry("data folder", "found", _why))
-            print(entry("", found[:70]))
+            logger.info(entry("data folder", "found", _why))
+            logger.info(entry("", found[:70]))
         elif empty:
-            print(
+            logger.info(
                 entry(
                     "data folder",
                     "none with data",
@@ -2662,7 +3055,7 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
                 )
             )
         else:
-            print(
+            logger.warning(
                 entry("data folder", "not found", f"searched {len(tried)} location(s)")
             )
     return found
@@ -2695,7 +3088,50 @@ def validate_run_settings(
     glob three cells later. A settings cell that is wrong should say so
     where it was written, not somewhere downstream.
 
-    Returns the settings as a dict, which the manifest records verbatim.
+    The manifest records the settings verbatim.
+
+    Parameters
+    ----------
+    data_dir : str
+        Folder that holds the cycler exports.
+    output_base : str
+        Folder in which the run folders are made.
+    files : list of str or None
+        Files to load, if they were named.
+    pattern : str
+        Glob pattern that the exports match.
+    parameter_mode : str
+        How the parameters are given: ``"ask"`` or ``"dict"``.
+    parameters : dict of dict or None
+        Parameters of each dataset by name, for ``"dict"`` mode.
+    max_cycle : int or None
+        Last cycle to analyse, or ``None`` for all.
+    dqdv_computation : str
+        How dQ/dV is computed: ``"histogram"`` or ``"derivative"``.
+    dqdv_bin_mV : float or None
+        Width of the histogram's bins, in mV.
+    closure_sample : int or None
+        Number of half-cycles to test the closure on.
+    run_peak_fitting : bool
+        Whether to fit the peaks.
+    verbose : bool, optional
+        Whether to log what was done.
+
+    Returns
+    -------
+    dict
+        The settings, by name.
+
+    Raises
+    ------
+    ValueError
+        If a setting is empty or out of range.
+    TypeError
+        If `files` or `run_peak_fitting` is of the wrong type.
+    NotADirectoryError
+        If the data folder or the output drive does not exist.
+    FileNotFoundError
+        If a file named in `files` is not in the data folder.
     """
     modes = ("ask", "dict")
     methods = ("histogram", "derivative")
@@ -2723,38 +3159,43 @@ def validate_run_settings(
             "between machines.",
         ]
         raise ValueError("\n".join(_msg))
-    if not os.path.isdir(data_dir):
-        raise NotADirectoryError(
+    if not Path(data_dir).is_dir():
+        error_msg = (
             f"DATA_DIR does not exist:\n    {data_dir}\n"
             f"Check the drive letter and that any network or Drive folder "
             f"is mounted. To stop naming one machine's drive, clear DATA_DIR "
             f"in Cell 2 and it will be searched for, or set the "
             f"{DATA_DIR_ENV} environment variable."
         )
+        raise NotADirectoryError(error_msg)
 
     if not isinstance(output_base, str) or not output_base.strip():
-        raise ValueError(
+        error_msg = (
             "OUTPUT_BASE is empty — set it to the folder the "
             "run folders should be created in."
         )
+        raise ValueError(error_msg)
     # The folder itself is created by `start_run`; what cannot be created is
     # a missing drive, and that is worth saying before an hour of fitting.
-    anchor = os.path.splitdrive(os.path.abspath(output_base))[0]
-    if anchor and not os.path.exists(anchor + os.sep):
-        raise NotADirectoryError(
-            f"OUTPUT_BASE is on {anchor} which is not available:\n    {output_base}"
+    drive = Path(output_base).absolute().drive
+    if drive and not Path(drive + os.sep).exists():
+        error_msg = (
+            f"OUTPUT_BASE is on {drive} which is not available:\n    {output_base}"
         )
+        raise NotADirectoryError(error_msg)
 
     if isinstance(files, str):
-        raise TypeError(
+        error_msg = (
             "FILES must be a list of file names, not a single "
             f"string. Write FILES = [{files!r}]."
         )
+        raise TypeError(error_msg)
     files = list(files or [])
     for f in files:
         if not isinstance(f, str):
-            raise TypeError(f"FILES contains {f!r}, which is not a file name.")
-    missing = [f for f in files if not os.path.isfile(os.path.join(data_dir, f))]
+            error_msg = f"FILES contains {f!r}, which is not a file name."
+            raise TypeError(error_msg)
+    missing = [f for f in files if not (Path(data_dir) / f).is_file()]
     if missing:
         raise FileNotFoundError(
             "FILES names files that are not in DATA_DIR:\n"
@@ -2762,92 +3203,101 @@ def validate_run_settings(
             + f"\n  looked in {data_dir}"
         )
     if not files and (not isinstance(pattern, str) or not pattern.strip()):
-        raise ValueError(
+        error_msg = (
             "PATTERN is empty and FILES is empty, so nothing "
             'would be listed. Use "*.xlsx".'
         )
+        raise ValueError(error_msg)
 
     mode = str(parameter_mode).strip().lower()
     if mode not in modes:
-        raise ValueError(
+        error_msg = (
             f"PARAMETER_MODE is {parameter_mode!r}; it must be "
             f"one of {', '.join(repr(m) for m in modes)}."
         )
+        raise ValueError(error_msg)
     if mode == "dict" and not parameters:
-        raise ValueError(
+        error_msg = (
             'PARAMETER_MODE is "dict" but PARAMETERS is empty. Dict mode '
             "takes every parameter from PARAMETERS and there is nothing to "
             'take — fill it in, or set PARAMETER_MODE = "ask".'
         )
+        raise ValueError(error_msg)
 
     method = str(dqdv_computation).strip().lower()
     if method not in methods:
-        raise ValueError(
+        error_msg = (
             f"DQDV_COMPUTATION is {dqdv_computation!r}; it must "
             f"be one of {', '.join(repr(m) for m in methods)}."
         )
+        raise ValueError(error_msg)
 
-    if max_cycle is not None:
-        if not isinstance(max_cycle, (int, np.integer)) or max_cycle < 1:
-            raise ValueError(
-                f"MAX_CYCLE is {max_cycle!r}; it must be None or "
-                f"a whole number of cycles, 1 or more."
-            )
-    if dqdv_bin_mV is not None:
-        if (
-            not isinstance(dqdv_bin_mV, (int, float, np.number))
-            or not np.isfinite(dqdv_bin_mV)
-            or not 0.05 <= dqdv_bin_mV <= 50
-        ):
-            raise ValueError(
-                f"DQDV_BIN_MV is {dqdv_bin_mV!r}; it must be None (let the "
-                f"measured profile choose) or a bin width in mV between "
-                f"0.05 and 50."
-            )
-    if closure_sample is not None:
-        if not isinstance(closure_sample, (int, np.integer)) or closure_sample < 3:
-            raise ValueError(
-                f"CLOSURE_SAMPLE is {closure_sample!r}; it must be None "
-                f"(every half-cycle) or at least 3 — a median and a pass "
-                f"fraction over fewer than three fits is not a measurement."
-            )
+    if max_cycle is not None and (
+        not isinstance(max_cycle, (int, np.integer)) or max_cycle < 1
+    ):
+        error_msg = (
+            f"MAX_CYCLE is {max_cycle!r}; it must be None or "
+            f"a whole number of cycles, 1 or more."
+        )
+        raise ValueError(error_msg)
+    if dqdv_bin_mV is not None and (
+        not isinstance(dqdv_bin_mV, (int, float, np.number))
+        or not np.isfinite(dqdv_bin_mV)
+        or not 0.05 <= dqdv_bin_mV <= 50
+    ):
+        error_msg = (
+            f"DQDV_BIN_MV is {dqdv_bin_mV!r}; it must be None (let the "
+            f"measured profile choose) or a bin width in mV between "
+            f"0.05 and 50."
+        )
+        raise ValueError(error_msg)
+    if closure_sample is not None and (
+        not isinstance(closure_sample, (int, np.integer)) or closure_sample < 3
+    ):
+        error_msg = (
+            f"CLOSURE_SAMPLE is {closure_sample!r}; it must be None "
+            f"(every half-cycle) or at least 3 — a median and a pass "
+            f"fraction over fewer than three fits is not a measurement."
+        )
+        raise ValueError(error_msg)
     if not isinstance(run_peak_fitting, (bool, np.bool_)):
-        raise TypeError(
+        error_msg = (
             f"RUN_PEAK_FITTING is {run_peak_fitting!r}; it must be True or False."
         )
+        raise TypeError(error_msg)
 
-    settings = dict(
-        data_dir=data_dir,
-        output_base=output_base,
-        files=files,
-        pattern=pattern,
-        parameter_mode=mode,
-        parameter_count=len(parameters or {}),
-        max_cycle=max_cycle,
-        dqdv_computation=method,
-        dqdv_bin_mV=dqdv_bin_mV,
-        closure_sample=closure_sample,
-        run_peak_fitting=bool(run_peak_fitting),
-    )
+    settings = {
+        "data_dir": data_dir,
+        "output_base": output_base,
+        "files": files,
+        "pattern": pattern,
+        "parameter_mode": mode,
+        "parameter_count": len(parameters or {}),
+        "max_cycle": max_cycle,
+        "dqdv_computation": method,
+        "dqdv_bin_mV": dqdv_bin_mV,
+        "closure_sample": closure_sample,
+        "run_peak_fitting": bool(run_peak_fitting),
+    }
 
     if verbose:
-        print(
+        logger.info(
             entry(
                 "data",
-                os.path.basename(data_dir.rstrip("\\/")) or data_dir,
+                Path(data_dir.rstrip("\\/")).name or data_dir,
                 data_dir,
                 value_width=34,
             )
         )
-        print(
+        logger.info(
             entry(
                 "output",
-                os.path.basename(output_base.rstrip("\\/")),
+                Path(output_base.rstrip("\\/")).name,
                 output_base,
                 value_width=34,
             )
         )
-        print(
+        logger.info(
             entry(
                 "files",
                 f"{len(files)} named" if files else "chosen at Cell 3a",
@@ -2855,7 +3305,7 @@ def validate_run_settings(
                 value_width=34,
             )
         )
-        print(
+        logger.info(
             entry(
                 "parameters",
                 mode,
@@ -2865,7 +3315,7 @@ def validate_run_settings(
                 value_width=34,
             )
         )
-        print(
+        logger.info(
             entry(
                 "dQ/dV",
                 method,
@@ -2875,7 +3325,7 @@ def validate_run_settings(
                 value_width=34,
             )
         )
-        print(
+        logger.info(
             entry(
                 "peak fitting",
                 "yes" if run_peak_fitting else "no",
@@ -2889,7 +3339,7 @@ def validate_run_settings(
                 value_width=34,
             )
         )
-        print(
+        logger.info(
             entry(
                 "cycles",
                 f"to {max_cycle}" if max_cycle else "all",

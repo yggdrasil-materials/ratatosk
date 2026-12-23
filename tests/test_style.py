@@ -13,13 +13,12 @@ from ratatosk import params, style
     ],
 )
 def test_set_colour_reaches_importers(
-    capsys: pytest.CaptureFixture[str], colour: bool, warn: str, reset: str
+    caplog: pytest.LogCaptureFixture, colour: bool, warn: str, reset: str
 ) -> None:
     """Switching colour changes the output of a module that imported the palette by name."""
     assert style.set_colour(colour) is colour
     params._skip_module("Module 3", "disabled")  # pylint: disable=protected-access
-    first_line = capsys.readouterr().out.splitlines()[0]
-    assert first_line == f"{warn}--- Module 3 skipped (disabled). ---{reset}"
+    assert caplog.messages[0] == f"{warn}--- Module 3 skipped (disabled). ---{reset}"
 
 
 def test_unknown_style_name() -> None:
