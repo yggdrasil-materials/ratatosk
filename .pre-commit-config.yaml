@@ -110,7 +110,7 @@ repos:
     rev: v1.11.0
     hooks:
       - id: numpydoc-validation
-        exclude: ^noxfile.py$
+        exclude: ^(noxfile\.py|notebooks/example_.*\.py)$
 
   - repo: https://github.com/astral-sh/uv-pre-commit
     rev: 0.13.13

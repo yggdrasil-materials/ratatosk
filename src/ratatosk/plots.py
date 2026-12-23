@@ -18,8 +18,10 @@ byte-for-byte the code that drew the figures you already have.
     shared          _get_display_name  _force_integer_cycles
                     _charge_label      _discharge_label   _apply_pub_style
 
-How the 1.9.0 objects reach 1.8.7's plotting code
--------------------------------------------------
+Notes
+-----
+**How the 1.9.0 objects reach 1.8.7's plotting code**
+
 Those functions take the notebook's dictionaries — `processed_dqdv`,
 `detected_peaks`, `fit_results`, `tracked_peaks`, `user_parameters` — and the
 alternative to keeping them was rewriting fourteen tested plotting functions
@@ -30,8 +32,8 @@ So the adapters go the other way. `as_processed_dqdv`, `as_detected_peaks`,
 `as_fit_results` and `as_tracked` build the 1.8.7 shapes from the 1.9.0
 objects. They are small, they are the only new code here, and they are tested.
 
-The one thing that could not be adapted directly
-------------------------------------------------
+**The one thing that could not be adapted directly**
+
 `plot_fit_quality` asks its fit for `.best_fit` and `.eval_components(x=...)` —
 that is, for a live lmfit `ModelResult`. 1.9.0 deliberately does not keep one:
 a `ModelResult` cannot cross a process boundary through stdlib pickle, and
@@ -43,8 +45,8 @@ rebuilt analytically from the stored parameters, through lmfit's own model
 classes, with no refit. Verified against the data to 3e-7. The plotting
 function is untouched and does not know the difference.
 
-The one change to the fitted model, and why it is not cosmetic
--------------------------------------------------------------
+**The one change to the fitted model, and why it is not cosmetic**
+
 1.9.0 originally prefixed its polynomial baseline `bkg_`; 1.8.7 uses `bg_`.
 `plot_fit_quality` decides which component to draw as the dashed black baseline
 by testing `'bg_' in comp_name`, which `'bkg_'` fails — the baseline would have
@@ -127,7 +129,15 @@ FIGURE_SIZE = FigureSize()
 
 
 def set_figure_size(width_inches=None, height_inches=None):
-    """Set the figure geometry every plot in this module inherits."""
+    """Set the figure geometry every plot in this module inherits.
+
+    Parameters
+    ----------
+    width_inches : float or None, optional
+        Width of the figures, or ``None`` to leave it as it is.
+    height_inches : float or None, optional
+        Height of the figures, or ``None`` to leave it as it is.
+    """
     if width_inches is not None:
         FIGURE_SIZE.width = float(width_inches)
     if height_inches is not None:
@@ -223,7 +233,13 @@ _BAND_NOTE = (
 
 
 def _caption(text):
-    """Print a figure caption in the same house style as the cycling cells."""
+    """Print a figure caption in the same house style as the cycling cells.
+
+    Parameters
+    ----------
+    text : str
+        The caption.
+    """
     logger.info(section("  Suggested caption"))
     logger.info(bullet(text, indent=2, label_width=2))
 
@@ -271,14 +287,37 @@ def categorical_colours(n):
 
     Indexing the Okabe-Ito palette instead gives the colours it was designed
     with, in order, and cycles beyond eight rather than interpolating.
+
+    Parameters
+    ----------
+    n : int
+        Number of colours wanted.
+
+    Returns
+    -------
+    list of str
+        The colours, as hexadecimal codes.
     """
     n = max(int(n), 1)
     return [CATEGORICAL_PALETTE[i % len(CATEGORICAL_PALETTE)] for i in range(n)]
 
 
 def categorical_markers(n):
-    """The matching marker shapes, so a series is identified by SHAPE as well
-    as colour — the part that survives greyscale printing."""
+    """Choose the matching marker shapes, one for each series.
+
+    A series is then identified by SHAPE as well as colour, which is the part that survives
+    greyscale printing.
+
+    Parameters
+    ----------
+    n : int
+        Number of markers wanted.
+
+    Returns
+    -------
+    list of str
+        The markers, as matplotlib codes.
+    """
     n = max(int(n), 1)
     return [CATEGORICAL_MARKERS[i % len(CATEGORICAL_MARKERS)] for i in range(n)]
 
@@ -326,6 +365,18 @@ def _protocol_window(params, fallback=None):
 
     Cell 3b measured the real thing (the median of the per-cycle limits) and
     put it in `user_parameters`; this reads it back.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+    fallback : tuple of float or None, optional
+        Window to return when the parameters hold none.
+
+    Returns
+    -------
+    tuple of float or None
+        The lower and upper voltage limits, or `fallback`.
     """
     lo = (params or {}).get("voltage_lower_V")
     hi = (params or {}).get("voltage_upper_V")
@@ -338,11 +389,11 @@ def _protocol_window(params, fallback=None):
 
 def _get_display_name(name, params, all_params):
     """
-    Build a display name that distinguishes datasets with the same
-    composition. Uses composition alone if unique across loaded datasets.
-    If multiple datasets share a composition (triplicates), appends a
-    cell identifier extracted from the filename (e.g., 'Cell A') or
-    a numeric index.
+    Build a display name that distinguishes datasets with the same composition.
+
+    Uses composition alone if unique across loaded datasets. If multiple datasets share a
+    composition (triplicates), appends a cell identifier extracted from the filename (e.g., 'Cell
+    A') or a numeric index.
 
     v1.8.1 fix: when filenames contain multiple numbers (e.g.
     Sample_2_1, Sample_2_2 ... Sample_2_9), the function now finds
@@ -353,6 +404,20 @@ def _get_display_name(name, params, all_params):
 
     Usage in all plotting cells:
         composition = _get_display_name(name, params, user_parameters)
+
+    Parameters
+    ----------
+    name : str
+        Name of the dataset.
+    params : dict
+        The dataset's parameters.
+    all_params : dict of dict
+        Parameters of every dataset loaded, by name.
+
+    Returns
+    -------
+    str
+        The name to show.
     """
     composition = params.get("composition", name)
     # Prefer the identifier confirmed in Cell 3 over re-parsing the
@@ -397,15 +462,20 @@ def _get_display_name(name, params, all_params):
 def _force_integer_cycles(ax):
     """
     Force x-axis to show only integer tick values starting from 0.
-    Prevents matplotlib from displaying decimal cycle numbers (e.g.,
-    2.5, 7.5) when the data range is small. Cycle number is always
-    an integer — 2.5 cycles has no physical meaning.
+
+    Prevents matplotlib from displaying decimal cycle numbers (e.g., 2.5, 7.5) when the data range
+    is small. Cycle number is always an integer — 2.5 cycles has no physical meaning.
 
     v1.8: also enforces steps of 5 or 10 for datasets with >20 cycles,
     and ensures the axis starts at 0 with sensible tick placement.
 
     Usage in all plotting cells:
         _force_integer_cycles(ax)
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to change.
     """
     ax.set_xlim(left=0)
     x_max = ax.get_xlim()[1]
@@ -427,16 +497,50 @@ def _force_integer_cycles(ax):
 
 
 def _discharge_label(params):
-    """The label for the 'discharge' half-cycle. See `style.working_ion`."""
+    """The label for the 'discharge' half-cycle. See `style.working_ion`.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+
+    Returns
+    -------
+    str
+        The label, such as ``"Discharge"``.
+    """
     return half_cycle_labels(params)[1]
 
 
 def _charge_label(params):
-    """The label for the 'charge' half-cycle. See `style.working_ion`."""
+    """The label for the 'charge' half-cycle. See `style.working_ion`.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+
+    Returns
+    -------
+    str
+        The label, such as ``"Charge"``.
+    """
     return half_cycle_labels(params)[0]
 
 
 def _apply_pub_style(ax, xlabel="Voltage / V", ylabel="dQ/dV / mAh V$^{-1}$ g$^{-1}$"):
+    """
+    Set the axis labels, ticks and frame to the style used for publication.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to change.
+    xlabel : str, optional
+        Label of the x-axis.
+    ylabel : str, optional
+        Label of the y-axis.
+    """
     ax.set_xlabel(xlabel, fontsize=13)
     ax.set_ylabel(ylabel, fontsize=13)
     ax.tick_params(
@@ -458,7 +562,22 @@ def _detect_short_halfcycles(data, step, threshold=SHORT_HALFCYCLE_THRESHOLD):
     alike before v1.8.6; they are different tests and were separated
     so they can no longer be confused.
 
-    Returns (complete, short): two sorted lists of cycle numbers.
+    Parameters
+    ----------
+    data : dict of pandas.DataFrame
+        Curves by cycle number and step.
+    step : str
+        Half-cycle to check: ``"Charge"`` or ``"Discharge"``.
+    threshold : float, optional
+        Fraction of the median voltage span below which a half-cycle is short. Zero or less turns
+        the check off.
+
+    Returns
+    -------
+    complete : list of int
+        Cycles with a usable half-cycle, in order.
+    short : list of int
+        Cycles whose half-cycle is too short, in order.
     """
     if threshold <= 0.0:
         all_cycles = sorted([c for c, s in data if s == step])
@@ -491,6 +610,18 @@ def _waterfall_label_cycles(cycles, max_labels=WATERFALL_MAX_LABELS):
     Always includes the first and last cycle plotted. Everything else
     is evenly spaced, so the annotation density stays constant whether
     the run is 20 cycles or 500.
+
+    Parameters
+    ----------
+    cycles : list of int
+        Cycles plotted, in order.
+    max_labels : int, optional
+        Approximate number of labels wanted.
+
+    Returns
+    -------
+    set of int
+        Cycles to label.
     """
     if not cycles:
         return set()
@@ -508,6 +639,22 @@ def plot_dqdv_all_cycles(
     save_location=None,
     file_format=None,
 ):
+    """
+    Plot the dQ/dV curves of every cycle of each dataset on one axis.
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    exclude_formation : bool, optional
+        Whether to leave the formation cycles out when setting the y-axis limits.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
+    """
     for name, result in processed_dqdv.items():
         params = user_parameters.get(name, {})
         composition = _get_display_name(name, params, user_parameters)
@@ -650,6 +797,22 @@ def plot_dqdv_key_cycles_combined(
     save_location=None,
     file_format=None,
 ):
+    """
+    Plot the dQ/dV curves of the key cycles, with charge and discharge on one axis.
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    exclude_formation : bool, optional
+        Whether to leave the formation cycles out when setting the y-axis limits.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
+    """
     for name, result in processed_dqdv.items():
         params = user_parameters.get(name, {})
         key_cycles = params.get("key_cycles", DEFAULT_KEY_CYCLES)
@@ -779,6 +942,22 @@ def plot_dqdv_key_cycles_split(
     save_location=None,
     file_format=None,
 ):
+    """
+    Plot the dQ/dV curves of the key cycles, with charge and discharge side by side.
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    exclude_formation : bool, optional
+        Whether to leave the formation cycles out when setting the y-axis limits.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
+    """
     for name, result in processed_dqdv.items():
         params = user_parameters.get(name, {})
         key_cycles = params.get("key_cycles", DEFAULT_KEY_CYCLES)
@@ -890,6 +1069,27 @@ def plot_dqdv_waterfall(
 
     Pass every_n > 1 to sample deliberately; the omitted cycles are
     then listed in the console so the choice is on the record.
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    step : str, optional
+        Half-cycle to draw: ``"Charge"`` or ``"Discharge"``.
+    every_n : int, optional
+        Step between the cycles plotted, where 1 plots them all.
+    offset_scale : float or None, optional
+        Vertical distance between traces, or ``None`` to work it out from `overlap`.
+    overlap : float, optional
+        Fraction of the median trace amplitude by which neighbouring traces overlap.
+    max_height_in : float, optional
+        Greatest height of the figure, in inches.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
     """
     for name, result in processed_dqdv.items():
         params = user_parameters.get(name, {})
@@ -1097,7 +1297,7 @@ def plot_dqdv_heatmap(
     suffix="",
 ):
     """
-    dQ/dV against voltage and cycle, as a heat map.
+    Plot dQ/dV against voltage and cycle, as a heat map.
 
     `envelope` draws the step line at the edge of the range each cycle
     actually traversed, and the note that goes with it. It is the honest
@@ -1105,6 +1305,25 @@ def plot_dqdv_heatmap(
     zero — but it is also a line across a figure, and a figure meant for a
     talk sometimes wants the shape alone. Both are produced by Cell 7b, which
     is why `suffix` exists: the two versions cannot share a filename.
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    step : str, optional
+        Half-cycle to draw: ``"Charge"`` or ``"Discharge"``.
+    v_bins : int, optional
+        Number of voltage bins.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
+    envelope : bool, optional
+        Whether to draw the edge of the range each cycle traversed.
+    suffix : str, optional
+        Text to add to the filename.
     """
     for name, result in processed_dqdv.items():
         params = user_parameters.get(name, {})
@@ -1339,6 +1558,19 @@ def plot_preprocessing_qc(
     of it. Seven dQ/dV figures reached the run folder and the one that
     justifies the preprocessing did not — so a run folder read a month later
     had no record of what the smoothing and binning actually did.
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    cycle : int, optional
+        Cycle to draw.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
     """
     for name, result in processed_dqdv.items():
         params = user_parameters.get(name, {})
@@ -1404,7 +1636,7 @@ def plot_preprocessing_qc(
 
 def _height_on_curve(voltage, dqdv, peaks):
     """
-    Heights of peaks read off the curve that is drawn.
+    Read the heights of peaks off the curve that is drawn.
 
     Parameters
     ----------
@@ -1522,11 +1754,27 @@ def plot_detected_peaks(
     file_format=None,
 ):
     """
-    Annotated dQ/dV plots with detected peaks marked.
+    Plot annotated dQ/dV curves with the detected peaks marked.
+
     Markers:
       ▲/▼  red   = primary peaks
       ■    green  = shoulder peaks (d² detected)
       ◆    purple = truncated peaks (retained but clipped at window edge)
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    detected_peaks : dict of dict
+        The detected peaks of each dataset by name, as `as_detected_peaks` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    cycles_to_show : list of int or None, optional
+        Cycles to draw, or ``None`` to choose them.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
     """
     for name in processed_dqdv:
         result = processed_dqdv[name]
@@ -1884,8 +2132,7 @@ def plot_fit_quality(
     file_format=None,
 ):
     """
-    Show fitted curves overlaid on data with individual components
-    and Rietveld-style residual panels.
+    Show fitted curves over the data, with components and Rietveld-style residuals.
 
     Grey = data, coloured line = composite fit, shaded fills = individual
     named components. The dashed black baseline is drawn only where one
@@ -1895,6 +2142,23 @@ def plot_fit_quality(
 
     Automatically includes the worst converged cycle and one failed
     cycle (if any) for honest quality assessment.
+
+    Parameters
+    ----------
+    processed_dqdv : dict of dict
+        The dQ/dV curves of each dataset by name, as `as_processed_dqdv` returns them.
+    detected_peaks : dict of dict
+        The detected peaks of each dataset by name, as `as_detected_peaks` returns them.
+    fit_results : dict of dict
+        The fits of each dataset by name, as `as_fit_results` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    cycles_to_show : list of int or None, optional
+        Cycles to draw, or ``None`` to choose them.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
     """
     for name in fit_results:
         data = processed_dqdv[name]["data"]
@@ -2053,7 +2317,20 @@ def plot_fit_quality(
 # "peak area, which is proportional to the capacity stored by that process" —
 # and that caption is the line that gets pasted into a manuscript.
 def _areas_are_capacities(summary, step=None):
-    """False if any tracked peak (of this step) had its area caveated."""
+    """False if any tracked peak (of this step) had its area caveated.
+
+    Parameters
+    ----------
+    summary : dict of dict or None
+        Summary of each tracked peak, by its identifier.
+    step : str or None, optional
+        Half-cycle to check, or ``None`` for both.
+
+    Returns
+    -------
+    tuple
+        Whether the areas can be read as capacities, and the first reason given if not.
+    """
     if not summary:
         return True, ""
     _reason = ""
@@ -2188,6 +2465,17 @@ def plot_tracked_trends(tracked, user_parameters, save_location=None, file_forma
     Each tracked peak gets its own colour. Shoulder peaks use square
     markers; ghost peaks are omitted entirely from trend plots as their
     area values are meaningless.
+
+    Parameters
+    ----------
+    tracked : dict of dict
+        The tracked peaks of each dataset by name, as `as_tracked` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
     """
     for name, tr in tracked.items():
         params = user_parameters.get(name, {})
@@ -2363,9 +2651,21 @@ def plot_tracked_trends(tracked, user_parameters, save_location=None, file_forma
 def _build_ref_voltage_lookup(tracked_peaks, name):
     """
     Build a fixed peak_id → reference_voltage lookup for labelling.
-    Uses the reference_peaks source (which always has ref_V) rather
-    than per-cycle tracked data (which may not include all peaks in
-    every cycle, causing nan labels).
+
+    Uses the reference_peaks source (which always has ref_V) rather than per-cycle tracked data
+    (which may not include all peaks in every cycle, causing nan labels).
+
+    Parameters
+    ----------
+    tracked_peaks : dict of dict
+        The tracked peaks of each dataset by name, as `as_tracked` returns them.
+    name : str
+        Name of the dataset.
+
+    Returns
+    -------
+    dict of float
+        Reference voltage of each peak, by step and peak identifier.
     """
     lookup = {}
     ref_peaks = tracked_peaks[name]["reference_peaks"]
@@ -2381,7 +2681,19 @@ def _build_ref_voltage_lookup(tracked_peaks, name):
 def plot_delta_v(
     delta_v_results, user_parameters, save_location=None, file_format=None
 ):
-    """Plot ΔV evolution with error bands and linear trend."""
+    """Plot ΔV evolution with error bands and linear trend.
+
+    Parameters
+    ----------
+    delta_v_results : dict of dict
+        The voltage gaps of each dataset by name, with their trends.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
+    """
     for name, dvr in delta_v_results.items():
         params = user_parameters.get(name, {})
         composition = _get_display_name(name, params, user_parameters)
@@ -2490,8 +2802,22 @@ def plot_capacity_attribution(
     attribution, tracked_peaks, user_parameters, save_location=None, file_format=None
 ):
     """
-    Two-panel capacity attribution: absolute areas + stacked fractions.
+    Plot the capacity attribution as absolute areas and as stacked fractions.
+
     Uses fixed reference voltage lookup for consistent labels.
+
+    Parameters
+    ----------
+    attribution : dict of dict
+        The attributed capacity of each dataset, by name and then by step.
+    tracked_peaks : dict of dict
+        The tracked peaks of each dataset by name, as `as_tracked` returns them.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the figures in, or ``None`` to save nothing.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the dataset's parameters.
     """
     for name, step_dfs in attribution.items():
         params = user_parameters.get(name, {})
@@ -2713,12 +3039,32 @@ def plot_capacity_attribution(
 
 def as_processed_dqdv(dataset, signals, params=None, *, window=None, profile=None):
     """
-    `{name: {'data': {(cycle, step): DataFrame}, 'voltage_range': (lo, hi),
-              'parameters_used': {...}}}` — Module 1's shape.
+    Build Module 1's shape from the 1.9.0 signals.
+
+    The shape is `{name: {'data': {(cycle, step): DataFrame}, 'voltage_range': (lo, hi),
+    'parameters_used': {...}}}`.
 
     The frames carry exactly the three columns the plotting code reads, in
     voltage order, which is the order `signal.half_cycle_report` already
     returns them in.
+
+    Parameters
+    ----------
+    dataset : ratatosk.classes.Dataset
+        The dataset the signals came from.
+    signals : dict
+        The processed half-cycles, by cycle number and step.
+    params : dict or None, optional
+        Preprocessing settings to record as those used.
+    window : tuple of float or None, optional
+        Voltage range to report, which defaults to the extent of the curves.
+    profile : dict, str or None, optional
+        The dataset's profile, or the name of its class, which is recorded with the settings.
+
+    Returns
+    -------
+    dict of dict
+        The curves, by dataset name.
     """
     data = {}
     for (cycle, step), sig in signals.items():
@@ -2754,8 +3100,20 @@ def as_processed_dqdv(dataset, signals, params=None, *, window=None, profile=Non
 
 
 def as_detected_peaks(detection):
-    """`{name: {'peaks', 'reference_cycle', 'reference_peaks', ...}}` —
-    Module 3's shape."""
+    """Build Module 3's shape from a 1.9.0 `Detection`.
+
+    The shape is `{name: {'peaks', 'reference_cycle', 'reference_peaks', ...}}`.
+
+    Parameters
+    ----------
+    detection : ratatosk.detect.Detection
+        The detected peaks of one dataset.
+
+    Returns
+    -------
+    dict of dict
+        The peaks, by dataset name.
+    """
     return {
         detection.name: {
             "peaks": detection.peaks,
@@ -2775,17 +3133,47 @@ class _FitView:
     `fitting.evaluate`, which rebuilds the component curves analytically from
     the stored parameters through lmfit's own model classes. No refit, and no
     `ModelResult` anywhere near a process boundary — see the module docstring.
+
+    Parameters
+    ----------
+    result : dict
+        The stored result of one fit, as `fitting.fit_one` returns it.
+    voltage : array-like
+        Voltages to evaluate the fit at.
     """
 
     __slots__ = ("_comps", "_result", "_voltage", "best_fit")
 
     def __init__(self, result, voltage):
+        """
+        Evaluate the fit at the voltages given.
+
+        Parameters
+        ----------
+        result : dict
+            The stored result of one fit, as `fitting.fit_one` returns it.
+        voltage : array-like
+            Voltages to evaluate the fit at.
+        """
         self._result = result
         self._voltage = np.asarray(voltage, float)
         self._comps = _ft.evaluate(result, self._voltage)
         self.best_fit = self._comps["total"]
 
     def eval_components(self, x=None):
+        """
+        Evaluate each component of the fit.
+
+        Parameters
+        ----------
+        x : array-like or None, optional
+            Voltages to evaluate at, which default to those of the fit.
+
+        Returns
+        -------
+        dict of numpy.ndarray
+            Curve of each component, by name.
+        """
         if x is None:
             comps = self._comps
         else:
@@ -2800,8 +3188,25 @@ class _FitView:
 
 def as_fit_results(fit_results, signals, params_df=None, name=""):
     """
-    `{name: {'fits': {(cycle, step): {...}}, 'parameters_df', 'fit_summary'}}`
-    — Module 4's shape, with `_FitView` standing in for the ModelResult.
+    Build Module 4's shape, with `_FitView` standing in for the ModelResult.
+
+    The shape is `{name: {'fits': {(cycle, step): {...}}, 'parameters_df', 'fit_summary'}}`.
+
+    Parameters
+    ----------
+    fit_results : iterable of dict
+        The stored result of each fit.
+    signals : dict
+        The processed half-cycles, by cycle number and step.
+    params_df : pandas.DataFrame or None, optional
+        Table of the fitted parameters.
+    name : str, optional
+        Name of the dataset.
+
+    Returns
+    -------
+    dict of dict
+        The fits, by dataset name.
     """
     fits, summary = {}, []
     for fr in fit_results:
@@ -2854,8 +3259,20 @@ def as_fit_results(fit_results, signals, params_df=None, name=""):
 
 
 def as_tracked(tracking):
-    """`{name: {'tracked_df', 'summary', 'reference_peaks', ...}}` —
-    Module 5's shape."""
+    """Build Module 5's shape from a 1.9.0 `Tracking`.
+
+    The shape is `{name: {'tracked_df', 'summary', 'reference_peaks', ...}}`.
+
+    Parameters
+    ----------
+    tracking : ratatosk.analyse.Tracking
+        The tracked peaks of one dataset.
+
+    Returns
+    -------
+    dict of dict
+        The tracked peaks, by dataset name.
+    """
     return {
         tracking.name: {
             "tracked_df": tracking.tracked_df,
@@ -2880,12 +3297,37 @@ def as_user_parameters(
     **extra,
 ):
     """
-    The subset of Cell 3's parameters the plotting code actually reads:
-    `composition`, `cell_id`, `key_cycles`, `colour_palette`,
-    `battery_chemistry`, `charge_rate_c` and `anode_labels_swapped`.
+    Build the subset of Cell 3's parameters the plotting code actually reads.
+
+    These are `composition`, `cell_id`, `key_cycles`, `colour_palette`, `battery_chemistry`,
+    `charge_rate_c` and `anode_labels_swapped`.
 
     `anode_labels_swapped` is taken from the Dataset rather than asked for —
     it is a fact about how the file was read, not a preference.
+
+    Parameters
+    ----------
+    dataset : ratatosk.classes.Dataset
+        The dataset the parameters describe.
+    composition : str or None, optional
+        Composition of the active material, which defaults to the dataset's own.
+    cell_id : str or None, optional
+        Identifier of the cell, which defaults to the dataset's own.
+    key_cycles : iterable of int or None, optional
+        Cycles to highlight, which default to `DEFAULT_KEY_CYCLES`.
+    colour_palette : str, optional
+        Name of a matplotlib colormap.
+    battery_chemistry : str, optional
+        ``"Li-ion"`` or ``"Na-ion"``.
+    charge_rate_c : float or None, optional
+        C-rate of the charge, which defaults to the dataset's own.
+    **extra : dict
+        Further parameters to add.
+
+    Returns
+    -------
+    dict of dict
+        The parameters, by dataset name.
     """
     p = {
         "composition": composition or dataset.meta.get("composition", dataset.name),

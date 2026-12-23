@@ -11,8 +11,10 @@ subfolders and the manifest closed with a checksum of everything written.
     finalise_run(run_dir, manifest)         organise, checksum, close
     freeze_run(run_dir)                     copy to published/, never overwritten
 
-The one change: `pipeline_flags`
---------------------------------
+Notes
+-----
+**The one change: `pipeline_flags`**
+
 1.8.7 captured the module-level switches that change what a run produces by
 reading `globals()` for a hardcoded list of names. In a package there is no
 single namespace holding them all, so `start_run` and `finalise_run` take a
@@ -159,7 +161,13 @@ COMPARATIVE_COPY_PREFIX = "comparative_"
 
 
 def subfolders():
-    """The output folders a run creates, in reading order."""
+    """The output folders a run creates, in reading order.
+
+    Returns
+    -------
+    list of str
+        Name of each folder.
+    """
     return [f for f, _ in sorted(FOLDER_RULES)] + [COMPARATIVE_DIR]
 
 
@@ -171,9 +179,27 @@ def default_flags():
     complete whatever order the notebook was run in. 1.8.7 read a hardcoded
     name list out of `globals()`, and noted in its own docstring that a flag
     defined in Module 4 could not be seen from Cell 3b.
+
+    Returns
+    -------
+    dict
+        Value of each switch, by name.
     """
 
     def _scalar(v):
+        """
+        Reduce a constant to a form the manifest can hold.
+
+        Parameters
+        ----------
+        v : object
+            Value of the constant.
+
+        Returns
+        -------
+        object
+            The value, copied if it is a container, or `_MISSING` if it cannot be recorded.
+        """
         if v is None or isinstance(v, (bool, int, float, str)):
             return v
         if isinstance(v, (list, tuple)) and all(
@@ -201,7 +227,20 @@ def default_flags():
 
 
 def _sha256(path, chunk=HASH_CHUNK):
-    """Checksum a file without loading it into memory."""
+    """Checksum a file without loading it into memory.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        File to checksum.
+    chunk : int, optional
+        Number of bytes to read at a time.
+
+    Returns
+    -------
+    str
+        The checksum in hexadecimal, or the reason that the file could not be read.
+    """
     h = hashlib.sha256()
     try:
         with Path(path).open("rb") as f:
@@ -219,6 +258,16 @@ def _jsonable(obj):
     numpy scalars, numpy arrays, pandas types and Path objects all appear in
     user_parameters depending on how a value was entered, and a manifest that
     fails to write is worse than no manifest at all.
+
+    Parameters
+    ----------
+    obj : object
+        Value that `json` cannot write by itself.
+
+    Returns
+    -------
+    object
+        An equivalent built-in type, or the value's string where there is none.
     """
     if isinstance(obj, np.integer):
         return int(obj)
@@ -235,7 +284,7 @@ def _jsonable(obj):
 
 def _package_versions():
     """
-    Versions of the libraries whose behaviour a result depends on.
+    Find the versions of the libraries whose behaviour a result depends on.
 
     Called twice, like _pipeline_flags, and for a related reason: on
     2026-08-29 a run recorded lmfit as 'not loaded' because lmfit was not
@@ -245,6 +294,11 @@ def _package_versions():
 
     'not installed' and 'import failed' are now distinguished, because
     'not loaded' read as "we did not check" when it meant "it was not there".
+
+    Returns
+    -------
+    dict of str
+        Version of each library by name, or why there is none.
     """
     out = {}
     for mod in (*compat.CORE_LIBRARIES, "python_calamine"):
@@ -264,7 +318,25 @@ def start_run(base_location, version, input_paths=None, note="", flags=None):
     """
     Create a run folder and write the opening manifest.
 
-    Returns (run_dir, manifest). The caller rebinds save_location to run_dir.
+    The caller rebinds save_location to run_dir.
+
+    Parameters
+    ----------
+    base_location : str or pathlib.Path
+        Folder in which the ``runs`` folder is made.
+    version : str
+        Version of Ratatosk.
+    input_paths : list of str or None, optional
+        Files the run will read, which are recorded with their checksums.
+    note : str, optional
+        Free text to record in the manifest.
+    flags : dict or None, optional
+        Module-level switches to record. Defaults to those `default_flags` collects.
+
+    Returns
+    -------
+    tuple
+        Path of the run folder and the manifest.
     """
     stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     run_id = f"{stamp}_v{version}"
@@ -313,6 +385,21 @@ def start_run(base_location, version, input_paths=None, note="", flags=None):
 
 
 def write_manifest(run_dir, manifest):
+    """
+    Write the manifest to the run folder.
+
+    Parameters
+    ----------
+    run_dir : str or pathlib.Path
+        The run folder.
+    manifest : dict
+        The run's manifest.
+
+    Returns
+    -------
+    str
+        Path of the file written.
+    """
     path = Path(run_dir) / "run_manifest.json"
     with path.open("w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, default=_jsonable)
@@ -325,6 +412,19 @@ _WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
 
 
 def _safe_dirname(name):
+    """
+    Turn a name into one that is a valid folder name on Windows.
+
+    Parameters
+    ----------
+    name : str
+        Name to convert.
+
+    Returns
+    -------
+    str
+        The name, with characters that Windows does not allow replaced by underscores.
+    """
     out = str(name)
     for ch in '<>:"/\\|?*':
         out = out.replace(ch, "_")
@@ -343,6 +443,20 @@ def _dataset_folder(name, params, used=None):
     Kept short deliberately. Windows caps a full path at 260 characters and
     Ratatosk's own filenames already run to 70, so the descriptive detail
     goes in dataset_info.txt inside the folder rather than in its name.
+
+    Parameters
+    ----------
+    name : str
+        Name of the dataset.
+    params : dict
+        The dataset's parameters.
+    used : set of str or None, optional
+        Folder names already taken, to which the new name is added.
+
+    Returns
+    -------
+    str
+        Name of the folder.
     """
     # Truncate FIRST, then sanitise: slicing after the strip could leave a
     # trailing space or dot, which Windows will not accept in a path segment.
@@ -397,6 +511,19 @@ def write_dataset_info(folder, name, params, manifest=None, decided=None):
     `decided` is a plain dict of label -> value, built by the notebook from
     the objects that did the work; anything missing is simply omitted, so an
     older caller still produces a valid record.
+
+    Parameters
+    ----------
+    folder : str or pathlib.Path
+        The dataset's folder.
+    name : str
+        Name of the dataset.
+    params : dict
+        The dataset's parameters.
+    manifest : dict or None, optional
+        The run's manifest.
+    decided : dict or None, optional
+        What the pipeline measured and used, by label.
     """
     src = ""
     for inp in (manifest or {}).get("inputs", []):
@@ -453,6 +580,19 @@ def write_dataset_info(folder, name, params, manifest=None, decided=None):
 
 
 def _classify(filename):
+    """
+    Choose the subfolder an output belongs in from its filename.
+
+    Parameters
+    ----------
+    filename : str
+        Name of the file, without the dataset's name.
+
+    Returns
+    -------
+    str
+        Name of the subfolder, which is ``9_other`` when no rule matches.
+    """
     low = filename.lower()
     for folder, keys in FOLDER_RULES:
         if any(k in low for k in keys):
@@ -474,6 +614,26 @@ def organise_run(
     Idempotent: only files sitting at the top level are moved, so running
     it twice is harmless and running it mid-analysis then again at the end
     simply picks up whatever arrived in between.
+
+    Parameters
+    ----------
+    run_dir : str, pathlib.Path or None, optional
+        The run folder.
+    dataset_names : list of str or None, optional
+        Names of the datasets. Defaults to those in `user_parameters`.
+    user_parameters : dict of dict or None, optional
+        Parameters of each dataset, by name.
+    verbose : bool, optional
+        Whether to log what was done.
+    manifest : dict or None, optional
+        The run's manifest.
+    decided : dict of dict or None, optional
+        What the pipeline measured and used for each dataset, by name.
+
+    Returns
+    -------
+    dict of list
+        Names of the files moved, by the folder they were moved to.
     """
     if not run_dir or not Path(run_dir).is_dir():
         logger.warning("  No run folder to organise.")
@@ -593,6 +753,30 @@ def finalise_run(
     simply refreshes the inventory. An empty file is recorded as such rather
     than merely present, because a zero-byte CSV passes an existence check
     while containing nothing.
+
+    Parameters
+    ----------
+    run_dir : str, pathlib.Path or None, optional
+        The run folder.
+    manifest : dict or None, optional
+        The run's manifest.
+    verbose : bool, optional
+        Whether to log what was done.
+    organise : bool, optional
+        Whether to sort the files into folders first.
+    flags : dict or None, optional
+        Module-level switches to record. Defaults to those `default_flags` collects.
+    user_parameters : dict of dict or None, optional
+        Parameters of each dataset, by name.
+    decided : dict of dict or None, optional
+        What the pipeline measured and used for each dataset, by name.
+    detection : dict or None, optional
+        Detected peaks of each dataset, from which the reference cycle is recorded.
+
+    Returns
+    -------
+    str or None
+        Path of the manifest, or ``None`` when there is no run to finalise.
     """
     run_dir = run_dir or globals().get("RUN_DIR")
     manifest = manifest if manifest is not None else globals().get("RUN_MANIFEST")
@@ -709,6 +893,20 @@ def freeze_run(run_dir=None, label="", base_location=None):
 
     Use this the moment a figure goes into a thesis or a paper. The frozen
     copy keeps its manifest, so the provenance travels with it.
+
+    Parameters
+    ----------
+    run_dir : str, pathlib.Path or None, optional
+        The run folder.
+    label : str, optional
+        Text to add to the name of the frozen copy.
+    base_location : str, pathlib.Path or None, optional
+        Folder in which the published copy is kept.
+
+    Returns
+    -------
+    str or None
+        Path of the frozen copy, or ``None`` when there is nothing to freeze.
     """
     run_dir = run_dir or globals().get("RUN_DIR")
     base = base_location or globals().get("BASE_SAVE_LOCATION")
@@ -745,6 +943,18 @@ def dataset_folders(all_params, dataset_names=None):
     that set, so `organise_run` created X and X_2 while the notebook wrote
     both START_HERE reports into X, and the second silently replaced the
     first beside the other cell's figures.
+
+    Parameters
+    ----------
+    all_params : dict of dict
+        Parameters of each dataset, by name.
+    dataset_names : list of str or None, optional
+        Names of the datasets. Defaults to those in `all_params`.
+
+    Returns
+    -------
+    dict of str
+        Folder of each dataset, by name.
     """
     # SORTED, BECAUSE `organise_run` SORTS.
     # `_dataset_folder` appends _2 to whichever colliding name it sees SECOND,
@@ -764,5 +974,20 @@ def dataset_folders(all_params, dataset_names=None):
 
 
 def dataset_folder(name, params=None, *, used=None):
-    """One dataset's folder. Prefer `dataset_folders` — see why there."""
+    """One dataset's folder. Prefer `dataset_folders` — see why there.
+
+    Parameters
+    ----------
+    name : str
+        Name of the dataset.
+    params : dict or None, optional
+        The dataset's parameters.
+    used : set of str or None, optional
+        Folder names already taken, to which the new name is added.
+
+    Returns
+    -------
+    str
+        Name of the folder.
+    """
     return _dataset_folder(name, params or {}, used)

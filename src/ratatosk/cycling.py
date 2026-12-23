@@ -30,16 +30,18 @@ while the console printed "Cell 9b complete" at a reader sitting in Cell 6.
 every plot after it reads that to exclude incomplete cycles. Pass it through.
 Passing None reproduces the not-yet-run branch exactly, including its notice.
 
-Two constants are NOT hoisted
------------------------------
+Notes
+-----
+**Two constants are NOT hoisted**
+
 `marker_size` is 7 in Cells 7-9 and 6 in Cells 9b, 11 and 12; `yaxis_min` is 0
 in Cell 9 and 40 in Cell 12; `yaxis_max` and `outlier_threshold` differ
 similarly. They stay local to the functions that define them. Hoisting any of
 them would have quietly changed a figure — which is the failure mode this
 whole port exists to avoid.
 
-What this module does not do
-----------------------------
+**What this module does not do**
+
 It does not judge. Capacity, retention and fade are arithmetic on the cycler's
 own counters; whether a given cycle's numbers mean anything is
 `analyse.integrity`'s question, and the two are deliberately kept apart.
@@ -279,6 +281,18 @@ def _caption_window(params, df=None):
     Cell 3b measured the protocol window (the median of the per-cycle limits)
     and put it in `user_parameters`; this prefers it and falls back to the
     record only when it is absent.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+    df : pandas.DataFrame or None, optional
+        Records of the dataset, for when the parameters hold no window.
+
+    Returns
+    -------
+    tuple of float
+        The lower and upper voltage limits, which are NaN when neither source has them.
     """
     lo = (params or {}).get("voltage_lower_V")
     hi = (params or {}).get("voltage_upper_V")
@@ -301,6 +315,18 @@ def _caption_window_all(user_parameters, fallback=None):
     quoted. Where they genuinely differ, the widest is, because the caption is
     then describing more than one protocol and should say so honestly rather
     than pick one.
+
+    Parameters
+    ----------
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    fallback : tuple of float or None, optional
+        Window to return when no dataset has one.
+
+    Returns
+    -------
+    tuple of float
+        The lower and upper voltage limits.
     """
     los, his = [], []
     for p in (user_parameters or {}).values():
@@ -314,13 +340,23 @@ def _caption_window_all(user_parameters, fallback=None):
 
 
 def _has_tables(all_cycle_tables):
-    """Did the caller hand us `cycling_summary`'s output?
+    """Check whether the caller handed us `cycling_summary`'s output.
 
     Was `'all_cycle_tables' in dir() and isinstance(...)`, in eleven copies.
     Inside a function `dir()` lists the LOCALS, and `all_cycle_tables` is a
     parameter — so the first clause was always True and only the isinstance
     ever decided anything. It is a 1.8.7 idiom: there this was a notebook
     global and asking whether it existed was a real question.
+
+    Parameters
+    ----------
+    all_cycle_tables : object
+        The argument to check.
+
+    Returns
+    -------
+    bool
+        Whether it is a dictionary of tables.
     """
     return isinstance(all_cycle_tables, dict)
 
@@ -332,6 +368,18 @@ def _run_image_format(user_parameters, requested=None):
     agree. Where they do not, PNG — the safe one to open — and the mismatch
     is the operator's to resolve. A format passed as `requested` wins, as it
     does in `image_format`.
+
+    Parameters
+    ----------
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    requested : str or None, optional
+        Format passed to the plotting function, which wins over the datasets'.
+
+    Returns
+    -------
+    str
+        File extension of the format, without a dot.
     """
     if requested:
         return str(requested)
@@ -347,6 +395,22 @@ def _get_endpoints(df_charge, df_discharge, unique_cycles, key_cycles):
     functions — byte-identical today, which is the dangerous state: the next
     edit lands in one of them and two figures start labelling their endpoints
     by different rules with nothing in the run to say so.
+
+    Parameters
+    ----------
+    df_charge : pandas.DataFrame
+        Records of the charge half-cycles.
+    df_discharge : pandas.DataFrame
+        Records of the discharge half-cycles.
+    unique_cycles : collection of int
+        Cycles that are in the data.
+    key_cycles : iterable of int
+        Cycles to find the endpoints of.
+
+    Returns
+    -------
+    list of dict
+        The ``cycle``, ``step``, ``capacity`` and ``voltage`` of each endpoint.
     """
     endpoints = []
     for cycle in key_cycles:
@@ -381,10 +445,19 @@ def delivered_capacity(frame):
     """
     Per-cycle delivered capacity, both half-cycles, in mAh/g.
 
-    Returns a frame indexed 0..n with columns Cycle, Charge_mAh_g,
-    Discharge_mAh_g. Rows carrying neither capacity column are dropped;
+    Rows carrying neither capacity column are dropped;
     rows carrying one are kept, because some cycler firmware fills only the
     active column.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame
+        Records of one dataset.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per cycle, in the columns ``Cycle``, ``Charge_mAh_g`` and ``Discharge_mAh_g``.
     """
     need = ("Cycle", "Step", "Charge_Capacity", "Discharge_Capacity")
     if not all(c in frame.columns for c in need):
@@ -409,7 +482,21 @@ def delivered_capacity(frame):
 
 
 def coulombic_efficiency(discharge, charge):
-    """Q_discharge / Q_charge as a percentage. NaN, never 0. See above."""
+    """Q_discharge / Q_charge as a percentage. NaN, never 0. See above.
+
+    Parameters
+    ----------
+    discharge : array-like
+        Discharge capacity of each cycle.
+    charge : array-like
+        Charge capacity of each cycle.
+
+    Returns
+    -------
+    pandas.Series
+        The efficiency of each cycle in per cent, with NaN where either capacity is missing or not
+        above zero.
+    """
     d = pd.to_numeric(pd.Series(discharge), errors="coerce")
     c = pd.to_numeric(pd.Series(charge), errors="coerce")
     ok = d.notna() & c.notna() & (c > 0) & (d > 0)
@@ -420,12 +507,20 @@ def mean_discharge_voltage(frame):
     """
     Energy-weighted mean discharge voltage per cycle: integral(V dQ) / dQ.
 
-    Returns Cycle, Avg_Discharge_Voltage_V. One name, one definition — the
-    same quantity was previously exported as `Avg_Voltage_V` by one function
-    and `Avg_V_Discharge` by another. Named `mean_...` because
-    `average_discharge_voltage` is the FIGURE function further down; two
-    definitions of one name in a flat namespace is how the last collision
-    got shipped.
+    One name, one definition — the same quantity was previously exported as `Avg_Voltage_V` by one
+    function and `Avg_V_Discharge` by another. Named `mean_...` because
+    `average_discharge_voltage` is the FIGURE function further down; two definitions of one name
+    in a flat namespace is how the last collision got shipped.
+
+    Parameters
+    ----------
+    frame : pandas.DataFrame
+        Records of one dataset.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per cycle, in the columns ``Cycle`` and ``Avg_Discharge_Voltage_V``.
     """
     need = ("Cycle", "Step", "Voltage", "Discharge_Capacity")
     if not all(c in frame.columns for c in need):
@@ -465,10 +560,37 @@ def _honours_verbose(fn):
 
     `verbose` belongs to this wrapper, not to the function it wraps, so it is
     added to the signature that `help()` shows.
+
+    Parameters
+    ----------
+    fn : callable
+        Function to wrap.
+
+    Returns
+    -------
+    callable
+        The function, with a `verbose` argument added.
     """
 
     @functools.wraps(fn)
     def wrapper(*args, verbose=True, **kw):
+        """
+        Call the function, with logging switched off if `verbose` is false.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments of the function.
+        verbose : bool, optional
+            Whether to let the function log.
+        **kw : dict
+            Keyword arguments of the function.
+
+        Returns
+        -------
+        object
+            Whatever the function returns.
+        """
         if verbose:
             return fn(*args, **kw)
         logger.disable("ratatosk")
@@ -495,6 +617,18 @@ def rate_block_labels(cycles, params):
     should not partition it. On a variable-rate run each cycle gets the index
     of the block it belongs to, and a rate-TRANSITION cycle (in no block) gets
     its own label, so it is never pooled with either neighbour.
+
+    Parameters
+    ----------
+    cycles : iterable of int
+        Cycle numbers to label.
+    params : dict
+        The dataset's parameters.
+
+    Returns
+    -------
+    list or None
+        The label of each cycle, or ``None`` for a single-rate run.
     """
     proto = (params or {}).get("rate_protocol") or {}
     if not proto.get("is_variable"):
@@ -520,8 +654,10 @@ def rate_block_labels(cycles, params):
 
 def _flag_visual_outliers(caps, threshold=VISUAL_OUTLIER_FRACTION, groups=None):
     """
-    Flag cycles whose delivered capacity is <threshold of the running
-    median of previous non-outlier, non-NaN cycles AT THE SAME RATE.
+    Flag cycles that deliver far less than the cycles before them AT THE SAME RATE.
+
+    A cycle is flagged when its delivered capacity is <threshold of the running median of previous
+    non-outlier, non-NaN cycles.
 
     Purpose: catch protocol anomalies (cell tripped, early cutoff,
     datalogging glitch) that delivered a small but non-zero discharge,
@@ -558,6 +694,20 @@ def _flag_visual_outliers(caps, threshold=VISUAL_OUTLIER_FRACTION, groups=None):
 
     Used by Cells 8, 9, 9b, 10, 11, 12 to clean plots.
     Defined once here to avoid divergent copies.
+
+    Parameters
+    ----------
+    caps : sequence of float
+        Capacity of each cycle, in order.
+    threshold : float, optional
+        Fraction of the running median below which a cycle is an outlier.
+    groups : sequence or None, optional
+        Rate label of each cycle, or ``None`` for a single-rate run.
+
+    Returns
+    -------
+    list of bool
+        Whether each cycle is an outlier. A missing capacity counts as one.
     """
     flags = [False] * len(caps)
     if groups is None:
@@ -618,14 +768,39 @@ def voltage_profiles(
     the body. `all_cycle_tables` is `cycling_summary`'s output where the
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
+
+    Parameters
+    ----------
+    electrochemical_data : dict of pandas.DataFrame
+        Records of each dataset, by name.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the outputs in, or ``None`` to save nothing.
+    all_cycle_tables : dict of pandas.DataFrame or None, optional
+        The table `cycling_summary` made for each dataset, by name.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the parameters.
     """
 
     def _check_overlap(endpoints, cap_tol_frac=0.03, volt_tol=0.05):
         """
         Check what fraction of endpoints would overlap.
 
-        Returns fraction (0-1) of endpoints that are within tolerance
-        of at least one other endpoint.
+        Parameters
+        ----------
+        endpoints : list of dict
+            The endpoints, as `_get_endpoints` returns them.
+        cap_tol_frac : float, optional
+            Distance in capacity that counts as overlapping, as a fraction of the range.
+        volt_tol : float, optional
+            Distance in voltage that counts as overlapping, in volts.
+
+        Returns
+        -------
+        float
+            Fraction of the endpoints, from 0 to 1, that are within tolerance of at least one other
+            endpoint.
         """
         if len(endpoints) < 2:
             return 0.0
@@ -649,7 +824,19 @@ def voltage_profiles(
         return n_overlapping / len(endpoints)
 
     def _add_annotations(ax, endpoints, unique_cycles, palette):
-        """Add cycle number annotations at endpoints (no vertical offset)."""
+        """Add cycle number annotations at endpoints (no vertical offset).
+
+        Parameters
+        ----------
+        ax : matplotlib.axes.Axes
+            Axes to draw on.
+        endpoints : list of dict
+            The endpoints, as `_get_endpoints` returns them.
+        unique_cycles : numpy.ndarray
+            Cycles that are drawn, in order.
+        palette : sequence
+            Colour of each cycle, in the order of `unique_cycles`.
+        """
         if not endpoints:
             return
 
@@ -705,7 +892,19 @@ def voltage_profiles(
             placed.append((ep["capacity"], ep["voltage"]))
 
     def _add_colourbar(fig, ax, unique_cycles, colour_palette):
-        """Add a colourbar mapping cycle number to colour."""
+        """Add a colourbar mapping cycle number to colour.
+
+        Parameters
+        ----------
+        fig : matplotlib.figure.Figure
+            Figure that holds the axes.
+        ax : matplotlib.axes.Axes
+            Axes to draw on.
+        unique_cycles : numpy.ndarray
+            Cycles that are drawn, in order.
+        colour_palette : str
+            Name of a matplotlib colormap.
+        """
         cmap = plt.get_cmap(colour_palette)
         norm = mcolors.Normalize(vmin=min(unique_cycles), vmax=max(unique_cycles))
         sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
@@ -909,7 +1108,7 @@ def voltage_profiles(
 
 
 def _unusable(ct):
-    """Cycles no figure should treat as a finished measurement.
+    """Mark the cycles no figure should treat as a finished measurement.
 
     `Incomplete` is protocol-level and deliberately narrow — a cycle whose
     discharge is missing or zero. It cannot see the half-cycle that is
@@ -918,6 +1117,16 @@ def _unusable(ct):
     module and plotted as a sudden drop at the end of ten curves. Both are
     reasons not to plot a point; they are kept as separate columns so the
     CSV still says which is which.
+
+    Parameters
+    ----------
+    ct : pandas.DataFrame or None
+        Table of one dataset's cycles, as `cycling_summary` makes it.
+
+    Returns
+    -------
+    pandas.Series of bool
+        Whether each row of the table is unusable, which is empty when there is no table.
     """
     if ct is None or ct.empty:
         return pd.Series(dtype=bool)
@@ -929,9 +1138,21 @@ def _unusable(ct):
 
 
 def _unusable_cycles(ct):
-    """The same verdict as a set of cycle numbers, for the figures that
-    rebuild their y-values from the raw records and can only be told which
-    cycles to drop."""
+    """Collect the unusable cycles as a set of cycle numbers.
+
+    It serves the figures that rebuild their y-values from the raw records and can only be told
+    which cycles to drop.
+
+    Parameters
+    ----------
+    ct : pandas.DataFrame or None
+        Table of one dataset's cycles, as `cycling_summary` makes it.
+
+    Returns
+    -------
+    set of int
+        Numbers of the cycles to drop.
+    """
     bad = _unusable(ct)
     if ct is None or bad.empty or "Cycle" not in ct.columns:
         return set()
@@ -944,9 +1165,23 @@ def _unusable_cycles(ct):
 
 
 def _ct_with_flag(ct, value_col):
-    """`ct[['Cycle', value_col, 'Incomplete']]` with the partial-final cycle
-    folded into the flag, so a caller's existing `~df['Incomplete']` mask
-    excludes it too."""
+    """Select one column of the table, with every unusable cycle flagged.
+
+    The result is `ct[['Cycle', value_col, 'Incomplete']]` with the partial-final cycle folded into
+    the flag, so a caller's existing `~df['Incomplete']` mask excludes it too.
+
+    Parameters
+    ----------
+    ct : pandas.DataFrame
+        Table of one dataset's cycles, as `cycling_summary` makes it.
+    value_col : str
+        Name of the column to keep.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The columns ``Cycle``, `value_col` and ``Incomplete``.
+    """
     out = ct[["Cycle", value_col]].copy()
     out["Incomplete"] = _unusable(ct).to_numpy()
     return out
@@ -968,6 +1203,24 @@ def cycling_summary(
     the body. `all_cycle_tables` is accepted for signature symmetry with the
     other cycling functions and IGNORED — this function builds the tables and
     returns them; it does not read them.
+
+    Parameters
+    ----------
+    electrochemical_data : dict of pandas.DataFrame
+        Records of each dataset, by name.
+    user_parameters : dict of dict or ratatosk.classes.Parameters
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the outputs in, or ``None`` to save nothing.
+    all_cycle_tables : object, optional
+        Ignored.
+    in_progress : dict or None, optional
+        Half-cycles that were still running when each file was exported, by dataset name.
+
+    Returns
+    -------
+    dict of pandas.DataFrame
+        Table of the cycles of each dataset, by name.
     """
     logger.info(rule("CYCLING PERFORMANCE"))
     # @ns-rse : For now we dump the model to dictionary, future refactoring should use the attributes directly but
@@ -980,8 +1233,9 @@ def cycling_summary(
 
     def _detect_incomplete_cycles(discharge_capacities):
         """
-        Flag a cycle as incomplete if and only if the cycler did not
-        complete its prescribed protocol for that cycle.
+        Flag the cycles whose prescribed protocol the cycler did not complete.
+
+        Those cycles are flagged and no others.
 
         Operational definition (v1.7.1):
           - discharge missing or zero -> incomplete, whether the cycler
@@ -1682,10 +1936,39 @@ def voltage_profiles_key(
     the body. `all_cycle_tables` is `cycling_summary`'s output where the
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
+
+    Parameters
+    ----------
+    electrochemical_data : dict of pandas.DataFrame
+        Records of each dataset, by name.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the outputs in, or ``None`` to save nothing.
+    all_cycle_tables : dict of pandas.DataFrame or None, optional
+        The table `cycling_summary` made for each dataset, by name.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the parameters.
     """
 
     def _check_overlap(endpoints, cap_tol_frac=0.03, volt_tol=0.05):
-        """Check what fraction of endpoints would overlap."""
+        """Check what fraction of endpoints would overlap.
+
+        Parameters
+        ----------
+        endpoints : list of dict
+            The endpoints, as `_get_endpoints` returns them.
+        cap_tol_frac : float, optional
+            Distance in capacity that counts as overlapping, as a fraction of the range.
+        volt_tol : float, optional
+            Distance in voltage that counts as overlapping, in volts.
+
+        Returns
+        -------
+        float
+            Fraction of the endpoints, from 0 to 1, that are within tolerance of at least one other
+            endpoint.
+        """
         if len(endpoints) < 2:
             return 0.0
 
@@ -1708,7 +1991,19 @@ def voltage_profiles_key(
         return n_overlapping / len(endpoints)
 
     def _add_annotations(ax, endpoints, unique_cycles, palette):
-        """Add cycle number annotations at endpoints with staggering."""
+        """Add cycle number annotations at endpoints with staggering.
+
+        Parameters
+        ----------
+        ax : matplotlib.axes.Axes
+            Axes to draw on.
+        endpoints : list of dict
+            The endpoints, as `_get_endpoints` returns them.
+        unique_cycles : numpy.ndarray
+            Cycles that are drawn, in order.
+        palette : sequence
+            Colour of each cycle, in the order of `unique_cycles`.
+        """
         if not endpoints:
             return
 
@@ -1758,7 +2053,19 @@ def voltage_profiles_key(
             placed.append((ep["capacity"], ep["voltage"]))
 
     def _add_colourbar(fig, ax, unique_cycles, colour_palette):
-        """Add a colourbar mapping cycle number to colour."""
+        """Add a colourbar mapping cycle number to colour.
+
+        Parameters
+        ----------
+        fig : matplotlib.figure.Figure
+            Figure that holds the axes.
+        ax : matplotlib.axes.Axes
+            Axes to draw on.
+        unique_cycles : numpy.ndarray
+            Cycles that are drawn, in order.
+        colour_palette : str
+            Name of a matplotlib colormap.
+        """
         cmap = plt.get_cmap(colour_palette)
         norm = mcolors.Normalize(vmin=min(unique_cycles), vmax=max(unique_cycles))
         sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
@@ -2025,12 +2332,38 @@ def cycle_life(
     the body. `all_cycle_tables` is `cycling_summary`'s output where the
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
+
+    Parameters
+    ----------
+    electrochemical_data : dict of pandas.DataFrame
+        Records of each dataset, by name.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the outputs in, or ``None`` to save nothing.
+    all_cycle_tables : dict of pandas.DataFrame or None, optional
+        The table `cycling_summary` made for each dataset, by name.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the parameters.
     """
     marker_size = 7
 
     def _calculate_cycle_capacities(df):
-        """The canonical per-cycle capacity, under this function's old
-        column names. One definition — see `delivered_capacity`."""
+        """Calculate the canonical per-cycle capacity, under this function's old column names.
+
+        One definition — see `delivered_capacity`.
+
+        Parameters
+        ----------
+        df : pandas.DataFrame
+            Records of one dataset.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per cycle, in the columns ``Cycle``, ``Charge_Capacity`` and
+            ``Discharge_Capacity``.
+        """
         out = delivered_capacity(df)
         return out.rename(
             columns={
@@ -2040,8 +2373,20 @@ def cycle_life(
         )
 
     def _calculate_efficiency(row):
-        """CE for one row, under this function's old column names. One
-        definition — see `coulombic_efficiency`."""
+        """Calculate the CE of one row, under this function's old column names.
+
+        One definition — see `coulombic_efficiency`.
+
+        Parameters
+        ----------
+        row : pandas.Series
+            Row with a ``Charge_Capacity`` and a ``Discharge_Capacity``.
+
+        Returns
+        -------
+        float
+            The coulombic efficiency in per cent, or NaN.
+        """
         return float(
             coulombic_efficiency(
                 [row["Discharge_Capacity"]], [row["Charge_Capacity"]]
@@ -2274,6 +2619,19 @@ def comparative_capacity(
     the body. `all_cycle_tables` is `cycling_summary`'s output where the
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
+
+    Parameters
+    ----------
+    electrochemical_data : dict of pandas.DataFrame
+        Records of each dataset, by name.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the outputs in, or ``None`` to save nothing.
+    all_cycle_tables : dict of pandas.DataFrame or None, optional
+        The table `cycling_summary` made for each dataset, by name.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the parameters.
     """
     marker_size = 7
 
@@ -2288,7 +2646,13 @@ def comparative_capacity(
     outlier_threshold = VISUAL_OUTLIER_FRACTION
 
     def _comparative_capacity_label():
-        """Return the best y-axis label for a multi-dataset capacity plot."""
+        """Return the best y-axis label for a multi-dataset capacity plot.
+
+        Returns
+        -------
+        str
+            The label, which names the half-cycle if every dataset agrees on it.
+        """
         labels = set()
         for name in electrochemical_data:
             params = user_parameters.get(name, {})
@@ -2298,7 +2662,13 @@ def comparative_capacity(
         return "Specific capacity / mAh g$^{-1}$"
 
     def _comparative_capacity_word():
-        """Return the capacity noun for captions (no units)."""
+        """Return the capacity noun for captions (no units).
+
+        Returns
+        -------
+        str
+            The noun, which names the half-cycle if every dataset agrees on it.
+        """
         labels = set()
         for name in electrochemical_data:
             params = user_parameters.get(name, {})
@@ -2553,6 +2923,19 @@ def capacity_retention(
     the body. `all_cycle_tables` is `cycling_summary`'s output where the
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
+
+    Parameters
+    ----------
+    electrochemical_data : dict of pandas.DataFrame
+        Records of each dataset, by name.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the outputs in, or ``None`` to save nothing.
+    all_cycle_tables : dict of pandas.DataFrame or None, optional
+        The table `cycling_summary` made for each dataset, by name.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the parameters.
     """
     marker_size = 7
 
@@ -2571,7 +2954,13 @@ def capacity_retention(
     outlier_threshold = VISUAL_OUTLIER_FRACTION
 
     def _retention_ylabel():
-        """Return the y-axis label for the retention plot."""
+        """Return the y-axis label for the retention plot.
+
+        Returns
+        -------
+        str
+            The label, which names the half-cycle if every dataset agrees on it.
+        """
         labels = set()
         for name in electrochemical_data:
             params = user_parameters.get(name, {})
@@ -2582,7 +2971,13 @@ def capacity_retention(
         return "Capacity retention / %"
 
     def _retention_caption_word():
-        """Return the capacity retention noun for captions."""
+        """Return the capacity retention noun for captions.
+
+        Returns
+        -------
+        str
+            The noun, which names the half-cycle if every dataset agrees on it.
+        """
         labels = set()
         for name in electrochemical_data:
             params = user_parameters.get(name, {})
@@ -2815,6 +3210,19 @@ def fade_rate(
     the body. `all_cycle_tables` is `cycling_summary`'s output where the
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
+
+    Parameters
+    ----------
+    electrochemical_data : dict of pandas.DataFrame
+        Records of each dataset, by name.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the outputs in, or ``None`` to save nothing.
+    all_cycle_tables : dict of pandas.DataFrame or None, optional
+        The table `cycling_summary` made for each dataset, by name.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the parameters.
     """
     # `palette` was never assigned in 1.8.7 Cell 9b. In the notebook it
     # resolved to whatever an earlier cell had left in globals — the implicit
@@ -3190,6 +3598,19 @@ def power_and_energy(
     the body. `all_cycle_tables` is `cycling_summary`'s output where the
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
+
+    Parameters
+    ----------
+    electrochemical_data : dict of pandas.DataFrame
+        Records of each dataset, by name.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the outputs in, or ``None`` to save nothing.
+    all_cycle_tables : dict of pandas.DataFrame or None, optional
+        The table `cycling_summary` made for each dataset, by name.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the parameters.
     """
     _run_pe = any(
         user_parameters.get(name, {}).get("power_energy_analysis", True)
@@ -4037,6 +4458,19 @@ def average_discharge_voltage(
     the body. `all_cycle_tables` is `cycling_summary`'s output where the
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
+
+    Parameters
+    ----------
+    electrochemical_data : dict of pandas.DataFrame
+        Records of each dataset, by name.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the outputs in, or ``None`` to save nothing.
+    all_cycle_tables : dict of pandas.DataFrame or None, optional
+        The table `cycling_summary` made for each dataset, by name.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the parameters.
     """
     marker_size = 6
 
@@ -4052,12 +4486,24 @@ def average_discharge_voltage(
 
     def _calculate_avg_voltage_per_cycle(df):
         """
-        Energy-weighted average discharge voltage per cycle:
-            V_avg = integral(V * dQ) / integral(dQ)
+        Calculate the energy-weighted average discharge voltage per cycle.
+
+        It is V_avg = integral(V * dQ) / integral(dQ).
 
         Integration is `compat.trapezoid`, which is numpy's under whichever
         name that version of numpy uses. NOT scipy, whatever this docstring
         said until 1.9.0.15.
+
+        Parameters
+        ----------
+        df : pandas.DataFrame
+            Records of one dataset.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per cycle, in the columns ``Cycle``, ``Avg_Discharge_Voltage_V`` and
+            ``Discharge_mAh_g``.
         """
         # Cell 2 has already coerced the numeric columns.
         discharge = df[df["Step"] == "Discharge"].dropna(
@@ -4309,6 +4755,19 @@ def energy_efficiency(
     the body. `all_cycle_tables` is `cycling_summary`'s output where the
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
+
+    Parameters
+    ----------
+    electrochemical_data : dict of pandas.DataFrame
+        Records of each dataset, by name.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the outputs in, or ``None`` to save nothing.
+    all_cycle_tables : dict of pandas.DataFrame or None, optional
+        The table `cycling_summary` made for each dataset, by name.
+    file_format : str or None, optional
+        Image format, which defaults to the one in the parameters.
     """
     marker_size = 6
 
@@ -4328,8 +4787,10 @@ def energy_efficiency(
 
     def _calculate_energy_per_cycle(df):
         """
-        Per-cycle charge and discharge ENERGY, by trapezoidal integration of
-        V dQ, plus the efficiencies derived from it.
+        Calculate the charge and discharge ENERGY of each cycle, and the efficiencies.
+
+        The energy is found by trapezoidal integration of V dQ, and the efficiencies are derived
+        from it.
 
         The CAPACITIES AND CE ARE NOT COMPUTED HERE. This function used to
         derive its own, with its own admission rule (three points, no
@@ -4343,6 +4804,16 @@ def energy_efficiency(
         Integration is `compat.trapezoid` — numpy's, under whichever name
         that version of numpy uses. NOT scipy, whatever this docstring said
         until 1.9.0.15.
+
+        Parameters
+        ----------
+        df : pandas.DataFrame
+            Records of one dataset.
+
+        Returns
+        -------
+        pandas.DataFrame
+            One row per cycle, with its energies, capacities, mean voltages and efficiencies.
         """
         # Cell 2 has already coerced the numeric columns; we only need to
         # drop rows with missing Cycle/Voltage/Step for the integration.
@@ -4852,8 +5323,20 @@ def energy_efficiency(
 # there is no second definition to drift.
 def discharge_current_per_cycle(df):
     """
-    Mean absolute discharge current per cycle, in amps, from whatever the
-    cycler called its current column. Empty frame when there is none.
+    Calculate the mean absolute discharge current per cycle, in amps.
+
+    It is read from whatever the cycler called its current column.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Records of one dataset.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per cycle, in the columns ``Cycle`` and ``Avg_Current_A``, or an empty frame when
+        there is no current column.
     """
     current_col = None
     current_scale = 1.0
@@ -4883,10 +5366,23 @@ def discharge_current_per_cycle(df):
 
 def group_cycles_by_rate(current_per_cycle, tolerance=None):
     """
-    Contiguous runs of cycles at the same discharge current.
+    Group contiguous runs of cycles at the same discharge current.
 
     A cycle joins the current run when its mean current is within
     `tolerance` of the run's mean so far; otherwise it starts a new run.
+
+    Parameters
+    ----------
+    current_per_cycle : pandas.DataFrame or None
+        Current of each cycle, as `discharge_current_per_cycle` returns it.
+    tolerance : float or None, optional
+        Relative difference in current allowed within a block. Defaults to
+        `CURRENT_GROUPING_TOLERANCE`.
+
+    Returns
+    -------
+    list of dict
+        The ``cycles``, ``mean_current_A`` and ``n_cycles`` of each group, in order.
     """
     tol = float(CURRENT_GROUPING_TOLERANCE if tolerance is None else tolerance)
     if current_per_cycle is None or current_per_cycle.empty:
@@ -4917,7 +5413,22 @@ def group_cycles_by_rate(current_per_cycle, tolerance=None):
 
 
 def current_to_crate(current, active_mass_mg, theoretical_cap):
-    """C-rate from current, active mass and theoretical capacity."""
+    """C-rate from current, active mass and theoretical capacity.
+
+    Parameters
+    ----------
+    current : float
+        Current, in amps.
+    active_mass_mg : float or None
+        Mass of the active material, in mg.
+    theoretical_cap : float or None
+        Theoretical capacity, in mAh/g.
+
+    Returns
+    -------
+    float or None
+        The C-rate, or ``None`` when the mass or the capacity is missing or not above zero.
+    """
     if (
         active_mass_mg is None
         or theoretical_cap is None
@@ -4931,12 +5442,24 @@ def current_to_crate(current, active_mass_mg, theoretical_cap):
 
 def snap_crate(crate):
     """
-    The conventional rate a measured one is within RATE_LABEL_SNAP of, else
+    Snap a measured rate to the conventional rate it is close to.
+
+    The conventional rate is returned when the measured one is within RATE_LABEL_SNAP of it, else
     the measured value unchanged. `None` passes through.
 
     Used by `format_crate` for the label and by the parameter step for the
     C-rate default, so that a measured 0.1001 C is offered as 0.1 rather
     than printed to four decimal places on every figure caption.
+
+    Parameters
+    ----------
+    crate : float or None
+        The C-rate.
+
+    Returns
+    -------
+    float or None
+        The rate to show.
     """
     if crate is None or not np.isfinite(crate) or crate <= 0:
         return crate
@@ -4946,7 +5469,20 @@ def snap_crate(crate):
 
 
 def format_crate(crate, snap=True):
-    """`0.1 -> C/10`, `0.5 -> C/2`, `1.0 -> 1C`. See RATE_LABEL_SNAP."""
+    """`0.1 -> C/10`, `0.5 -> C/2`, `1.0 -> 1C`. See RATE_LABEL_SNAP.
+
+    Parameters
+    ----------
+    crate : float or None
+        The C-rate.
+    snap : bool, optional
+        Whether to snap the rate to a conventional one first.
+
+    Returns
+    -------
+    str
+        The label, or ``"?C"`` when the rate is not known.
+    """
     if crate is None or not np.isfinite(crate) or crate <= 0:
         return "?C"
     c = snap_crate(float(crate)) if snap else float(crate)
@@ -4958,10 +5494,21 @@ def format_crate(crate, snap=True):
 
 def rate_phrase(params):
     """
-    The rate, as a caption says it: `0.05 C` for a single-rate run,
-    `rates from C/20 to 5C` for a ramp. Five captions used to interpolate
-    one number and append " C", which on a rate-capability run stated a rate
-    that was false for most of the cycles in the figure.
+    Describe the rate, as a caption says it.
+
+    It is `0.05 C` for a single-rate run and `rates from C/20 to 5C` for a ramp. Five captions used
+    to interpolate one number and append " C", which on a rate-capability run stated a rate that was
+    false for most of the cycles in the figure.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+
+    Returns
+    -------
+    str
+        The phrase.
     """
     rp = (params or {}).get("rate_protocol") or {}
     if rp.get("available") and rp.get("is_variable") and rp.get("label"):
@@ -4974,10 +5521,9 @@ def rate_phrase(params):
 
 def rate_protocol(df, params, *, tolerance=None):
     """
-    What rates this dataset was cycled at, from the data rather than the
-    header.
+    Find what rates this dataset was cycled at, from the data rather than the header.
 
-    Returns a dict with:
+    The result has these entries:
       `available`   False when the file carries no current column at all
       `blocks`      [{cycles, first_cycle, last_cycle, n_cycles,
                       mean_current_A, c_rate, label}] in cycle order
@@ -4991,6 +5537,21 @@ def rate_protocol(df, params, *, tolerance=None):
                     silently dropped.
       `label`       'C/20' for a single rate, 'C/20 to 5C' for a ramp
       `returns_to_start`  the last block is at the first block's rate
+
+    Parameters
+    ----------
+    df : pandas.DataFrame or None
+        Records of the dataset.
+    params : dict
+        The dataset's parameters.
+    tolerance : float or None, optional
+        Relative difference in current allowed within a block. Defaults to
+        `CURRENT_GROUPING_TOLERANCE`.
+
+    Returns
+    -------
+    dict
+        The protocol, with the entries listed above.
     """
     out = {
         "available": False,
@@ -5051,9 +5612,22 @@ def rate_protocol(df, params, *, tolerance=None):
 
 def describe_rate(params, protocol=None):
     """
-    The rate to PRINT for this dataset: the measured protocol when one was
-    detected, the entered value otherwise. Never a single number for a run
-    that used several.
+    Describe the rate to PRINT for this dataset.
+
+    It is the measured protocol when one was detected, the entered value otherwise. Never a single
+    number for a run that used several.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+    protocol : dict or None, optional
+        The dataset's protocol, as `rate_protocol` returns it.
+
+    Returns
+    -------
+    str or None
+        The rate, or ``None`` when it is not known.
     """
     if protocol and protocol.get("available") and protocol.get("label"):
         if protocol.get("is_variable"):
@@ -5115,6 +5689,20 @@ def annotate_rate_protocol(
     retention figure and the report itself are working from the rate the cell
     was ACTUALLY cycled at rather than the single value the cycler header
     records for its first step. Mutates and returns `user_parameters`.
+
+    Parameters
+    ----------
+    electrochemical_data : dict of pandas.DataFrame
+        Records of each dataset, by name.
+    user_parameters : ratatosk.classes.Parameters or dict of dict
+        Parameters of each dataset, by name.
+    verbose : bool, optional
+        Whether to log the protocol that was found.
+
+    Returns
+    -------
+    dict of dict
+        The parameters, with a ``rate_protocol`` for each dataset.
     """
     any_var = False
     # @ns-rse : For now we dump the model to dictionary, future refactoring should use the attributes directly but
@@ -5180,18 +5768,36 @@ def rate_recovery(
     cap_df, protocol, *, formation_end_cycle=None, reference_cycle_min=None
 ):
     """
-    Fade rate during a rate ramp, and what the return to the reference rate
-    says once that fade is accounted for.
+    Estimate the fade during a rate ramp, and judge the recovery after it.
+
+    The recovery is what the return to the reference rate says once that fade is accounted for.
 
     `cap_df` needs `Cycle` and `Discharge_mAh_g`; `protocol` is
-    `rate_protocol`'s dict. Returns None when there is no ramp with a
-    return to the starting rate.
+    `rate_protocol`'s dict.
 
-    Keys: `fade_pct_per_cycle`, `fade_se`, `residual_sd_pct`, `n_fit`,
+    The keys of the result are `fade_pct_per_cycle`, `fade_se`, `residual_sd_pct`, `n_fit`,
     `q_recovery_pct` (the raw, field-standard number), `anchors`
     (list of {name, cycle, capacity, predicted, ratio_pct}),
     `damage_bound_pct` (min, max over anchors), `anchor_in_formation`,
     `formation_end`, `note`.
+
+    Parameters
+    ----------
+    cap_df : pandas.DataFrame
+        Capacity of each cycle.
+    protocol : dict or None
+        The dataset's protocol.
+    formation_end_cycle : int or None, optional
+        Last cycle of formation, which defaults to the end of the first block.
+    reference_cycle_min : int or None, optional
+        Fewest cycles that the first and the last block must each hold. Defaults to
+        `RATE_RECOVERY_MIN_REFERENCE`.
+
+    Returns
+    -------
+    dict or None
+        The estimate, or ``None`` when there is no ramp with a return to the starting rate or too
+        few cycles to fit.
     """
     if (
         not protocol
@@ -5383,6 +5989,17 @@ def rate_capability(
     the body. `all_cycle_tables` is `cycling_summary`'s output where the
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
+
+    Parameters
+    ----------
+    electrochemical_data : dict of pandas.DataFrame
+        Records of each dataset, by name.
+    user_parameters : dict of dict
+        Parameters of each dataset, by name.
+    save_location : str, pathlib.Path or None, optional
+        Folder to save the outputs in, or ``None`` to save nothing.
+    all_cycle_tables : dict of pandas.DataFrame or None, optional
+        The table `cycling_summary` made for each dataset, by name.
     """
     # ONE DEFINITION. These were the originals; they now live at module
     # level so the parameter step and the report can ask the same question

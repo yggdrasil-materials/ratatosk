@@ -1,16 +1,18 @@
 """
 Where the scientific stack changed under us, handled in one place.
 
-Why this module exists
-----------------------
+Notes
+-----
+**Why this module exists**
+
 The trapezium rule has been called both `np.trapz` and `np.trapezoid`, and
 the codebase once answered that in three different ways, one of which crashed
 on import. It is defined once here and used everywhere; nothing else in the
 package should reach for the numpy name directly. Ratatosk now requires a
 numpy that has `np.trapezoid`, so no fallback is needed.
 
-The environment check
----------------------
+**The environment check**
+
 `check_environment()` reports what is installed and warns where a version is
 below what this pipeline was developed and tested against. It WARNS rather
 than raising: a floor is a statement about what has been tested, not a
@@ -46,7 +48,20 @@ PYTHON_MINIMUM = (3, 9)
 
 
 def _tuple(version):
-    """'2.4.4rc1' -> (2, 4, 4). Anything unparsable sorts as newest."""
+    """Convert a version string to a tuple of integers that can be compared.
+
+    '2.4.4rc1' becomes (2, 4, 4). Anything unparsable sorts as newest.
+
+    Parameters
+    ----------
+    version : str
+        Version of a package.
+
+    Returns
+    -------
+    tuple of int
+        The leading numeric parts of the version, or ``(999,)`` when there are none.
+    """
     out = []
     for part in str(version).split("."):
         digits = ""
@@ -76,7 +91,13 @@ IMPORT_ERRORS = (
 
 
 def installed_versions():
-    """`{package: version string}` for everything the pipeline imports."""
+    """Find the version of every package the pipeline imports.
+
+    Returns
+    -------
+    dict
+        Version of each package by name, with ``None`` for a package that cannot be imported.
+    """
     found = {}
     for name in (*CORE_LIBRARIES, "joblib", "openpyxl", "python_calamine"):
         try:
@@ -106,6 +127,11 @@ def numerical_backend():
     That is the right outcome, but it is only checkable if the run says what
     it ran on. The manifest recorded Python and package versions, which are
     identical across those two machines and therefore explain nothing.
+
+    Returns
+    -------
+    dict
+        The platform, the Python implementation and the linear-algebra library, each by name.
     """
     out = {
         "system": platform.system(),
@@ -159,6 +185,16 @@ def check_environment(verbose=True):
     Returns a dict the manifest can record verbatim, so a run's provenance
     carries the environment it was produced in rather than leaving it to be
     reconstructed later.
+
+    Parameters
+    ----------
+    verbose : bool, optional
+        Whether to log what was found.
+
+    Returns
+    -------
+    dict
+        The Python version, the version of each package, and which packages are old or missing.
     """
     found = installed_versions()
     old = {

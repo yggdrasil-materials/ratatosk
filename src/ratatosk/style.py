@@ -1,8 +1,10 @@
 """
 Console presentation: colour, rules, and aligned fields.
 
-Why this is a module and not a class in each file
--------------------------------------------------
+Notes
+-----
+**Why this is a module and not a class in each file**
+
 1.8.7 styled exactly one cell — the parameter review — with a `_S` class local
 to it, and the other twenty printed flat text. So a run looked designed for
 thirty seconds and like a log file for the other ten minutes, and there was
@@ -14,8 +16,8 @@ The vocabulary is deliberately small and SEMANTIC. `HEADER`, `SECTION`,
 writes an escape code. That is what makes it possible to change the whole
 run's appearance — or turn it off — in one place.
 
-Turning it off
---------------
+**Turning it off**
+
 `set_colour(False)`, or the environment variable `NO_COLOR` (the de facto
 standard), or any non-terminal destination that is not a notebook. Colour is
 an aid to reading, never a carrier of meaning: every line says in words what
@@ -61,6 +63,11 @@ def _enable_windows_vt():
     default; Jupyter and Windows Terminal already do. Without this the run
     prints its own escape codes as literal noise, which is worse than no
     colour at all — so a failure here turns colour OFF rather than hoping.
+
+    Returns
+    -------
+    bool
+        Whether the console will interpret escape codes.
     """
     if os.name != "nt":
         return True
@@ -78,7 +85,13 @@ def _enable_windows_vt():
 
 
 def supports_colour():
-    """Whether escape codes will be rendered rather than printed."""
+    """Whether escape codes will be rendered rather than printed.
+
+    Returns
+    -------
+    bool
+        ``True`` when the output will show colour.
+    """
     if os.environ.get("NO_COLOR") is not None:
         return False
     if os.environ.get("FORCE_COLOR"):
@@ -126,10 +139,29 @@ class _Palette:
     """
 
     def __init__(self, colour):
-        """Remember whether colour is on."""
+        """Remember whether colour is on.
+
+        Parameters
+        ----------
+        colour : bool
+            Whether to emit escape codes.
+        """
         self.colour = colour
 
     def __getattr__(self, name):
+        """
+        Look up an escape code by name, giving an empty string when colour is off.
+
+        Parameters
+        ----------
+        name : str
+            Name of an attribute of `Style`.
+
+        Returns
+        -------
+        str
+            The escape code, or ``""`` when colour is off.
+        """
         code = getattr(Style, name)
         return code if self.colour else ""
 
@@ -140,7 +172,18 @@ _S = S
 
 
 def set_colour(on):
-    """Force colour on or off for the rest of the run."""
+    """Force colour on or off for the rest of the run.
+
+    Parameters
+    ----------
+    on : bool
+        Whether to use colour.
+
+    Returns
+    -------
+    bool
+        The setting now in force.
+    """
     S.colour = bool(on)
     return S.colour
 
@@ -202,6 +245,16 @@ def working_ion(params):
     its own provenance, and an "assumed" one is a guess that must not reach a
     figure caption. `battery_chemistry` is the fallback for a params dict
     written before that field existed.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+
+    Returns
+    -------
+    str
+        ``"Li"``, ``"Na"`` or ``""``.
     """
     params = params or {}
     _src = str(params.get("counter_electrode_metal_source") or "").lower()
@@ -228,6 +281,16 @@ def half_cycle_labels(params):
     negative one whose working ion is not established — a caption that says
     "Charge" is merely unspecific, whereas one that says "Lithiation" over a
     sodium cell is wrong.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+
+    Returns
+    -------
+    tuple of str
+        The label for the charge half-cycle, then the one for the discharge half-cycle.
     """
     if not (params or {}).get("anode_labels_swapped", False):
         return "Charge", "Discharge"
@@ -238,7 +301,22 @@ def half_cycle_labels(params):
 
 
 def rule(title="", width=RULE_WIDTH, char="─"):
-    """A horizontal separator, optionally naming the section it opens."""
+    """A horizontal separator, optionally naming the section it opens.
+
+    Parameters
+    ----------
+    title : str, optional
+        Name of the section the rule opens, or ``""`` for a plain rule.
+    width : int, optional
+        Width of the line, in characters.
+    char : str, optional
+        Character the rule is drawn with.
+
+    Returns
+    -------
+    str
+        The rule, with its colour codes.
+    """
     if not title:
         return f"{S.RULE}{char * width}{S.RESET}"
     left = char * 2
@@ -247,13 +325,37 @@ def rule(title="", width=RULE_WIDTH, char="─"):
 
 
 def heading(text, width=RULE_WIDTH):
-    """A banner for the thing being worked on — a dataset, a stage."""
+    """A banner for the thing being worked on — a dataset, a stage.
+
+    Parameters
+    ----------
+    text : str
+        Text to show.
+    width : int, optional
+        Width of the line, in characters.
+
+    Returns
+    -------
+    str
+        The banner, padded to `width`, with its colour codes.
+    """
     pad = f" {text} ".ljust(width)
     return f"{S.HEADER}{pad}{S.RESET}"
 
 
 def section(text):
-    """A labelled question or sub-stage inside a block."""
+    """A labelled question or sub-stage inside a block.
+
+    Parameters
+    ----------
+    text : str
+        Text to show.
+
+    Returns
+    -------
+    str
+        The text, with its colour codes.
+    """
     return f"{S.SECTION}{text}{S.RESET}"
 
 
@@ -281,6 +383,26 @@ def entry(label, value, note="", label_width=22, value_width=16, indent=2):
     nobody, which is the same defect `bullet` was written to avoid. Overflow
     continues on the next line, aligned under the note, so the value column
     stays scannable.
+
+    Parameters
+    ----------
+    label : str
+        Text of the label column.
+    value : object
+        Value to show in the second column.
+    note : str, optional
+        Explanation to show in the third column, or ``""`` for none.
+    label_width : int, optional
+        Width of the label column, in characters.
+    value_width : int, optional
+        Width of the value column, in characters.
+    indent : int, optional
+        Number of spaces before the label column.
+
+    Returns
+    -------
+    str
+        The formatted line, with further lines where the note wraps.
     """
     pad = " " * indent
     # A LABEL LONGER THAN ITS COLUMN must not run into the value. `f"{x:<22}"`
@@ -325,6 +447,24 @@ def verdict(level, text, label="verdict", label_width=22, indent=2):
     `level` is 'ok', 'caution' or 'bad'. The glyph and the colour agree, and
     the text says it in words as well — so the line survives being pasted
     into an email, a log, or a colourblind reader's terminal.
+
+    Parameters
+    ----------
+    level : str
+        One of ``"ok"``, ``"caution"`` or ``"bad"``.
+    text : str
+        Text to show.
+    label : str, optional
+        Text of the label column.
+    label_width : int, optional
+        Width of the label column, in characters.
+    indent : int, optional
+        Number of spaces before the label column.
+
+    Returns
+    -------
+    str
+        The formatted verdict, with further lines where the text wraps.
     """
     glyph, _ = _MARK.get(level, ("", ""))
     col = {"ok": S.OK, "caution": S.CAUTION, "bad": S.BAD}.get(level, "")
@@ -348,6 +488,22 @@ def bullet(text, indent=4, label_width=22, width=RULE_WIDTH):
     WRAPPED at the rule width. An unwrapped explanation runs off the side of
     a notebook cell and is then read by nobody, which defeats the point of
     having written it.
+
+    Parameters
+    ----------
+    text : str
+        Text to show.
+    indent : int, optional
+        Number of spaces before the label column the text is aligned past.
+    label_width : int, optional
+        Width of the label column, in characters.
+    width : int, optional
+        Width of the line, in characters.
+
+    Returns
+    -------
+    str
+        The wrapped and indented text.
     """
     pad = " " * (indent + label_width - 2)
     lines = textwrap.wrap(str(text), width=max(20, width - len(pad))) or [""]
@@ -365,6 +521,18 @@ def image_format(params, requested=None):
     but no notebook cell ever passed one and only three of `cycling.py`'s
     functions fell back to the per-dataset answer. So 42 of a run's figures
     came out PNG whatever was chosen. An explicit argument still wins.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+    requested : str or None, optional
+        Format passed to the plotting function, which wins over the dataset's.
+
+    Returns
+    -------
+    str
+        File extension of the format, without a dot.
     """
     if requested:
         return str(requested)
@@ -377,6 +545,11 @@ def saved(path):
     Thirty-five of these across the two figure modules printed the absolute
     Windows path in full, once per figure. The run folder is printed once, by
     Cell 3b, and nothing else about the path changes between figures.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        File that was written.
     """
     logger.info(entry("saved", Path(path).name))
 
@@ -397,6 +570,18 @@ def nice_axis_limit(vmax, target_ticks=6):
     The limit is always strictly greater than `vmax`, so the largest data
     point never sits on the frame; a maximum that is already an exact
     multiple of the step is given one more step rather than being touched.
+
+    Parameters
+    ----------
+    vmax : float
+        Largest value to be plotted.
+    target_ticks : int, optional
+        Approximate number of ticks wanted.
+
+    Returns
+    -------
+    tuple
+        The rounded limit and the tick step, or `vmax` unchanged and ``None``.
     """
     try:
         vmax = float(vmax)

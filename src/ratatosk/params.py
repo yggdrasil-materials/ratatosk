@@ -13,8 +13,10 @@ rather than invented.
                               and record which came from the file and which
                               from a person
 
-Why it prompts rather than takes a dict
----------------------------------------
+Notes
+-----
+**Why it prompts rather than takes a dict**
+
 Because the default shown is the answer in most cases, and seeing it is the
 point. `_input_with_default` prints "[from file: 12.72]" against a mass read
 out of the workbook and "[default: 12.0]" against one that is only a
@@ -27,8 +29,8 @@ dict keyed by dataset name whose entries pre-answer any prompt. Anything not
 answered there falls back to the metadata default without asking. Nothing is
 ever silently invented: the manifest records the source of every value.
 
-Estimated quantities are marked as estimates
---------------------------------------------
+**Estimated quantities are marked as estimates**
+
 The counter-electrode mass is estimated from geometry and metal density when
 the operator has not weighed it, and the record carries both the mass and the
 metal, with `counter_electrode_measured` saying which it is.
@@ -158,7 +160,20 @@ assert set(PREPROCESS_KEYS) | set(DETECTION_KEYS) | set(ANALYSIS_KEYS) == set(
 
 
 def _explicit(params, keys):
-    """The subset of `keys` the operator actually set. See ANALYSIS_DEFAULTS."""
+    """The subset of `keys` the operator actually set. See ANALYSIS_DEFAULTS.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+    keys : iterable of str
+        Names of the settings to look for.
+
+    Returns
+    -------
+    dict
+        The settings that differ from their defaults, by name.
+    """
     out = {}
     for k in keys:
         default = ANALYSIS_DEFAULTS[k]
@@ -205,6 +220,16 @@ def extract_neware_metadata(source):
 
     Falls back to label_col + 1 if +2 is empty, so also works with
     non-merged layouts from other cycler brands.
+
+    Parameters
+    ----------
+    source : str, pathlib.Path or pandas.ExcelFile
+        The workbook, or the path to it.
+
+    Returns
+    -------
+    dict
+        The values found, by name, with ``None`` for each that is missing.
     """
     metadata = {
         "active_material_mass_mg": None,
@@ -427,8 +452,19 @@ _DEFAULT_COUNTER_DIAMETER_MM = 16.0  # same as separator punch
 def _validate_palette(name):
     """
     Return True if name is a valid matplotlib colormap.
-    All downstream cells use plt.get_cmap(), so only matplotlib
-    colormaps are valid — seaborn-only names will crash at runtime.
+
+    All downstream cells use plt.get_cmap(), so only matplotlib colormaps are valid. Names that only
+    seaborn knows will crash at runtime.
+
+    Parameters
+    ----------
+    name : str
+        Name of the colormap.
+
+    Returns
+    -------
+    bool
+        Whether matplotlib knows the name.
     """
     return name in _VALID_CMAPS
 
@@ -458,6 +494,18 @@ def _suggest_cell_id(name, all_names):
     `Nik_LTO-DD2_CellB` matched nothing at all and the dataset was labelled
     with its composition alone, so two single-cell runs of two different
     cells produced two identically named folders.
+
+    Parameters
+    ----------
+    name : str
+        Name of the dataset.
+    all_names : iterable of str
+        Names of every dataset loaded.
+
+    Returns
+    -------
+    str
+        The suggested identifier, or ``""``.
     """
     m = re.search(r"[Cc]ell[\s_-]?([A-Za-z0-9])(?![A-Za-z0-9])", name)
     if m:
@@ -494,7 +542,26 @@ def _tell(text=""):
 def _input_with_default(
     prompt, default_value, cast_type=str, min_val=None, source=None
 ):
-    """Prompt for input with a pre-filled default shown in brackets."""
+    """Prompt for input with a pre-filled default shown in brackets.
+
+    Parameters
+    ----------
+    prompt : str
+        Text to show.
+    default_value : object
+        Answer used when nothing is typed, or ``None`` to insist on one.
+    cast_type : type, optional
+        Type to convert the answer to.
+    min_val : float or None, optional
+        Smallest answer to accept, or ``None`` for no limit.
+    source : str or None, optional
+        Where the default came from, as ``"file"`` or ``"library"``, which is shown beside it.
+
+    Returns
+    -------
+    object
+        The answer, converted to `cast_type`.
+    """
     # input() does not render ANSI codes — build a plain-text prompt.
     # Styling is applied only to messages (errors, confirmations).
     if default_value is not None:
@@ -529,8 +596,9 @@ def _input_with_default(
 
 def _skip_module(module_name, reason="RUN_PEAK_FITTING=False (set in Cell 3)"):
     """
-    Print a clear skip message. Does NOT raise — the caller is
-    expected to guard the module body with an if/else block so
+    Print a clear skip message.
+
+    Does NOT raise. The caller is expected to guard the module body with an if/else block so
     execution simply falls through to the next cell.
 
     Typical usage at the top of a module cell:
@@ -539,6 +607,13 @@ def _skip_module(module_name, reason="RUN_PEAK_FITTING=False (set in Cell 3)"):
             _skip_module("Module 3")
         else:
             # existing module body, indented +4 spaces
+
+    Parameters
+    ----------
+    module_name : str
+        Name of the module skipped.
+    reason : str, optional
+        Why it was skipped.
     """
     logger.warning(f"{_S.WARN}--- {module_name} skipped ({reason}). ---{_S.RESET}")
     logger.info(
@@ -681,20 +756,40 @@ def _capacity_key(text):
     Case, spaces, hyphens, brackets and the separators people put in formulae
     are not chemistry. `NMC-111`, `nmc 111` and `NMC111` are one material;
     so are `Li4Ti5O12` and `li4ti5o12`.
+
+    Parameters
+    ----------
+    text : str or None
+        Composition as it was typed.
+
+    Returns
+    -------
+    str
+        The composition in lower case, without separators.
     """
     return re.sub(r"[\s\-_,.()\[\]/·]", "", str(text or "")).lower()
 
 
 def lookup_specific_capacity(composition):
     """
-    `(capacity_mAh_g, canonical_formula, note)` for a known material, else
-    `(None, None, None)`.
+    Look up the theoretical specific capacity of a known material.
 
     The capacity is DERIVED from the stored `n` and `M` and rounded to one
     decimal place. Matching is on the normalised composition against the
     canonical formula and its aliases — nothing is inferred from a partial
     match, because "NMC" with no digits is not a stoichiometry and a library
     that guessed 111 would put a number on a cell nobody chose it for.
+
+    Parameters
+    ----------
+    composition : str or None
+        Composition of the active material.
+
+    Returns
+    -------
+    tuple
+        The capacity in mAh/g, the canonical formula and a note, or three ``None`` values for a
+        material that is not in the library.
     """
     key = _capacity_key(composition)
     if not key:
@@ -719,6 +814,18 @@ def infer_chemistry(composition, electrolyte=""):
     vs Na 0.97 g/cm3, a 1.8x mass error) and the areal-capacity benchmark
     lines, so the two entry points produced different energy densities from
     the same cell.
+
+    Parameters
+    ----------
+    composition : str or None
+        Composition of the active material.
+    electrolyte : str, optional
+        Name of the electrolyte or its salt.
+
+    Returns
+    -------
+    str
+        ``"Li-ion"``, ``"Na-ion"`` or ``"Unknown"``.
     """
     e = str(electrolyte or "").lower()
     if "napf6" in e or "naclo4" in e or "natfsi" in e:
@@ -769,7 +876,25 @@ COUNTER_METAL_DEFAULT = "Na"
 def counter_electrode_metal(
     params_or_composition, *, stated=None, battery_chemistry=None, electrolyte=""
 ):
-    """`(metal_symbol, source)` — see COUNTER_METAL_DEFAULT."""
+    """`(metal_symbol, source)` — see COUNTER_METAL_DEFAULT.
+
+    Parameters
+    ----------
+    params_or_composition : dict, str or None
+        The dataset's parameters, or its composition alone.
+    stated : str or None, optional
+        Symbol of the metal the operator gave, which wins over any inference.
+    battery_chemistry : str or None, optional
+        ``"Li-ion"`` or ``"Na-ion"``. Inferred from the composition when it is missing.
+    electrolyte : str, optional
+        Name of the electrolyte or its salt.
+
+    Returns
+    -------
+    tuple of str
+        The metal's symbol and where it came from: ``"stated"``, ``"chemistry"``, ``"library"`` or
+        ``"assumed"``.
+    """
     if stated:
         return str(stated).strip().title()[:2], "stated"
     chem = battery_chemistry or infer_chemistry(
@@ -799,7 +924,22 @@ def _estimate_counter_electrode_mass_mg(
 ):
     """
     Estimate counter electrode mass from geometry and metal density.
-    Returns (mass_mg, metal_symbol). `metal` overrides the inference.
+
+    Parameters
+    ----------
+    diameter_mm : float or None, optional
+        Diameter of the electrode, in mm.
+    thickness_mm : float or None, optional
+        Thickness of the electrode, in mm.
+    battery_chemistry : str or None, optional
+        ``"Li-ion"`` or ``"Na-ion"``, from which the metal is inferred.
+    metal : str or None, optional
+        Symbol of the metal, which overrides the inference.
+
+    Returns
+    -------
+    tuple
+        The mass in mg and the metal's symbol.
     """
     if diameter_mm is None:
         diameter_mm = _DEFAULT_COUNTER_DIAMETER_MM
@@ -842,6 +982,24 @@ def collect_parameters(
     `{"NNM_cellA": {"Theoretical capacity": 168}}`. `headless=True` accepts
     every default without asking. Both exist for scheduled runs and tests; the
     interactive path is the one a researcher should use.
+
+    Parameters
+    ----------
+    electrochemical_data : dict of pandas.DataFrame
+        Records of each dataset, by name.
+    cycler_metadata : dict of dict or None, optional
+        What `extract_neware_metadata` read from each file, by dataset name.
+    answers : dict of dict or None, optional
+        Answers to prompts, by dataset name and then by the start of the prompt.
+    headless : bool, optional
+        Whether to accept every default without asking.
+    verbose : bool, optional
+        Whether to log what was done.
+
+    Returns
+    -------
+    tuple
+        The parameters of each dataset by name, and whether to run the peak fitting.
     """
     cycler_metadata = cycler_metadata or {}
     _answers = dict(answers or {})
@@ -852,6 +1010,19 @@ def collect_parameters(
     # Every question goes through here, so that `answers` and `headless` cover
     # all of them.
     def read_answer(prompt=""):
+        """
+        Read an answer, from `answers` if it is there and from the user otherwise.
+
+        Parameters
+        ----------
+        prompt : str, optional
+            Text to show.
+
+        Returns
+        -------
+        str
+            The answer.
+        """
         text = str(prompt).lower().strip()
         pre = _answers.get(_current["name"], {})
         for k, v in pre.items():
@@ -880,7 +1051,26 @@ def collect_parameters(
         return reply
 
     def _ask(prompt, default_value, cast_type=str, min_val=None, source=None):
-        """`_input_with_default`, answerable for a headless run."""
+        """`_input_with_default`, answerable for a headless run.
+
+        Parameters
+        ----------
+        prompt : str
+            Text to show.
+        default_value : object
+            Answer used when nothing is typed, or ``None`` to insist on one.
+        cast_type : type, optional
+            Type to convert the answer to.
+        min_val : float or None, optional
+            Smallest answer to accept, or ``None`` for no limit.
+        source : str or None, optional
+            Where the default came from, as ``"file"`` or ``"library"``, which is shown beside it.
+
+        Returns
+        -------
+        object
+            The answer, converted to `cast_type`.
+        """
         # PREFIX FIRST, THEN CONTAINMENT — longest key wins.
         # The match was `prompt.startswith(key)` alone, so the obvious key for
         # a headless run, `"Composition"`, silently matched NOTHING: the
@@ -2173,6 +2363,20 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
     it: electrode area from the diameter, active fraction from the blend,
     loadings from the mass and area, and the theoretical current from the
     capacity and the C-rate.
+
+    Parameters
+    ----------
+    specs : dict of dict
+        Values of the fields given for each dataset, by dataset name.
+    cycler_metadata : dict of dict or None, optional
+        What `extract_neware_metadata` read from each file, by dataset name.
+    verbose : bool, optional
+        Whether to log what was done.
+
+    Returns
+    -------
+    dict of dict
+        The parameters of each dataset, by name.
     """
     cycler_metadata = cycler_metadata or {}
     out = {}
@@ -2364,14 +2568,26 @@ def detection_overrides(params):
     instruction and is kept. The defaults come from ANALYSIS_DEFAULTS — the
     same table the record was built from — so a value equal to one of them is
     not an operator choice.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+
+    Returns
+    -------
+    dict
+        The detection settings that were set, by name.
     """
     return _explicit(params, DETECTION_KEYS)
 
 
 def analysis_overrides(params):
     """
-    The ANALYSIS knobs a user set explicitly: reference cycle and tracking
-    tolerance. Same contract as `detection_overrides`.
+    Find the ANALYSIS knobs a user set explicitly.
+
+    These are the reference cycle and the tracking tolerance. The contract is the same as that of
+    `detection_overrides`.
 
     These two are kept, and the four that used to sit beside them
     (`fit_centre_tolerance_mV`, `fit_sigma_min_mV`, `fit_sigma_max_mV`,
@@ -2387,18 +2603,39 @@ def analysis_overrides(params):
     varies with peak spacing, and published ICA practice is unambiguous that
     the reference should be a POST-FORMATION cycle, which only the operator
     knows the length of.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+
+    Returns
+    -------
+    dict
+        The analysis settings that were set, by name.
     """
     return _explicit(params, ANALYSIS_KEYS)
 
 
 def preprocess_overrides(params):
     """
-    The dQ/dV preprocessing fields a user set explicitly, as a dict to merge
-    over `signal.auto_preprocess_params`.
+    Find the dQ/dV preprocessing fields a user set explicitly.
+
+    They are returned as a dict to merge over `signal.auto_preprocess_params`.
 
     'auto' means "let the profile decide" and is dropped; anything else is an
     instruction and is kept. This is how the smoothing, spike and rebin
     controls from 1.8.6's Cell 3 reach the preprocessing again.
+
+    Parameters
+    ----------
+    params : dict
+        The dataset's parameters.
+
+    Returns
+    -------
+    dict
+        The preprocessing settings that were set, by name.
     """
     # Compared against ANALYSIS_DEFAULTS — the values BOTH record builders
     # write when nobody asked for anything — so an override means the OPERATOR
@@ -2416,7 +2653,7 @@ USE_FILE_DIALOG = True
 
 def pick_files_dialog(initialdir=None, title="Select one or more cycler files"):
     """
-    1.8.7's Tkinter file picker. Returns a list of paths, or None.
+    Show 1.8.7's Tkinter file picker.
 
     Returns None — not an empty list — when no dialog could be shown at all
     (no display, no tkinter, a headless kernel), so the caller can tell
@@ -2424,6 +2661,19 @@ def pick_files_dialog(initialdir=None, title="Select one or more cycler files"):
 
     The `-topmost` / `update()` pair is not decoration: without it the dialog
     opens BEHIND the Jupyter window on Windows and the run appears to hang.
+
+    Parameters
+    ----------
+    initialdir : str, pathlib.Path or None, optional
+        Folder to open the dialog in.
+    title : str, optional
+        Title of the dialog.
+
+    Returns
+    -------
+    list of str or None
+        Paths of the files chosen, which is empty if the dialog was cancelled, or ``None`` if there
+        is no dialog.
     """
     if not USE_FILE_DIALOG or tk is None:
         return None
@@ -2462,6 +2712,26 @@ def select_files(
     `candidates` is what the folder holds, used for the typed fallback and as
     the answer when neither route can ask. The dialog is not restricted to
     them — the whole point of a file browser is to go somewhere else.
+
+    Parameters
+    ----------
+    candidates : list of str
+        Paths of the files found in the folder.
+    initialdir : str, pathlib.Path or None, optional
+        Folder to open the dialog in.
+    verbose : bool, optional
+        Whether to log what was done.
+    headless : bool, optional
+        Whether to accept every default without asking.
+    answer : str or None, optional
+        Answer to the typed prompt, given in advance.
+    use_dialog : bool or None, optional
+        Whether to try the dialog. Defaults to `USE_FILE_DIALOG`.
+
+    Returns
+    -------
+    list of str
+        Paths of the files to load.
     """
     want_dialog = USE_FILE_DIALOG if use_dialog is None else use_dialog
     if want_dialog and not headless and answer is None:
@@ -2494,6 +2764,22 @@ def choose_files(paths, verbose=True, headless=False, answer=None):
     Accepts a comma-separated list, ranges (`1-3`), `all`, or a blank line
     meaning all. Groups the listing by the leading token of each filename, so
     a triplicate reads as a triplicate.
+
+    Parameters
+    ----------
+    paths : list of str
+        Paths of the files to choose from.
+    verbose : bool, optional
+        Whether to log what was done.
+    headless : bool, optional
+        Whether to accept every default without asking.
+    answer : str or None, optional
+        Answer to the prompt, given in advance.
+
+    Returns
+    -------
+    list of str
+        Paths of the files chosen.
     """
     if not paths:
         return []
@@ -2554,7 +2840,18 @@ def choose_files(paths, verbose=True, headless=False, answer=None):
 
 
 def describe_defaults(metadata):
-    """One line per dataset saying what the file already told us."""
+    """One line per dataset saying what the file already told us.
+
+    Parameters
+    ----------
+    metadata : dict of dict
+        What was read from each file, by dataset name.
+
+    Returns
+    -------
+    str
+        The lines, joined by line breaks.
+    """
     out = []
     for name, meta in metadata.items():
         bits = []
@@ -2603,10 +2900,24 @@ DATA_DIR_LEAVES = (
 
 
 def _candidate_roots():
-    """Places a data folder plausibly lives, most likely first."""
+    """List the places a data folder plausibly lives, most likely first.
+
+    Returns
+    -------
+    list of str
+        Paths of the places, without repeats.
+    """
     roots = []
 
     def add(p):
+        """
+        Add a place to the list, unless it is there already.
+
+        Parameters
+        ----------
+        p : pathlib.Path or str
+            Path of the place.
+        """
         if str(p) not in roots:
             roots.append(str(p))
 
@@ -2678,8 +2989,22 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
     fallback and reported as such, because "I found it but it is empty" and
     "I could not find it" are different problems with different fixes.
 
-    Returns the path, or "" if nothing was found. Everything tried is left on
+    Everything tried is left on
     `find_data_dir.searched` so the caller's error message can list it.
+
+    Parameters
+    ----------
+    pattern : str, optional
+        Glob pattern that the exports match.
+    extra : iterable of str or pathlib.Path, optional
+        Folders to look in before the usual places.
+    verbose : bool, optional
+        Whether to log what was done.
+
+    Returns
+    -------
+    str
+        Path of the folder, or ``""`` if none was found.
     """
     tried, empty = [], []
     env = os.environ.get(DATA_DIR_ENV, "").strip()
@@ -2763,7 +3088,50 @@ def validate_run_settings(
     glob three cells later. A settings cell that is wrong should say so
     where it was written, not somewhere downstream.
 
-    Returns the settings as a dict, which the manifest records verbatim.
+    The manifest records the settings verbatim.
+
+    Parameters
+    ----------
+    data_dir : str
+        Folder that holds the cycler exports.
+    output_base : str
+        Folder in which the run folders are made.
+    files : list of str or None
+        Files to load, if they were named.
+    pattern : str
+        Glob pattern that the exports match.
+    parameter_mode : str
+        How the parameters are given: ``"ask"`` or ``"dict"``.
+    parameters : dict of dict or None
+        Parameters of each dataset by name, for ``"dict"`` mode.
+    max_cycle : int or None
+        Last cycle to analyse, or ``None`` for all.
+    dqdv_computation : str
+        How dQ/dV is computed: ``"histogram"`` or ``"derivative"``.
+    dqdv_bin_mV : float or None
+        Width of the histogram's bins, in mV.
+    closure_sample : int or None
+        Number of half-cycles to test the closure on.
+    run_peak_fitting : bool
+        Whether to fit the peaks.
+    verbose : bool, optional
+        Whether to log what was done.
+
+    Returns
+    -------
+    dict
+        The settings, by name.
+
+    Raises
+    ------
+    ValueError
+        If a setting is empty or out of range.
+    TypeError
+        If `files` or `run_peak_fitting` is of the wrong type.
+    NotADirectoryError
+        If the data folder or the output drive does not exist.
+    FileNotFoundError
+        If a file named in `files` is not in the data folder.
     """
     modes = ("ask", "dict")
     methods = ("histogram", "derivative")

@@ -18,8 +18,10 @@ Both say the same four things, in this order:
 
 Everything else stays exactly where it is. This is a way in, not a replacement.
 
-Why the third section exists
-----------------------------
+Notes
+-----
+**Why the third section exists**
+
 The withheld numbers are the ones a newcomer is most likely to misread, because
 absence looks like an oversight rather than a decision. A capacity share left
 blank because the closure interval was 0.46 wide is a finding; found as a gap
@@ -167,6 +169,19 @@ footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--rule);
 # AFTER `_esc`, so the input is already HTML-safe and this only re-introduces
 # the two tags the findings actually use.
 def _md_inline(t):
+    """
+    Convert bold and code spans from markdown to HTML.
+
+    Parameters
+    ----------
+    t : str
+        Text to convert.
+
+    Returns
+    -------
+    str
+        The text with HTML tags.
+    """
     t = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", str(t), flags=re.DOTALL)
     return re.sub(r"`([^`]+?)`", r"<code>\1</code>", t)
 
@@ -182,7 +197,18 @@ _MIME = {
 
 
 def _embed(path):
-    """Inline a figure as a data URI, with the MIME type its extension says."""
+    """Inline a figure as a data URI, with the MIME type its extension says.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Figure to read.
+
+    Returns
+    -------
+    str or None
+        The data URI, or ``None`` if the format is not known or the file cannot be read.
+    """
     mime = _MIME.get(Path(path).suffix.lower())
     if mime is None:
         # TIFF and PDF exports cannot be shown in a browser. Say so in the
@@ -196,17 +222,40 @@ def _embed(path):
 
 
 def _esc(x):
-    """Every field interpolated into the HTML goes through this.
+    """Escape a field that is interpolated into the HTML.
+
+    Every field goes through this.
 
     Compositions legitimately contain characters that are markup: `Na0.67
     [Ni0.25Mn0.75]O2` is fine, `<Ni>` and `A&B` are not, and an apostrophe
     inside an alt attribute closes it.
+
+    Parameters
+    ----------
+    x : object
+        Value to show, where ``None`` gives an empty string.
+
+    Returns
+    -------
+    str
+        The escaped text.
     """
     return html.escape("" if x is None else str(x), quote=True)
 
 
 def _md_cell(x):
-    """A value safe to drop into a markdown TABLE cell."""
+    """A value safe to drop into a markdown TABLE cell.
+
+    Parameters
+    ----------
+    x : object
+        Value to show, where ``None`` gives an empty string.
+
+    Returns
+    -------
+    str
+        The text, with pipes escaped and line breaks replaced by spaces.
+    """
     return ("" if x is None else str(x)).replace("|", "\\|").replace("\n", " ")
 
 
@@ -216,6 +265,18 @@ def _rel(path, start):
     `os.path.relpath` returns backslashes on Windows, and a backslash in a
     markdown link is an escape character, so every embedded figure link was
     dead on the platform this is actually run on.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        File to link to.
+    start : str or pathlib.Path
+        Folder the link is relative to.
+
+    Returns
+    -------
+    str
+        The relative path, with forward slashes.
     """
     return os.path.relpath(path, start).replace(os.sep, "/")
 
@@ -230,7 +291,20 @@ def _trailing_partial(t, dcol, in_progress):
     15 times on a cell that is simply dying, and misses a half-cycle caught
     four fifths of the way through.
 
-    Returns (cycle, step, previous_cycle, capacity_so_far) or None.
+    Parameters
+    ----------
+    t : pandas.DataFrame
+        Table of the dataset's cycles.
+    dcol : str or None
+        Name of the discharge capacity column.
+    in_progress : collection of tuple
+        The cycle and step of each half-cycle that is not finished.
+
+    Returns
+    -------
+    tuple or None
+        The cycle, its step, the cycle before it and the capacity so far, or ``None`` if every
+        half-cycle is finished.
     """
     if not in_progress:
         return None
@@ -254,6 +328,22 @@ def _find(folder, suffix, name, run_wide=False):
     the whole run rather than per cell — capacity retention is the only one.
     Without it the comparative-skip below refuses the only candidate there
     is, and the tile renders "(figure not found)".
+
+    Parameters
+    ----------
+    folder : str or pathlib.Path
+        Folder to look in.
+    suffix : str
+        End of the filename, after the dataset's name.
+    name : str
+        Name of the dataset.
+    run_wide : bool, optional
+        Whether the figure is drawn once for the whole run.
+
+    Returns
+    -------
+    pathlib.Path or None
+        Path of the figure, or ``None`` if there is none.
     """
     folder = Path(folder)
     if not folder.is_dir():
@@ -295,7 +385,42 @@ def _facts(
     resolvability=None,
     parameters=None,
 ):
-    """Everything both renderers need, computed once."""
+    """Everything both renderers need, computed once.
+
+    Parameters
+    ----------
+    name : str
+        Name of the dataset.
+    params : dict or None
+        The dataset's parameters.
+    integrity : pandas.DataFrame or None
+        The integrity table, with one row per half-cycle.
+    cycle_table : pandas.DataFrame or None
+        The table `cycling_summary` made for the dataset.
+    fit_limit : int or None
+        Last cycle that was fitted, or ``None`` if there was no limit.
+    detection : ratatosk.detect.Detection or None
+        The dataset's detected peaks.
+    tracking : ratatosk.analyse.Tracking or None
+        The dataset's tracked peaks.
+    attribution : dict of pandas.DataFrame or None
+        The attributed capacity, by step.
+    profile : dict, str or None
+        The dataset's profile, or the name of its class.
+    in_progress : iterable of tuple or None, optional
+        The cycle and step of each half-cycle that is not finished.
+    coherence : pandas.DataFrame or None, optional
+        Verdicts of the coherence audit, with one row per reference peak.
+    resolvability : dict or None, optional
+        The mechanism chosen for the dataset, and why.
+    parameters : pandas.DataFrame or None, optional
+        The fitted parameters, with one row per component.
+
+    Returns
+    -------
+    dict
+        The facts, by name.
+    """
     f = {"name": name, "params": params or {}}
     # THE MECHANISM VERDICT. `quality.assess_resolvability` decides, before a
     # single production fit is run, what produced this curve and therefore
@@ -934,6 +1059,16 @@ def _mechanism_sentence(f):
     could not tell whether their data had been fitted with pseudo-Voigts,
     with bands, or with both — which is the one thing this build decides
     differently for every dataset.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    list of tuple
+        The finding as its level, heading and text, or an empty list if there is no mechanism.
     """
     r = f.get("resolvability") or {}
     mech = r.get("mechanism")
@@ -970,7 +1105,20 @@ _KIND_WORD = {"band": "flat-topped band", "peak": "peak"}
 
 
 def _kind_by_ref(f):
-    """(step, reference voltage) -> the shape that feature was fitted with."""
+    """Map each tracked feature to the shape it was fitted with.
+
+    A feature is keyed by its step and its reference voltage.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    dict of str
+        The shape's name, by step and voltage.
+    """
     out = {}
     for t in f.get("tracked") or []:
         k = t.get("component_kind")
@@ -995,7 +1143,7 @@ _QUALITY_NOTE = (
 
 
 def _quality_sentence(f):
-    """How well does the model actually draw this curve?
+    """Describe how well the model actually draws this curve.
 
     Three faults, none of which R² carries: a fit too SHORT (a width floor —
     the model cannot be as narrow as the peak, so it conserves area by being
@@ -1003,6 +1151,16 @@ def _quality_sentence(f):
     split is not determined, so the baseline is drawn high and the peaks are
     deepened to reach the curve), and a residual with STRUCTURE rather than
     scatter (the lineshape itself is wrong).
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    list of tuple
+        The finding as its level, heading and text, or an empty list if there is nothing to say.
     """
     q = f.get("fit_quality") or {}
     if not q:
@@ -1126,6 +1284,16 @@ def _voltage_envelope_sentence(f):
     traverses to do so collapses, and that is polarisation rather than loss of
     active material. LTO cell A moves 622 mV over ten cycles at 99 % capacity
     retention.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    list of tuple
+        The finding as its level, heading and text, or an empty list if there is nothing to say.
     """
     env = (f.get("params") or {}).get("voltage_envelope") or {}
     if not env:
@@ -1183,6 +1351,16 @@ def _identifiability_sentence(f):
     least-squares fit of 60 points with 14 varied parameters says something
     very different from one of 600 with the same 14. `fitting.fit_one` has
     recorded both numbers since the histogram rewrite; nothing read them.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    list of tuple
+        The finding as its level, heading and text, or an empty list if there is nothing to say.
     """
     q = f.get("identifiability") or {}
     if not q:
@@ -1248,6 +1426,16 @@ def _reliability_sentence(f):
     components have no standard error on their area at all, and that never
     reaches `reliable` because `ENFORCE_AREA_DETERMINACY` is off. The two
     are different axes and are now printed as two.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    list of tuple
+        The finding as its level, heading and text, or an empty list if no component was fitted.
     """
     r = f.get("reliability") or {}
     n, ok = r.get("n"), r.get("ok")
@@ -1385,12 +1573,26 @@ PLATEAU_REPORTABLE_MAH_G = 1.0
 
 def _unattributed_clause(u, rng=None):
     """
-    " The model names 99.8% of the charge, leaving +0.2% unattributed."
+    Say how much of the charge the model leaves unattributed.
+
+    For example, " The model names 98.2% of the charge, leaving +1.8% unattributed."
 
     At 0 dp this printed "names 100% of the charge, leaving +0% unattributed"
     on all three chemistries — and on LTO, whose median is -0.0012, the
     literal string "-0%". A signed zero is not a measurement of anything, and
     the RANGE was computed for this and rendered only in the other branch.
+
+    Parameters
+    ----------
+    u : float or None
+        Median unattributed fraction.
+    rng : tuple of float or None, optional
+        Lowest and highest unattributed fraction over the run.
+
+    Returns
+    -------
+    str
+        The sentence, which starts with a space, or ``""`` when the fraction is not known.
     """
     if u is None or not np.isfinite(u):
         return ""
@@ -1415,6 +1617,16 @@ def _sentence_case(t):
     `str.capitalize()` lower-cases everything after the first character, so
     `detect.formation_end`'s "CE never held within 0.1 points of the later
     median" reached every page in this project as "ce never held...".
+
+    Parameters
+    ----------
+    t : str or None
+        Text to change.
+
+    Returns
+    -------
+    str
+        The text with a capital first letter.
     """
     t = str(t or "")
     return t[:1].upper() + t[1:]
@@ -1457,13 +1669,23 @@ UNUSABLE_MIN_MEDIAN_CE = 50.0
 
 
 def _lineshape_sentence(f):
-    """Was the peak fitted as asymmetric, and by how much?
+    """Describe whether the peaks were fitted as asymmetric, and by how much.
 
     Reported because it is a measurement the reader would otherwise have to
     take from a CSV, and because a ratio that settled ON its bound is not a
     measurement at all — the same fault as a width pinned on its floor, one
     level up, and invisible without this because there is one ratio per
     half-cycle rather than one per component.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    list of tuple
+        The finding as its level, heading and text, or an empty list if no peak was split.
     """
     q = f.get("lineshape") or {}
     if not q:
@@ -1628,6 +1850,16 @@ def _phase_rule_sentence(f):
     window, and a detector that applied it would be asserting the expectation
     instead of testing against it. The reader gets the expectation at the
     moment they are looking at the fit, and makes the call.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    list of tuple
+        The finding as its level, heading and text, or an empty list if the run is not two-phase.
     """
     r = f.get("resolvability") or {}
     if str(r.get("mechanism") or "") != "two_phase":
@@ -1674,7 +1906,18 @@ def _phase_rule_sentence(f):
 
 
 def _shoulder_only_sentence(f):
-    """Half-cycles the model fitted with no primary peak at all."""
+    """List the half-cycles the model fitted with no primary peak at all.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    list of tuple
+        The finding as its level, heading and text, or an empty list if there are none.
+    """
     q = f.get("shoulder_only") or {}
     if not q:
         return []
@@ -1705,7 +1948,18 @@ def _shoulder_only_sentence(f):
 
 
 def _census_sentence(f):
-    """Is the reference cycle a thin fit, and do the fits vary in size?"""
+    """Describe how the number of components varies, and whether the reference is thin.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    list of tuple
+        The finding as its level, heading and text, or an empty list if there is nothing to say.
+    """
     q = f.get("component_census") or {}
     if not q:
         return []
@@ -1756,9 +2010,21 @@ def _census_sentence(f):
 
 
 def _peak_sentences(f):
-    """Findings about the peaks: are their areas capacities, and how fast do
-    they move? Separate from `_sentences` only because it needs the tracking,
-    which a cycling-only run does not have."""
+    """Collect the findings about the peaks.
+
+    Are their areas capacities, and how fast do they move? Separate from `_sentences` only because
+    it needs the tracking, which a cycling-only run does not have.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    list of tuple
+        The findings, each as its level, heading and text.
+    """
     out = (
         _quality_sentence(f)
         + _voltage_envelope_sentence(f)
@@ -1867,6 +2133,19 @@ def _peak_sentences(f):
     }
 
     def _grade(t):
+        """
+        Look up the coherence audit's verdict on a tracked peak.
+
+        Parameters
+        ----------
+        t : dict
+            Summary of the tracked peak.
+
+        Returns
+        -------
+        str or None
+            The verdict, or ``None`` if the audit did not reach the peak.
+        """
         return _verd.get(
             (t.get("step"), round(float(t.get("reference_voltage", np.nan)), 3))
         )
@@ -2040,8 +2319,18 @@ def _sentences(f):
     """
     The findings, as prose, shared by both renderers.
 
-    Returns a list of (level, heading, text). Level is 'ok', 'warn' or 'bad'
+    Level is 'ok', 'warn' or 'bad'
     and is the only styling either renderer applies to a finding.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    list of tuple
+        The findings, each as its level, heading and text.
     """
     out = []
     n = f.get("n_cycles")
@@ -2600,6 +2889,16 @@ def _experiment(f):
 
     First, because a capacity means nothing until you know the mass it is per,
     the rate it was measured at and the window it was measured in.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    list of tuple
+        The tiles, each as its label, value and note.
     """
     p = f["params"]
     src = " (from file)" if p.get("barcode") else ""
@@ -2707,10 +3006,36 @@ def _experiment(f):
 # take for degradation. The figure is not wrong arithmetic; it is the wrong
 # question, so it is withheld and the reason is given.
 def _rate_variable(f):
+    """
+    Check whether the cell was cycled at more than one rate.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    bool
+        Whether the rate protocol is variable.
+    """
     return bool(((f.get("params") or {}).get("rate_protocol") or {}).get("is_variable"))
 
 
 def _rate_caveat(f):
+    """
+    Explain why retention is withheld for a cell cycled at several rates.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    str or None
+        The explanation, or ``None`` for a single-rate run.
+    """
     rp = (f.get("params") or {}).get("rate_protocol") or {}
     if not rp.get("is_variable"):
         return None
@@ -2727,7 +3052,18 @@ def _rate_caveat(f):
 
 
 def _stats(f):
-    """The results tiles: what the cell delivered."""
+    """The results tiles: what the cell delivered.
+
+    Parameters
+    ----------
+    f : dict
+        The dataset's facts, as `_facts` returns them.
+
+    Returns
+    -------
+    list of tuple
+        The tiles, each as its label, value and note.
+    """
     out = []
     # Discharge capacity leads, because that is what a paper reports.
     _var = _rate_variable(f)
@@ -2787,6 +3123,46 @@ def build_report(
     `1_cycling`, `4_dqdv` and the rest. Figures are looked up there; if it is
     None or the figures are missing, both documents are still written and say
     so rather than failing.
+
+    Parameters
+    ----------
+    name : str
+        Name of the dataset.
+    params : dict or None, optional
+        The dataset's parameters.
+    integrity : pandas.DataFrame or None, optional
+        The integrity table, with one row per half-cycle.
+    detection : ratatosk.detect.Detection or None, optional
+        The dataset's detected peaks.
+    tracking : ratatosk.analyse.Tracking or None, optional
+        The dataset's tracked peaks.
+    attribution : dict of pandas.DataFrame or None, optional
+        The attributed capacity, by step.
+    cycle_table : pandas.DataFrame or None, optional
+        The table `cycling_summary` made for the dataset.
+    fit_limit : int or None, optional
+        Last cycle that was fitted, or ``None`` if there was no limit.
+    profile : dict, str or None, optional
+        The dataset's profile, or the name of its class.
+    dataset_dir : str, pathlib.Path or None, optional
+        The dataset's folder inside the run.
+    run_id : str, optional
+        Name of the run.
+    file_format : str, optional
+        Image format of the figures.
+    in_progress : iterable of tuple or None, optional
+        The cycle and step of each half-cycle that is not finished.
+    coherence : pandas.DataFrame or None, optional
+        Verdicts of the coherence audit, with one row per reference peak.
+    resolvability : dict or None, optional
+        The mechanism chosen for the dataset, and why.
+    parameters : pandas.DataFrame or None, optional
+        The fitted parameters, with one row per component.
+
+    Returns
+    -------
+    tuple
+        The HTML document, the markdown document and the facts they report.
     """
     f = _facts(
         name,
@@ -2864,6 +3240,19 @@ def build_report(
     ]
 
     def _tiles(rows):
+        """
+        Lay out rows of facts as a grid of HTML tiles.
+
+        Parameters
+        ----------
+        rows : iterable of tuple
+            The label, value and note of each tile.
+
+        Returns
+        -------
+        list of str
+            Lines of HTML.
+        """
         out = ["<div class='grid'>"]
         for k, v, n2 in rows:
             out.append(
@@ -3078,9 +3467,22 @@ def write_report(dataset_dir, name, **kwargs):
     """
     Write both files at the top of the dataset folder.
 
-    Returns `(html_path, md_path, facts)` — the facts go to
-    `write_run_summary`, so the run-level page is assembled from exactly the
-    numbers each per-cell page reported rather than recomputed.
+    The facts go to `write_run_summary`, so the run-level page is assembled from exactly the numbers
+    each per-cell page reported rather than recomputed.
+
+    Parameters
+    ----------
+    dataset_dir : str or pathlib.Path
+        The dataset's folder inside the run, which is made if it is missing.
+    name : str
+        Name of the dataset.
+    **kwargs : dict
+        Further arguments for `build_report`.
+
+    Returns
+    -------
+    tuple
+        Path of the HTML file, path of the markdown file and the facts.
     """
     html_doc, md, facts = build_report(name, dataset_dir=dataset_dir, **kwargs)
     dataset_dir = Path(dataset_dir)
@@ -3137,8 +3539,18 @@ INTEGRAL_FIDELITY_CEILING = 1.20
 
 
 def _fidelity_outside_band(fid):
-    """The half-cycles whose integral fidelity is outside the band, either
-    way, as `{key: value}`."""
+    """Select the half-cycles whose integral fidelity is outside the band, either way.
+
+    Parameters
+    ----------
+    fid : dict of float or None
+        Integral fidelity, by half-cycle.
+
+    Returns
+    -------
+    dict of float
+        Those outside the band, by half-cycle.
+    """
     return {
         k: v
         for k, v in (fid or {}).items()
@@ -3160,6 +3572,16 @@ def _spread(values):
     Coerced through pandas rather than filtered with `np.isfinite`, because
     these values come from report facts where a missing number is `None`, and
     `np.isfinite(None)` raises rather than returning False.
+
+    Parameters
+    ----------
+    values : iterable of float or None
+        The values, of which those missing are ignored.
+
+    Returns
+    -------
+    float
+        The relative spread, or NaN.
     """
     v = pd.to_numeric(pd.Series(list(values)), errors="coerce").dropna().to_numpy()
     if v.size < 2:
@@ -3185,6 +3607,17 @@ def _group_drift(points):
     mean voltage, and mean/sd/n of the drift where **n counts CELLS** — a
     cell contributing two peaks to one feature contributes their median, so
     it is never counted twice and never inflates the spread.
+
+    Parameters
+    ----------
+    points : iterable of tuple
+        The reference voltage, cell name and drift of each peak, and its coherence verdict if there
+        is one.
+
+    Returns
+    -------
+    list of dict
+        The features, in order of voltage.
     """
     if not points:
         return []
@@ -3238,6 +3671,18 @@ def _mean_sd(values, *, ddof=REPLICATE_SD_DDOF):
 
     `sd` is NaN for a single cell — one measurement has no spread, and
     reporting 0 would claim a precision nothing established.
+
+    Parameters
+    ----------
+    values : iterable of float or None
+        The values, of which those missing are ignored.
+    ddof : int, optional
+        Degrees of freedom taken off the count for the standard deviation.
+
+    Returns
+    -------
+    tuple
+        The mean, the standard deviation and the number of values.
     """
     v = pd.to_numeric(pd.Series(list(values)), errors="coerce").dropna().to_numpy()
     if v.size == 0:
@@ -3255,6 +3700,26 @@ def _pm(mean, sd, n, unit="", dp=1, show_n=False):
     print n on every row, or a one-cell row is indistinguishable from a
     two-cell row whose replicates happened to agree exactly — which is the one
     thing that caption exists to prevent.
+
+    Parameters
+    ----------
+    mean : float
+        Mean of the values.
+    sd : float
+        Standard deviation of the values.
+    n : int
+        Number of values.
+    unit : str, optional
+        Unit to add after the number.
+    dp : int, optional
+        Number of decimal places.
+    show_n : bool, optional
+        Whether to give the count for a single value too.
+
+    Returns
+    -------
+    str
+        The formatted number, or a dash if the mean is not known.
     """
     if not np.isfinite(mean):
         return "—"
@@ -3271,6 +3736,16 @@ def _pct(x):
     `{:.0%}` turned a 0.34% spread into "0%", which reads as "the cells are
     identical" one line below a table quoting +/- 0.2. A spread small enough
     to round to zero is small, not absent, and the page should say so.
+
+    Parameters
+    ----------
+    x : float
+        The spread, as a fraction.
+
+    Returns
+    -------
+    str
+        The percentage, or a dash if the spread is not known.
     """
     if not np.isfinite(x):
         return "—"
@@ -3303,7 +3778,20 @@ def _number(value, decimals=0):
 
 
 def _last_cell(last, last_cycle):
-    """Last working capacity, with its cycle number when there is one."""
+    """Last working capacity, with its cycle number when there is one.
+
+    Parameters
+    ----------
+    last : float
+        The capacity, in mAh/g.
+    last_cycle : float
+        Number of the cycle, or NaN.
+
+    Returns
+    -------
+    str
+        The formatted capacity, or a dash if it is not known.
+    """
     if not np.isfinite(last):
         return "—"
     if not np.isfinite(last_cycle):
@@ -3351,6 +3839,20 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
 
     `facts_by_name` is `{name: dict}` as `build_report` assembles — pass the
     `facts` each per-dataset report returned.
+
+    Parameters
+    ----------
+    facts_by_name : dict of dict
+        Facts of each dataset, by name.
+    run_id : str, optional
+        Name of the run.
+    n_files : int, optional
+        Number of files found in the folder, or 0 to leave it out.
+
+    Returns
+    -------
+    tuple
+        The markdown document, a table of the cells and a table of the replicates.
     """
     names = list(facts_by_name)
     rows = []
@@ -3705,7 +4207,20 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
     }
 
     def _display(label, name):
-        """A cell with no composition has a label of just its cell id."""
+        """A cell with no composition has a label of just its cell id.
+
+        Parameters
+        ----------
+        label : str
+            The cell's label.
+        name : str
+            Name of the dataset, used when the label is blank.
+
+        Returns
+        -------
+        str
+            The text to show.
+        """
         return str(label).strip() or str(name)
 
     _consequence = (
@@ -3715,7 +4230,18 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
     )
 
     def _alone_sentence(*, why=True):
-        """Why a cell kept its own call, named cell by cell."""
+        """Why a cell kept its own call, named cell by cell.
+
+        Parameters
+        ----------
+        why : bool, optional
+            Whether to give the reason for each cell.
+
+        Returns
+        -------
+        list of str
+            Lines of markdown, or an empty list if no cell stood alone.
+        """
         if not _alone:
             return []
         _lead = (
@@ -4345,7 +4871,24 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
 
 
 def write_run_summary(run_dir, facts_by_name, *, run_id="", n_files=0):
-    """Write `RUN_SUMMARY.md` at the top of the run folder. Returns its path."""
+    """Write `RUN_SUMMARY.md` at the top of the run folder.
+
+    Parameters
+    ----------
+    run_dir : str or pathlib.Path
+        The run folder.
+    facts_by_name : dict of dict
+        Facts of each dataset, by name.
+    run_id : str, optional
+        Name of the run.
+    n_files : int, optional
+        Number of files found in the folder, or 0 to leave it out.
+
+    Returns
+    -------
+    str
+        Path of the markdown file.
+    """
     md, cells, replicates = build_run_summary(
         facts_by_name, run_id=run_id, n_files=n_files
     )
