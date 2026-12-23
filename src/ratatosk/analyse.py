@@ -12,9 +12,9 @@ This module does four things, and one of them is new.
     coherence_audit      does each peak move like a redox feature?
     integrity            NEW: what the reversed charge in a half-cycle means
 
-What the mechanism classification is for
-----------------------------------------
-1.8.x had one number, `f_wrong_sign` — the share of |dQ/dV| carried by points
+Notes
+-----
+**What the mechanism classification is for.** 1.8.x had one number, `f_wrong_sign` — the share of |dQ/dV| carried by points
 of the wrong sign — and used it as a gate. It conflated three unrelated things:
 
     at a redox plateau, at full current, every cycle      a two-phase feature
@@ -69,9 +69,12 @@ straight line, and `detect.choose_reference_cycle` can be handed the callable
 `integrity_report` returns.
 """
 
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, TypedDict
 
 import numpy as np
@@ -81,15 +84,19 @@ from loguru import logger
 # The one definition of "this half-cycle is unfinished", shared with the
 # cycling tables so the fit and the headline metrics omit the same thing.
 from scipy.optimize import linear_sum_assignment
-from scipy.special import erf
+from scipy.special import erf  # pylint: disable=no-name-in-module
 
 from .quality import PARTITION_DETERMINED_BELOW, UNATTRIBUTED_QUALIFIED_ABOVE
 from .style import CAPACITY_COLUMN_ALIASES, bullet, entry, section, verdict
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
+
+    import numpy.typing as npt
 
     from .classes import Dataset
+    from .detect import Detection
+    from .fitting import FitResult
     from .signal import HalfCycleSignal
 
 __all__ = [
@@ -385,21 +392,37 @@ ENFORCE_AREA_COMPLETENESS = False
 
 
 def _flag_reliable_peaks(
-    params_df, sigma_max_mV=None, area_floor=0.01, bound_proximity=SIGMA_BOUND_PROXIMITY
-):
+    params_df: pd.DataFrame | None,
+    sigma_max_mV: float | None = None,  # pylint: disable=invalid-name
+    area_floor: float = 0.01,
+    bound_proximity: float = SIGMA_BOUND_PROXIMITY,
+) -> pd.Series:
     """
-    Return a boolean Series (aligned to params_df): True for peaks that are
-    physically reliable, False for degenerate fits that should not appear in
-    a publication parameter table.
+    Mark the physically reliable fitted peaks, and the degenerate fits that should not appear in a parameter table.
 
-    Degenerate = integrated area essentially zero (the fitter retained a peak
-    that has effectively vanished) OR width inflated to the upper sigma bound
-    (the 'peak' is acting as baseline). These mirror two of Module 7's health
-    flags. The LOWER sigma bound is deliberately not used: a sharp, genuine
-    peak (e.g. the LTO two-phase feature) sits near it by design, so dropping
-    on that criterion would remove real data.
+    Degenerate = integrated area essentially zero (the fitter retained a peak that has effectively vanished) OR either
+    flank's width at the upper sigma bound (the 'peak' is acting as baseline), judged against the bound that row's fit
+    actually used. The LOWER sigma bound is deliberately not used: a sharp, genuine peak (e.g. the LTO two-phase feature)
+    sits near it by design. A NaN area or width is unknown, and unknown is not sound.
+
+    Parameters
+    ----------
+    params_df : pd.DataFrame | None
+        The fitted components, with ``amplitude_area`` and ``sigma`` and optionally ``sigma_r`` and
+        ``sigma_max_fitted``.
+    sigma_max_mV : float | None
+        The bound for rows that do not carry their own; ``FIT_SIGMA_MAX_MV`` when None.
+    area_floor : float
+        A component with less area than this has vanished.
+    bound_proximity : float
+        How close to the bound, as a fraction of it, counts as at the bound.
+
+    Returns
+    -------
+    pd.Series
+        True for a reliable component, aligned with ``params_df``; all True without the area and width columns, and
+        empty without rows.
     """
-
     if params_df is None or len(params_df) == 0:
         return pd.Series(dtype=bool)
     if "amplitude_area" not in params_df or "sigma" not in params_df:
@@ -427,22 +450,53 @@ def _flag_reliable_peaks(
     # is pinned at the ceiling — which is what a terminal feature does — was
     # passing this test and being reported as reliable. See
     # `fitting.ASYMMETRY_SHARED`.
-    sigma_r = params_df["sigma_r"] if "sigma_r" in params_df else sigma
+    sigma_r = params_df.get("sigma_r", sigma)
     wide = (sigma >= sigma_high) | (sigma_r >= sigma_high)
     degenerate = (area < area_floor) | wide | area.isna() | sigma.isna()
     return ~degenerate
 
 
-def _coherent_net_change(cycles, values, gap_break=3, edge_n=3, min_points=5):
+def _coherent_net_change(
+    cycles: npt.ArrayLike,
+    values: npt.ArrayLike,
+    gap_break: int = 3,
+    edge_n: int = 3,
+    min_points: int = 5,
+) -> tuple[float, float, float, float, float, int]:
     """
-    Model-free magnitude of change over the leading coherent window.
+    Measure the model-free change over the leading coherent window.
 
-    Makes no linearity assumption: returns the difference between the
-    median of the last edge_n points and the first edge_n points within
-    the coherent window (the same leading window used elsewhere). Use this
-    for descriptors whose evolution is clearly not linear, e.g. ΔV.
+    Makes no linearity assumption: the change is the median of the last ``edge_n`` points minus the median of the
+    first ``edge_n`` within the coherent window — the cycles up to the first run of ``gap_break`` or more MISSING
+    cycles. Use this for descriptors whose evolution is clearly not linear, e.g. dV.
 
-    Returns (net_change, v_start, v_end, c_start, c_end, n_used).
+    Parameters
+    ----------
+    cycles : npt.ArrayLike
+        The cycle of each value.
+    values : npt.ArrayLike
+        The values; pairs with a NaN are dropped.
+    gap_break : int
+        Missing cycles in a row that end the window.
+    edge_n : int
+        Points at each end the medians are taken over (at most half the window).
+    min_points : int
+        Fewest points in the window for a change to be measured.
+
+    Returns
+    -------
+    net_change : float
+        End minus start; NaN with too few points.
+    v_start : float
+        The median at the start.
+    v_end : float
+        The median at the end.
+    c_start : float
+        The window's first cycle; NaN without points.
+    c_end : float
+        The window's last cycle; NaN without points.
+    n_used : int
+        Points in the window.
     """
     s = pd.DataFrame(
         {"c": np.asarray(cycles, float), "v": np.asarray(values, float)}
@@ -477,22 +531,33 @@ def _coherent_net_change(cycles, values, gap_break=3, edge_n=3, min_points=5):
     return v_end - v_start, v_start, v_end, c[0], c[-1], n
 
 
-def _discontinuity_events(pk_df):
+def _discontinuity_events(pk_df: pd.DataFrame) -> tuple[int, float, float, bool]:
     """
-    Detect discontinuity events for one (step, peak_id).
+    Detect the discontinuity events of one tracked peak.
 
-    pk_df: all rows for this peak (any status), with 'cycle',
-    'status', 'centre', and 'reliable' columns.
+    An event is EITHER a sustained dropout — a run of at least ``DISCONTINUITY_DROPOUT_RUN`` consecutive cycles that
+    are not reliably tracked, after the peak was once reliably tracked (``DISCONTINUITY_TERMINAL_RUN`` for a run that
+    reaches the end of the record) — OR a single-cycle centre step between consecutive reliably tracked cycles
+    exceeding the larger of ``DISCONTINUITY_STEP_FLOOR_MV`` and the median step plus ``DISCONTINUITY_STEP_K`` robust
+    spreads. WHERE THE RUN STOPPED FITTING IS NOT WHERE THE FEATURE FAILED: the ``no_fit`` rows past the fit limit are
+    dropped from the end of the record first.
 
-    An event is EITHER:
-      (a) a sustained dropout — a run of >= DISCONTINUITY_DROPOUT_RUN
-          consecutive cycles that are not reliably tracked, which is
-          preceded AND followed by at least one reliable tracked
-          cycle (vanish-and-return mid-life); OR
-      (b) a single-cycle centre step between consecutive reliable
-          tracked cycles exceeding max(FLOOR, K x median step).
+    Parameters
+    ----------
+    pk_df : pd.DataFrame
+        Every row of the peak, with ``cycle``, ``status``, ``centre`` and optionally ``reliable``.
 
-    Returns (n_events, first_event_cycle, max_centre_step_mV, established).
+    Returns
+    -------
+    n_events : int
+        The events found.
+    first_event_cycle : float
+        The cycle of the first; NaN without one.
+    max_centre_step_mV : float
+        The largest step between consecutive reliable cycles; NaN without one.
+    established : bool
+        Whether the peak was reliably tracked for ``DISCONTINUITY_ESTABLISH_MIN`` cycles before its first event; True
+        without one.
     """
     d = pk_df.sort_values("cycle")
     # WHERE THE RUN STOPPED FITTING IS NOT WHERE THE FEATURE FAILED.
@@ -556,11 +621,11 @@ def _discontinuity_events(pk_df):
     gd = d[good]
     gcyc = gd["cycle"].to_numpy()
     gcen = gd["centre"].to_numpy()
-    steps_mV = np.full(len(gcen), np.nan)
+    steps_mv = np.full(len(gcen), np.nan)
     adjacent = np.diff(gcyc) == 1  # only consecutive cycles
     raw_steps = np.abs(np.diff(gcen)) * 1000.0
-    steps_mV[1:] = np.where(adjacent, raw_steps, np.nan)
-    _valid = steps_mV[1:][np.isfinite(steps_mV[1:])]
+    steps_mv[1:] = np.where(adjacent, raw_steps, np.nan)
+    _valid = steps_mv[1:][np.isfinite(steps_mv[1:])]
     if _valid.size >= 3:
         med = np.median(_valid)
         # robust spread: median absolute deviation, scaled to ~sigma
@@ -568,13 +633,15 @@ def _discontinuity_events(pk_df):
         thresh = max(DISCONTINUITY_STEP_FLOOR_MV, med + DISCONTINUITY_STEP_K * mad)
     else:
         thresh = DISCONTINUITY_STEP_FLOOR_MV
-    for j in range(1, len(steps_mV)):
-        if np.isfinite(steps_mV[j]) and steps_mV[j] > thresh:
-            event_cycles.append(int(gcyc[j]))
+    event_cycles.extend(
+        int(gcyc[j])
+        for j in range(1, len(steps_mv))
+        if np.isfinite(steps_mv[j]) and steps_mv[j] > thresh
+    )
 
     # np.nanmax over an all-NaN array warns and returns NaN; a peak tracked
     # only on non-consecutive cycles hits that on every dataset.
-    max_step = float(np.nanmax(steps_mV)) if np.isfinite(steps_mV).any() else np.nan
+    max_step = float(np.nanmax(steps_mv)) if np.isfinite(steps_mv).any() else np.nan
     if not event_cycles:
         return 0, np.nan, max_step, True  # established irrelevant; no event
     first_event = int(min(event_cycles))
@@ -586,76 +653,83 @@ def _discontinuity_events(pk_df):
 
 
 def _auto_pair_peaks(
-    charge_ref_peaks,
-    discharge_ref_peaks,
-    max_sep_mV=PAIR_MAX_SEPARATION_MV,
-    is_anode=False,
-):
+    charge_ref_peaks: pd.DataFrame,
+    discharge_ref_peaks: pd.DataFrame,
+    max_sep_mV: float = PAIR_MAX_SEPARATION_MV,  # pylint: disable=invalid-name
+    is_anode: bool = False,
+) -> list[tuple[int, int, float, float, bool]]:
     """
     Pair charge and discharge reference peaks by voltage proximity.
 
-    Uses globally optimal one-to-one assignment (Hungarian algorithm),
-    minimising the total charge-discharge separation across all pairs at
-    once, subject to two constraints: a pairing is allowed only within
-    max_sep_mV, and it must give a ΔV of the sign expected for the
-    electrode. For a cathode the charge peak sits above the discharge peak
-    so ΔV is non-negative; for an anode (is_anode=True) the labels are
-    swapped upstream so the delithiation "Discharge" peak sits above the
-    lithiation "Charge" peak, so the expected ΔV is negative and the sign
-    test is flipped.
+    Uses globally optimal one-to-one assignment (the Hungarian algorithm), minimising the total charge-discharge
+    separation across all pairs at once, subject to two constraints: a pairing is allowed only within ``max_sep_mV``,
+    and it must give a dV of the sign expected for the electrode (5 mV of the wrong sign is tolerated as reference-fit
+    noise). For a cathode the charge peak sits above the discharge peak; for an anode the labels are swapped upstream,
+    so the delithiation "Discharge" peak sits above the lithiation "Charge" peak and the sign test is flipped. A
+    per-peak nearest-neighbour scheme is fragile when two couples sit close: one charge peak takes the other's natural
+    partner, forcing a crossed assignment and a wrong-sign dV. All peaks participate, primary and shoulder.
 
-    A per-peak nearest-neighbour scheme is fragile when two couples sit
-    close: one charge peak takes the other's natural partner, forcing a
-    crossed assignment and a wrong-sign ΔV. Global assignment with the
-    expected-sign constraint avoids this.
+    Parameters
+    ----------
+    charge_ref_peaks : pd.DataFrame
+        The charge reference peaks, with ``voltage``, ``peak_id`` and optionally ``is_shoulder``.
+    discharge_ref_peaks : pd.DataFrame
+        The discharge reference peaks, likewise.
+    max_sep_mV : float
+        The widest separation that may be paired.
+    is_anode : bool
+        Whether the electrode is an anode with swapped labels.
 
-    All peaks participate (primary and shoulder). Returns list of
-    (charge_id, discharge_id, charge_V, discharge_V, pair_is_shoulder).
+    Returns
+    -------
+    list[tuple[int, int, float, float, bool]]
+        ``(charge_id, discharge_id, charge_V, discharge_V, pair_is_shoulder)`` for each pair, by charge voltage.
     """
     if charge_ref_peaks.empty or discharge_ref_peaks.empty:
         return []
 
-    max_sep_V = max_sep_mV / 1000.0
-    neg_tol_V = 0.005  # tolerate tiny negative from reference fit noise
+    max_sep_v = max_sep_mV / 1000.0
+    neg_tol_v = 0.005  # tolerate tiny negative from reference fit noise
+    unpaired = 1.0e6
 
     charge_sorted = charge_ref_peaks.sort_values("voltage").reset_index(drop=True)
     discharge_list = discharge_ref_peaks.reset_index(drop=True)
+    charge_v = charge_sorted["voltage"].to_numpy(float)
+    discharge_v = discharge_list["voltage"].to_numpy(float)
 
-    n_c, n_d = len(charge_sorted), len(discharge_list)
-    BIG = 1.0e6
-    cost = np.full((n_c, n_d), BIG)
-    for i in range(n_c):
-        cv = charge_sorted.loc[i, "voltage"]
-        for j in range(n_d):
-            dv = discharge_list.loc[j, "voltage"]
+    cost = np.full((charge_v.size, discharge_v.size), unpaired)
+    for i, cv in enumerate(charge_v):
+        for j, dv in enumerate(discharge_v):
             sep = abs(cv - dv)
-            # Expected-sign test, electrode-aware. For a cathode, charge
-            # sits at or above discharge (ΔV = cv - dv >= 0). For an anode
-            # the labels were swapped upstream so "Discharge" is the
-            # delithiation peak, which sits ABOVE the lithiation "Charge"
-            # peak, so the expected ΔV is negative and the test flips.
-            sign_ok = cv <= dv + neg_tol_V if is_anode else dv <= cv + neg_tol_V
-            if sep <= max_sep_V and sign_ok:
+            sign_ok = cv <= dv + neg_tol_v if is_anode else dv <= cv + neg_tol_v
+            if sep <= max_sep_v and sign_ok:
                 cost[i, j] = sep
 
     row_idx, col_idx = linear_sum_assignment(cost)
 
-    pairs = []
-    # ns-rse : to fix ruff B905 missing strict=
-    for i, j in zip(row_idx, col_idx):
-        if cost[i, j] >= BIG:
-            continue  # too far apart, or would give negative ΔV
-        cpk = charge_sorted.loc[i]
-        dpk = discharge_list.loc[j]
-        either_shoulder = bool(cpk.get("is_shoulder", False)) or bool(
-            dpk.get("is_shoulder", False)
-        )
+    charge_id = charge_sorted["peak_id"].to_numpy()
+    discharge_id = discharge_list["peak_id"].to_numpy()
+    charge_sh = (
+        charge_sorted["is_shoulder"].to_numpy()
+        if "is_shoulder" in charge_sorted
+        else [False] * charge_v.size
+    )
+    discharge_sh = (
+        discharge_list["is_shoulder"].to_numpy()
+        if "is_shoulder" in discharge_list
+        else [False] * discharge_v.size
+    )
+    pairs: list[tuple[int, int, float, float, bool]] = []
+    for i, j in zip(row_idx, col_idx, strict=True):
+        if cost[i, j] >= unpaired:
+            continue  # too far apart, or would give the wrong sign
+        either_shoulder = bool(charge_sh[i]) or bool(discharge_sh[j])
         pairs.append(
             (
-                int(cpk["peak_id"]),
-                int(dpk["peak_id"]),
-                cpk["voltage"],
-                dpk["voltage"],
+                int(charge_id[i]),
+                int(discharge_id[j]),
+                charge_v[i],
+                discharge_v[j],
                 either_shoulder,
             )
         )
@@ -718,11 +792,20 @@ def _auto_pair_peaks(
 CAPACITY_AREA_COLUMN = "area_in_window"
 
 
-def _area(df):
-    """The area column the capacity numbers are computed from.
+def _area(df: pd.DataFrame) -> pd.Series:
+    """
+    Read the area the capacity numbers are computed from. See ``CAPACITY_AREA_COLUMN``.
 
-    Falls back to `amplitude_area` where `area_in_window` is absent, so a
-    table written by an older build still reads.
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Fitted components, with ``area_in_window`` and ``amplitude_area``.
+
+    Returns
+    -------
+    pd.Series
+        The magnitude of ``area_in_window``, or of ``amplitude_area`` where that is absent or entirely NaN, so a table
+        written by an older build still reads.
     """
     if CAPACITY_AREA_COLUMN in getattr(df, "columns", ()):
         _a = pd.to_numeric(df[CAPACITY_AREA_COLUMN], errors="coerce")
@@ -734,8 +817,20 @@ def _area(df):
 ATTRIBUTION_EXCLUDES = ("band_at_width_bound", "area_empty")
 
 
-def _countable_area(cd):
-    """Boolean mask: components whose area may be counted as capacity."""
+def _countable_area(cd: pd.DataFrame) -> pd.Series:
+    """
+    Mark the components whose area may be counted as capacity. See ``ATTRIBUTION_EXCLUDES``.
+
+    Parameters
+    ----------
+    cd : pd.DataFrame
+        Fitted components, with any of the exclusion flags.
+
+    Returns
+    -------
+    pd.Series
+        False where any exclusion flag is set (a missing flag counts as unset).
+    """
     keep = pd.Series(True, index=cd.index)
     for col in ATTRIBUTION_EXCLUDES:
         if col in cd.columns:
@@ -743,20 +838,30 @@ def _countable_area(cd):
     return keep
 
 
-def _attribution_basis(step_tracked, ref_cycle):
+def _attribution_basis(
+    step_tracked: pd.DataFrame, ref_cycle: int
+) -> tuple[float, int | None]:
     """
-    Fixed normalisation basis for capacity attribution: the summed fitted
-    area of every peak tracked at the reference cycle.
+    Fix the normalisation basis for capacity attribution: the summed countable area of every peak at the reference.
 
-    Using the reference cycle — the same baseline Module 5 uses for drift
-    and retention — keeps attribution consistent with those quantities and
-    makes the basis predictable and defensible across datasets rather than
-    chosen by a heuristic. By construction the stack is 100% at the
-    reference cycle and falls below it as capacity is lost. A feature
-    present in the reference cycle that then fades shows its band
-    collapsing, which is reported, not excluded.
+    Using the reference cycle — the same baseline tracking uses for drift and retention — keeps attribution consistent
+    with those quantities and makes the basis predictable and defensible across datasets rather than chosen by a
+    heuristic. By construction the stack is 100% at the reference cycle and falls below it as capacity is lost.
 
-    Returns (basis_area, basis_cycle).
+    Parameters
+    ----------
+    step_tracked : pd.DataFrame
+        One step's tracked components, with ``cycle`` and the area columns.
+    ref_cycle : int
+        The reference cycle.
+
+    Returns
+    -------
+    basis_area : float
+        The summed countable area; NaN without any tracked cycle.
+    basis_cycle : int | None
+        The cycle it was taken from: the reference, or the earliest tracked cycle where the reference has no tracked
+        peaks for this step; None without any.
     """
     cd = step_tracked[step_tracked["cycle"] == ref_cycle]
     if cd.empty:
@@ -871,65 +976,118 @@ TRUNCATION_SIGMAS = 2.0
 TRUNCATION_CENTRE_STDERR_RATIO = 0.10
 
 
-def _anomalous_half_cycles(P, integrity):
+def _anomalous_half_cycles(
+    components: pd.DataFrame, integrity: pd.DataFrame | None
+) -> pd.Series:
     """
-    Per-component: was this component's half-cycle banded ANOMALOUS?
+    Mark, per component, whether its half-cycle was banded ANOMALOUS.
 
-    `integrity` is `cell_integrity`'s table — one row per half-cycle, with
-    `cycle`, `step` and `band`. Absent (a cycling-only run, or an older
-    caller) it returns all-False rather than raising: a flag that cannot be
-    evaluated must not silently condemn everything, and the column has to
-    exist either way so nothing downstream has to ask whether this build
-    recorded it.
+    ANOMALOUS only, not ``suspect``. The band ladder is deliberate: ``suspect`` means something was seen and could not
+    be explained, ``ANOMALOUS`` means the half-cycle passed more charge than the material can hold or lost charge to
+    nothing. The first is a caveat; only the second says the curve is not a measurement of the material.
 
-    ANOMALOUS ONLY, not `suspect`. The band ladder is deliberate: `suspect`
-    means something was seen and could not be explained, `ANOMALOUS` means the
-    half-cycle passed more charge than the material can hold or lost charge to
-    nothing. The first is a caveat; only the second says the curve is not a
-    measurement of the material.
+    Parameters
+    ----------
+    components : pd.DataFrame
+        Fitted components, with ``cycle`` and ``step``.
+    integrity : pd.DataFrame | None
+        ``cell_integrity``'s table, one row per half-cycle, with ``cycle``, ``step`` and ``band``.
+
+    Returns
+    -------
+    pd.Series
+        True for components in an ANOMALOUS half-cycle. All False when ``integrity`` is absent, empty or lacks those
+        columns (a cycling-only run, or an older caller): a flag that cannot be evaluated must not silently condemn
+        everything, and the column has to exist either way so nothing downstream has to ask whether this build
+        recorded it.
     """
-    _false = pd.Series(False, index=P.index)
-    if integrity is None or getattr(integrity, "empty", True):
-        return _false
-    if not {"cycle", "step", "band"} <= set(integrity.columns):
-        return _false
+    none_bad = pd.Series(False, index=components.index)
+    if (
+        integrity is None
+        or integrity.empty
+        or not {"cycle", "step", "band"} <= set(integrity.columns)
+    ):
+        return none_bad
     bad = {
         (int(c), str(s))
-        for c, s, b in zip(integrity["cycle"], integrity["step"], integrity["band"])
+        for c, s, b in zip(
+            integrity["cycle"], integrity["step"], integrity["band"], strict=True
+        )
         if str(b) == "ANOMALOUS" and pd.notna(c)
     }
     if not bad:
-        return _false
+        return none_bad
     return pd.Series(
-        [(int(c), str(s)) in bad for c, s in zip(P["cycle"], P["step"])], index=P.index
+        [
+            (int(c), str(s)) in bad
+            for c, s in zip(components["cycle"], components["step"], strict=True)
+        ],
+        index=components.index,
     )
 
 
-def parameters_frame(
-    fit_results,
-    detection,
-    *,
-    name=None,
-    sigma_max_mV=FIT_SIGMA_MAX_MV,
-    width_floor_factor=FIT_WIDTH_FLOOR_FACTOR,
-    min_area_fraction=FIT_MIN_AREA_FRACTION,
-    integrity=None,
-):
+def _normal_cdf(z: npt.ArrayLike) -> np.ndarray:
     """
-    The long component table, one row per fitted component.
+    Evaluate the standard normal cumulative distribution.
 
-    `fit_results` is what `fitting.fit_many` returns: a list of plain dicts,
-    each carrying `key=(cycle, step)`. The seeded centres came from
-    `detection.peaks[key]`, in that order, so component `peak_index` i is the
-    fit of detected peak i and inherits its `is_shoulder` / `is_truncated` /
-    `detected_voltage`.
+    Parameters
+    ----------
+    z : npt.ArrayLike
+        Standard scores.
 
-    The reliability columns are 1.8.7's, in 1.8.7's order: `_flag_reliable_peaks`
-    first, then the two RELATIVE floors — width and area, each measured against
-    this dataset's own median reliable component rather than an absolute bound,
-    because an absolute one cannot serve a sharp LTO profile and a broad
-    layered-oxide profile at once. Both are recorded in their own columns so the
-    exclusion is auditable rather than silent.
+    Returns
+    -------
+    np.ndarray
+        The probability of falling below each.
+    """
+    return 0.5 * (1.0 + erf(np.asarray(z, dtype=float) / np.sqrt(2.0)))
+
+
+def parameters_frame(  # pylint: disable=too-many-arguments,too-many-locals,too-many-statements
+    fit_results: Sequence[FitResult],
+    detection: Detection,
+    *,
+    name: str | None = None,
+    sigma_max_mV: float = FIT_SIGMA_MAX_MV,  # pylint: disable=invalid-name
+    width_floor_factor: float = FIT_WIDTH_FLOOR_FACTOR,
+    min_area_fraction: float = FIT_MIN_AREA_FRACTION,
+    integrity: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """
+    Build the long component table, one row per fitted component.
+
+    The reliability columns are 1.8.7's, in 1.8.7's order: ``_flag_reliable_peaks`` first, then the two RELATIVE
+    floors — width and area, each measured against this dataset's own median reliable component rather than an
+    absolute bound, because an absolute one cannot serve a sharp LTO profile and a broad layered-oxide profile at once.
+    Both are recorded in their own columns so the exclusion is auditable rather than silent.
+
+    Parameters
+    ----------
+    fit_results : Sequence[FitResult]
+        What ``fitting.fit_many`` returns: plain dicts, each carrying ``key=(cycle, step)``; those without a key are
+        skipped.
+    detection : Detection
+        The detection the fits were seeded from. The seeded centres came from ``detection.peaks[key]``, in that order,
+        so a component's ``seed_index`` i is the fit of detected peak i and inherits its ``is_shoulder`` /
+        ``is_truncated`` / ``detected_voltage``.
+    name : str | None
+        The dataset name written in each row; ``detection.name`` when None.
+    sigma_max_mV : float
+        Width bound passed to ``_flag_reliable_peaks`` for rows without their own.
+    width_floor_factor : float
+        A reliable component narrower than the median reliable width divided by this is ``too_narrow``; 4 when not
+        positive.
+    min_area_fraction : float
+        A component smaller than this fraction of the median reliable area is ``area_collapsed`` and unreliable; off
+        when not positive. Both relative floors need at least 20 reliable components.
+    integrity : pd.DataFrame | None
+        ``cell_integrity``'s table; components of its ANOMALOUS half-cycles are marked and unreliable.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per component with the fit, its quality, every reliability flag, ``reliability_reason`` and
+        ``area_determinacy``; empty when nothing was fitted.
     """
     rows = []
     for fr in fit_results:
@@ -1079,9 +1237,9 @@ def parameters_frame(
                 row[c] = comp.get(c, np.nan)
             rows.append(row)
 
-    P = pd.DataFrame(rows)
-    if P.empty:
-        return P
+    params = pd.DataFrame(rows)
+    if params.empty:
+        return params
 
     # --- the truncation test, from the fit rather than from geometry ----
     # EACH FLANK MEASURED WITH ITS OWN WIDTH. `sigma` is the LOW-side
@@ -1095,17 +1253,17 @@ def parameters_frame(
     # both corrected to read both flanks in earlier builds; this block was
     # missed. Where there is no `sigma_r` the shape is symmetric and the two
     # widths are the same number, so single-flank fits are unaffected.
-    _sig_l = P["sigma"].abs()
-    if "sigma_r" in P.columns:
-        _sig_r = pd.to_numeric(P["sigma_r"], errors="coerce").abs()
+    _sig_l = params["sigma"].abs()
+    if "sigma_r" in params.columns:
+        _sig_r = pd.to_numeric(params["sigma_r"], errors="coerce").abs()
         _sig_r = _sig_r.where(_sig_r.notna() & (_sig_r > 0), _sig_l)
     else:
         _sig_r = _sig_l
-    _lo = P["centre"] - TRUNCATION_SIGMAS * _sig_l
-    _hi = P["centre"] + TRUNCATION_SIGMAS * _sig_r
-    P["fit_truncated"] = ((_lo < P["window_v_min"]) | (_hi > P["window_v_max"])).fillna(
-        False
-    )
+    _lo = params["centre"] - TRUNCATION_SIGMAS * _sig_l
+    _hi = params["centre"] + TRUNCATION_SIGMAS * _sig_r
+    params["fit_truncated"] = (
+        (_lo < params["window_v_min"]) | (_hi > params["window_v_max"])
+    ).fillna(False)
     # How much of the modelled peak fell outside the window, as a fraction of
     # its analytic area. This is the number to quote when an area is a lower
     # bound — "truncated" alone does not say whether it matters.
@@ -1120,30 +1278,35 @@ def parameters_frame(
     #
     # with ^- clipped at or below zero and ^+ at or above it, which reduces to
     # the symmetric expression when s_l == s_r.
-    _z_lo = ((P["window_v_min"] - P["centre"]) / _sig_l).astype(float)
-    _z_hi = ((P["window_v_max"] - P["centre"]) / _sig_r).astype(float)
+    _z_lo = ((params["window_v_min"] - params["centre"]) / _sig_l).astype(float)
+    _z_hi = ((params["window_v_max"] - params["centre"]) / _sig_r).astype(float)
     # The same two edges expressed in the OTHER flank's width, needed where an
     # edge falls on the far side of the centre from the flank it belongs to.
-    _z_lo_r = ((P["window_v_min"] - P["centre"]) / _sig_r).astype(float)
-    _z_hi_l = ((P["window_v_max"] - P["centre"]) / _sig_l).astype(float)
-    _phi = lambda z: 0.5 * (1.0 + erf(z / np.sqrt(2.0)))
+    _z_lo_r = ((params["window_v_min"] - params["centre"]) / _sig_r).astype(float)
+    _z_hi_l = ((params["window_v_max"] - params["centre"]) / _sig_l).astype(float)
     _w = (_sig_l + _sig_r).replace(0.0, np.nan)
-    _below = _sig_l * (_phi(np.minimum(_z_hi_l, 0.0)) - _phi(np.minimum(_z_lo, 0.0)))
-    _above = _sig_r * (_phi(np.maximum(_z_hi, 0.0)) - _phi(np.maximum(_z_lo_r, 0.0)))
+    _below = _sig_l * (
+        _normal_cdf(np.minimum(_z_hi_l, 0.0)) - _normal_cdf(np.minimum(_z_lo, 0.0))
+    )
+    _above = _sig_r * (
+        _normal_cdf(np.maximum(_z_hi, 0.0)) - _normal_cdf(np.maximum(_z_lo_r, 0.0))
+    )
     _inside = (2.0 / _w) * (_below + _above)
-    P["area_outside_window_frac"] = (1.0 - _inside).clip(lower=0.0, upper=1.0)
-    P["area_is_lower_bound"] = P["fit_truncated"]
-    P["centre_stderr_ratio"] = P["centre_stderr"] / P["sigma"].abs()
-    P["centre_poorly_determined"] = (
-        P["centre_stderr_ratio"] > TRUNCATION_CENTRE_STDERR_RATIO
+    params["area_outside_window_frac"] = (1.0 - _inside).clip(lower=0.0, upper=1.0)
+    params["area_is_lower_bound"] = params["fit_truncated"]
+    params["centre_stderr_ratio"] = params["centre_stderr"] / params["sigma"].abs()
+    params["centre_poorly_determined"] = (
+        params["centre_stderr_ratio"] > TRUNCATION_CENTRE_STDERR_RATIO
     ).fillna(False)
 
-    P["reliable"] = _flag_reliable_peaks(P, sigma_max_mV=sigma_max_mV).to_numpy()
+    params["reliable"] = _flag_reliable_peaks(
+        params, sigma_max_mV=sigma_max_mV
+    ).to_numpy()
     # A component that was never DETECTED in the cycle it is reported for is
     # kept in the table and tracked, but is not evidence: it is excluded from
     # every headline trend by the one flag those trends already read. See
     # `detect.INFER_MISSING_SEEDS`.
-    P["reliable"] = P["reliable"] & ~P["is_inferred"].fillna(False)
+    params["reliable"] = params["reliable"] & ~params["is_inferred"].fillna(False)
 
     # A COMPONENT OF A HALF-CYCLE THAT PASSED MORE CHARGE THAN THE MATERIAL
     # CAN HOLD IS NOT EVIDENCE EITHER.
@@ -1172,8 +1335,8 @@ def parameters_frame(
     # NOTHING IS DELETED, exactly as for `is_inferred`: the components stay in
     # the table, stay tracked, and stay in every figure. They are marked, and
     # the one flag the headline trends read excludes them.
-    P["half_cycle_anomalous"] = _anomalous_half_cycles(P, integrity)
-    P["reliable"] = P["reliable"] & ~P["half_cycle_anomalous"]
+    params["half_cycle_anomalous"] = _anomalous_half_cycles(params, integrity)
+    params["reliable"] = params["reliable"] & ~params["half_cycle_anomalous"]
     # THE CONVERGENCE GATE IS GONE. It was added here by the reporting audit
     # on an argument that was right — do not quote numbers from a fit that did
     # not work — applied to a quantity that could not carry it. `converged` is
@@ -1189,49 +1352,45 @@ def parameters_frame(
     # counts as a measurement.
 
     # Is the AREA determined? Flagged, not enforced — see the constant.
-    _se = (
-        pd.to_numeric(P.get("amplitude_stderr"), errors="coerce")
-        if "amplitude_stderr" in P
-        else pd.Series(np.nan, index=P.index)
-    )
-    _ar = pd.to_numeric(P.get("amplitude_area"), errors="coerce").abs()
+    _se = pd.to_numeric(params["amplitude_stderr"], errors="coerce")
+    _ar = pd.to_numeric(params["amplitude_area"], errors="coerce").abs()
     with np.errstate(divide="ignore", invalid="ignore"):
         _ratio = _se / _ar.where(_ar > 0)
-    P["area_stderr_ratio"] = _ratio
+    params["area_stderr_ratio"] = _ratio
     # A MISSING standard error is not a small one. lmfit leaves it None when
     # the covariance could not be estimated, which is the plainest statement
     # available that the data did not determine this parameter.
-    P["area_stderr_missing"] = _se.isna() & _ar.notna()
-    P["area_poorly_determined"] = (_ratio > AREA_STDERR_RATIO_MAX).fillna(False) | P[
-        "area_stderr_missing"
-    ]
+    params["area_stderr_missing"] = _se.isna() & _ar.notna()
+    params["area_poorly_determined"] = (_ratio > AREA_STDERR_RATIO_MAX).fillna(
+        False
+    ) | params["area_stderr_missing"]
     if ENFORCE_AREA_DETERMINACY:
-        P["reliable"] = P["reliable"] & ~P["area_poorly_determined"]
+        params["reliable"] = params["reliable"] & ~params["area_poorly_determined"]
     # BOTH PLACES OR NEITHER. `track_peaks` builds its own table and recomputes
     # `reliable` from scratch, so a demotion applied only here reaches the
     # parameter CSV and nothing else — the trap this module's own
     # SIGMA_BOUND_PROXIMITY note warns about, walked into twice already. The
     # matching clause is in `_reliable`.
-    if ENFORCE_AREA_COMPLETENESS and "area_outside_window_frac" in P:
-        P["reliable"] = P["reliable"] & ~(
-            P["area_is_lower_bound"].fillna(False).astype(bool)
+    if ENFORCE_AREA_COMPLETENESS and "area_outside_window_frac" in params:
+        params["reliable"] = params["reliable"] & ~(
+            params["area_is_lower_bound"].fillna(False).astype(bool)
             & (
-                pd.to_numeric(P["area_outside_window_frac"], errors="coerce")
+                pd.to_numeric(params["area_outside_window_frac"], errors="coerce")
                 > AREA_LOWER_BOUND_REPORTABLE
             ).fillna(False)
         )
     # A band that has run to its width ceiling is a pedestal, not a
     # composition window — the same failure as a component at its sigma
     # bound, and demoted the same way.
-    if "band_at_width_bound" in P:
-        P["reliable"] = P["reliable"] & ~(
-            P["band_at_width_bound"].fillna(False).astype(bool)
+    if "band_at_width_bound" in params:
+        params["reliable"] = params["reliable"] & ~(
+            params["band_at_width_bound"].fillna(False).astype(bool)
         )
-    P["too_narrow"] = False
-    P["area_collapsed"] = False
-    base = P["reliable"]
+    params["too_narrow"] = False
+    params["area_collapsed"] = False
+    base = params["reliable"]
     if int(base.sum()) >= 20:
-        typ_s = P.loc[base, "sigma"].median()
+        typ_s = params.loc[base, "sigma"].median()
         # `width_floor_factor` is the MULTIPLE below the median width that
         # counts as narrow, so 4.0 means "narrower than a quarter of the
         # median" — the same test the fallback below always applied. The
@@ -1241,12 +1400,12 @@ def parameters_frame(
         # Both branches now flag only; enforcement is a separate decision.
         _wf = width_floor_factor if width_floor_factor > 0 else 4.0
         if np.isfinite(typ_s):
-            P["too_narrow"] = base & (P["sigma"] * _wf < typ_s)
-        typ_a = P.loc[base, "amplitude_area"].median()
+            params["too_narrow"] = base & (params["sigma"] * _wf < typ_s)
+        typ_a = params.loc[base, "amplitude_area"].median()
         if np.isfinite(typ_a) and min_area_fraction > 0:
-            collapsed = P["amplitude_area"].abs() < typ_a * min_area_fraction
-            P["area_collapsed"] = base & collapsed
-            P["reliable"] = P["reliable"] & ~collapsed
+            collapsed = params["amplitude_area"].abs() < typ_a * min_area_fraction
+            params["area_collapsed"] = base & collapsed
+            params["reliable"] = params["reliable"] & ~collapsed
     # --- two statements about the MEASUREMENT, not about the peak ---------
     #
     # `_flag_reliable_peaks` tests only the UPPER sigma bound, and its
@@ -1264,24 +1423,24 @@ def parameters_frame(
     # floor in the discharge direction and the HIGH-voltage flank does on the
     # charge direction. 44 of 61 components had a flank on the floor and 26
     # were flagged; the 19 charge cases were silent. Item 32.
-    P["at_sigma_floor"] = False
-    if "sigma_min_fitted" in P:
-        _floor = pd.to_numeric(P["sigma_min_fitted"], errors="coerce")
+    params["at_sigma_floor"] = False
+    if "sigma_min_fitted" in params:
+        _floor = pd.to_numeric(params["sigma_min_fitted"], errors="coerce")
         _lo = (
-            pd.to_numeric(P["sigma"], errors="coerce")
+            pd.to_numeric(params["sigma"], errors="coerce")
             <= _floor * (1.0 + SIGMA_BOUND_PROXIMITY)
         ).fillna(False)
-        _hi = pd.Series(False, index=P.index)
-        if "sigma_r" in P:
+        _hi = pd.Series(False, index=params.index)
+        if "sigma_r" in params:
             _hi = (
-                pd.to_numeric(P["sigma_r"], errors="coerce")
+                pd.to_numeric(params["sigma_r"], errors="coerce")
                 <= _floor * (1.0 + SIGMA_BOUND_PROXIMITY)
             ).fillna(False)
-        P["at_sigma_floor"] = _lo | _hi
+        params["at_sigma_floor"] = _lo | _hi
         # ...and WHICH flank, because they mean different things: the low side
         # on the floor is a leading edge steeper than the sampling, the high
         # side is a trailing edge.
-        P["sigma_floor_side"] = np.where(
+        params["sigma_floor_side"] = np.where(
             _lo & _hi, "both", np.where(_lo, "low", np.where(_hi, "high", ""))
         )
     # ITEM 36. A component at its UPPER width bound is acting as baseline and
@@ -1296,48 +1455,48 @@ def parameters_frame(
     # lineshape was symmetric; with a split one it goes silent on exactly the
     # components this flag exists to catch. NNM's terminal component reaches
     # the ceiling on its HIGH flank, which is the flank that was not tested.
-    P["at_sigma_max"] = False
-    P["sigma_max_side"] = ""
-    if "sigma_max_fitted" in P:
-        _ceil = pd.to_numeric(P["sigma_max_fitted"], errors="coerce")
+    params["at_sigma_max"] = False
+    params["sigma_max_side"] = ""
+    if "sigma_max_fitted" in params:
+        _ceil = pd.to_numeric(params["sigma_max_fitted"], errors="coerce")
         _clo = (
-            pd.to_numeric(P["sigma"], errors="coerce")
+            pd.to_numeric(params["sigma"], errors="coerce")
             >= _ceil * SIGMA_BOUND_PROXIMITY_COMPLEMENT
         ).fillna(False)
-        _chi = pd.Series(False, index=P.index)
-        if "sigma_r" in P:
+        _chi = pd.Series(False, index=params.index)
+        if "sigma_r" in params:
             _chi = (
-                pd.to_numeric(P["sigma_r"], errors="coerce")
+                pd.to_numeric(params["sigma_r"], errors="coerce")
                 >= _ceil * SIGMA_BOUND_PROXIMITY_COMPLEMENT
             ).fillna(False)
-        P["at_sigma_max"] = _clo | _chi
+        params["at_sigma_max"] = _clo | _chi
         # WHICH flank, on the same reasoning as `sigma_floor_side`: the high
         # side at the ceiling is a trailing edge the window did not contain,
         # the low side is a leading one.
-        P["sigma_max_side"] = np.where(
+        params["sigma_max_side"] = np.where(
             _clo & _chi, "both", np.where(_clo, "low", np.where(_chi, "high", ""))
         )
     # And the width that no sampling could have measured. LTO cell C's
     # discharge peak is 2.6 mV wide sampled at 1 mV — three points across the
     # full width at half maximum.
-    P["width_undersampled"] = False
-    if "sample_mV" in P and "fwhm" in P:
-        _samp = pd.to_numeric(P["sample_mV"], errors="coerce") / 1000.0
-        P["width_undersampled"] = (
-            pd.to_numeric(P["fwhm"], errors="coerce") < _samp * WIDTH_MIN_SAMPLES
+    params["width_undersampled"] = False
+    if "sample_mV" in params and "fwhm" in params:
+        _samp = pd.to_numeric(params["sample_mV"], errors="coerce") / 1000.0
+        params["width_undersampled"] = (
+            pd.to_numeric(params["fwhm"], errors="coerce") < _samp * WIDTH_MIN_SAMPLES
         ).fillna(False)
 
     # ...and the per-half-cycle test, which runs whatever the above decided.
     # See EMPTY_COMPONENT_FRACTION.
-    P["area_empty"] = False
-    if EMPTY_COMPONENT_FRACTION > 0 and {"cycle", "step"} <= set(P.columns):
-        _biggest = P.groupby(["cycle", "step"])["amplitude_area"].transform(
+    params["area_empty"] = False
+    if EMPTY_COMPONENT_FRACTION > 0 and {"cycle", "step"} <= set(params.columns):
+        _biggest = params.groupby(["cycle", "step"])["amplitude_area"].transform(
             lambda a: a.abs().max()
         )
-        _empty = P["amplitude_area"].abs() < _biggest * EMPTY_COMPONENT_FRACTION
+        _empty = params["amplitude_area"].abs() < _biggest * EMPTY_COMPONENT_FRACTION
         _empty = _empty.fillna(False) & np.isfinite(_biggest) & (_biggest > 0)
-        P["area_empty"] = _empty
-        P["reliable"] = P["reliable"] & ~_empty
+        params["area_empty"] = _empty
+        params["reliable"] = params["reliable"] & ~_empty
 
     # --- WHY a component is not reliable, and a separate axis for whether
     # --- its area is determined at all.
@@ -1369,15 +1528,31 @@ def parameters_frame(
     #
     # So: `reliable` keeps EXACTLY its present value — this changes what the
     # tool says, not what it does — and two new columns say what it means.
-    _reason = pd.Series("ok", index=P.index, dtype=object)
-    _B = lambda c: (
-        P[c].fillna(False).astype(bool) if c in P else pd.Series(False, index=P.index)
-    )
+    _reason = pd.Series("ok", index=params.index, dtype=object)
+
+    def _marked(column: str) -> pd.Series:
+        """
+        Read a flag column, all False where it is absent.
+
+        Parameters
+        ----------
+        column : str
+            The flag.
+
+        Returns
+        -------
+        pd.Series
+            The flag as bool, a missing value read as unset.
+        """
+        if column in params:
+            return params[column].fillna(False).astype(bool)
+        return pd.Series(False, index=params.index)
+
     # Named here rather than in the ladder so the threshold has one home and
     # the report can quote the same number. Flag only: this does not demote
     # anything, it says why something already demoted is not usable.
-    P["area_mostly_outside_window"] = _B("area_is_lower_bound") & (
-        pd.to_numeric(P.get("area_outside_window_frac"), errors="coerce")
+    params["area_mostly_outside_window"] = _marked("area_is_lower_bound") & (
+        pd.to_numeric(params["area_outside_window_frac"], errors="coerce")
         > AREA_LOWER_BOUND_REPORTABLE
     ).fillna(False)
     # Most specific first: a component that was never detected here is not a
@@ -1410,23 +1585,26 @@ def parameters_frame(
         ),
         ("at_sigma_max", "width at its ceiling"),
     ):
-        _reason = _reason.mask((_reason == "ok") & _B(_flag) & ~P["reliable"], _word)
+        _reason = _reason.mask(
+            (_reason == "ok") & _marked(_flag) & ~params["reliable"], _word
+        )
     _reason = _reason.mask(
-        (_reason == "ok") & ~P["reliable"], "width at its ceiling or area not finite"
+        (_reason == "ok") & ~params["reliable"],
+        "width at its ceiling or area not finite",
     )
-    _reason = _reason.mask(P["reliable"], "ok")
-    P["reliability_reason"] = _reason
+    _reason = _reason.mask(params["reliable"], "ok")
+    params["reliability_reason"] = _reason
     # Orthogonal to `reliable`, and printed beside it rather than folded in.
-    P["area_determinacy"] = np.where(
-        _B("area_stderr_missing"),
+    params["area_determinacy"] = np.where(
+        _marked("area_stderr_missing"),
         "not estimated",
         np.where(
-            (P["area_stderr_ratio"] > AREA_STDERR_RATIO_MAX).fillna(False),
+            (params["area_stderr_ratio"] > AREA_STDERR_RATIO_MAX).fillna(False),
             "imprecise",
             "determined",
         ),
     )
-    return P
+    return params
 
 
 # =============================================================================
@@ -1435,26 +1613,55 @@ def parameters_frame(
 
 
 @dataclass
-class Tracking:
-    """Peak histories for one dataset, and what became of each peak."""
+class Tracking:  # pylint: disable=too-many-instance-attributes
+    """
+    Peak histories for one dataset, and what became of each peak.
+
+    Attributes
+    ----------
+    name : str
+        The dataset.
+    tracked_df : pd.DataFrame
+        The component table with each component's ``tracked_peak_id``.
+    summary : dict[str, dict[str, Any]]
+        One entry per tracked peak, keyed ``"{step}_peak{id}"``: its reference voltage, tracking rate, drift,
+        retention and flags.
+    reference_peaks : dict[str, pd.DataFrame]
+        The reference cycle's peaks per step.
+    reference_cycle : int
+        The cycle tracked against.
+    ghost_peaks : set[tuple[str, int]]
+        ``(step, id)`` of peaks whose reference area is about zero, so retention is not reported.
+    tolerance_mV : float
+        The matching window.
+    capacity_retention_pct : float
+        The cell's own discharge-capacity retention, once ``flag_area_growth`` has been given it. NaN until then, and
+        NaN is not 100%.
+    integral_fidelity : dict[str, float]
+        Median ``quality.integral_fidelity`` per step, once ``flag_low_fidelity`` has been given it. See
+        ``INTEGRAL_FIDELITY_FLOOR``.
+    """
 
     name: str
     tracked_df: pd.DataFrame = field(default_factory=pd.DataFrame)
-    summary: dict = field(default_factory=dict)
-    reference_peaks: dict = field(default_factory=dict)
+    summary: dict[str, dict[str, Any]] = field(default_factory=dict)
+    reference_peaks: dict[str, pd.DataFrame] = field(default_factory=dict)
     reference_cycle: int = 0
-    ghost_peaks: set = field(default_factory=set)
-    tolerance_mV: float = TRACKING_TOLERANCE_MV
-    # The cell's own discharge-capacity retention, once `flag_area_growth` has
-    # been given it. NaN until then, and NaN is not 100%.
+    ghost_peaks: set[tuple[str, int]] = field(default_factory=set)
+    tolerance_mV: float = TRACKING_TOLERANCE_MV  # pylint: disable=invalid-name
     capacity_retention_pct: float = float("nan")
-    # Median `quality.integral_fidelity` per step, once `flag_low_fidelity`
-    # has been given it. See INTEGRAL_FIDELITY_FLOOR.
-    integral_fidelity: dict = field(default_factory=dict)
+    integral_fidelity: dict[str, float] = field(default_factory=dict)
 
     @property
-    def cell_discontinuity(self):
-        """Primary, non-ghost peaks that failed after being established."""
+    def cell_discontinuity(self) -> int:
+        """
+        Count the primary, non-ghost peaks that failed after being established.
+
+        Returns
+        -------
+        int
+            How many.
+        """
         return sum(
             1
             for s in self.summary.values()
@@ -1464,7 +1671,15 @@ class Tracking:
         )
 
     @property
-    def transient_losses(self):
+    def transient_losses(self) -> int:
+        """
+        Count the primary, non-ghost peaks with a discontinuity that is not a failure (never established).
+
+        Returns
+        -------
+        int
+            How many.
+        """
         return sum(
             1
             for s in self.summary.values()
@@ -1474,25 +1689,35 @@ class Tracking:
             and not s["discontinuity_is_failure"]
         )
 
-    def summary_text(self):
-        L = [
+    def summary_text(self) -> str:  # pylint: disable=too-many-branches
+        """
+        Describe the tracking: its reference, any caution, and a line per peak.
+
+        Returns
+        -------
+        str
+            The text, one line per row.
+        """
+        lines = [
             entry(
                 "tracking against",
                 f"cycle {self.reference_cycle}",
-                f"±{self.tolerance_mV:.0f} mV per cycle, position carried forward"
-                if TRACK_AGAINST_PREVIOUS_CYCLE
-                else f"±{self.tolerance_mV:.0f} mV of the reference",
+                (
+                    f"±{self.tolerance_mV:.0f} mV per cycle, position carried forward"
+                    if TRACK_AGAINST_PREVIOUS_CYCLE
+                    else f"±{self.tolerance_mV:.0f} mV of the reference"
+                ),
             )
         ]
         if self.ghost_peaks:
-            L.append(
+            lines.append(
                 "  ghost peaks (reference area ~ 0, retention not "
                 "reported): "
                 + ", ".join(f"{s} peak {p}" for s, p in sorted(self.ghost_peaks))
             )
         _far = [s for s in self.summary.values() if s.get("drift_exceeds_tolerance")]
         if _far:
-            L.append(
+            lines.append(
                 verdict(
                     "caution",
                     f"{len(_far)} peak(s) jumped further "
@@ -1500,7 +1725,7 @@ class Tracking:
                     f"±{self.tolerance_mV:.0f} mV matching window",
                 )
             )
-            L.append(
+            lines.append(
                 bullet(
                     "A feature does not move that far between "
                     "consecutive cycles, so on either side of that "
@@ -1512,7 +1737,7 @@ class Tracking:
             )
         for _st, _f in sorted(self.integral_fidelity.items()):
             if _f < INTEGRAL_FIDELITY_FLOOR:
-                L.append(
+                lines.append(
                     f"  *** {_st}: the dQ/dV curve accounts for only "
                     f"{100 * _f:.0f}% of the delivered capacity. Peak "
                     f"AREAS on this step are not capacities and their "
@@ -1520,7 +1745,7 @@ class Tracking:
                     f"drift are unaffected. ***"
                 )
             elif _f > INTEGRAL_FIDELITY_CEILING:
-                L.append(
+                lines.append(
                     f"  *** {_st}: the dQ/dV curve carries "
                     f"{100 * _f:.0f}% of the delivered capacity — more "
                     f"charge than the cell passed. Peak AREAS on this "
@@ -1529,12 +1754,12 @@ class Tracking:
                 )
         if np.isfinite(self.capacity_retention_pct):
             _bound = self.capacity_retention_pct + AREA_GROWTH_HEADROOM_PCT
-            L.append(
+            lines.append(
                 f"  capacity retention "
                 f"{self.capacity_retention_pct:.0f}% — a peak above "
                 f"{_bound:.0f}% area retention is flagged, not deleted"
             )
-        L.append(
+        lines.append(
             f"  {'step':<10}{'ref V':>8}{'tracked':>9}{'rate':>7}"
             f"{'drift':>10}{'retention':>11}  note"
         )
@@ -1584,72 +1809,126 @@ class Tracking:
                 if not np.isfinite(s["area_retention_pct"])
                 else f"{s['area_retention_pct']:6.0f}%"
             )
-            L.append(
+            lines.append(
                 f"  {s['step']:<10}{s['reference_voltage']:>8.3f}"
                 f"{s['tracked']:>9}{s['tracking_rate']:>7.0%}"
                 f"{drift:>8} mV{ret:>11}  {'; '.join(note)}"
             )
-        return "\n".join(L)
+        return "\n".join(lines)
 
 
-def _assign_components(
-    params_df,
-    ref_list,
-    step_cycles,
-    step,
-    tolerance_V,
-    reference_cycle=None,
-    chain=None,
-):
+def _claim(
+    centres: np.ndarray,
+    expected: Sequence[tuple[int, float]],
+    free: Sequence[int],
+    tolerance_v: float,
+) -> list[tuple[int, int]]:
     """
-    One-to-one assignment of fitted components to reference peaks, per cycle.
+    Assign components to peaks one-to-one, minimising the total distance, within the window.
 
-    Ported from 1.8.7 Module 5. Each component is claimed once, by optimal
-    assignment, with PRIMARIES matched before shoulders — so when a primary and
-    its shoulder merge into one component it is the shoulder that is recorded
-    as disappeared, and the primary's centre history stays continuous. The
-    earlier per-peak nearest-neighbour scheme let two reference ids take the
-    same component and orphan a real one.
+    Parameters
+    ----------
+    centres : np.ndarray
+        Every fitted centre in the half-cycle.
+    expected : Sequence[tuple[int, float]]
+        ``(reference id, expected centre)`` of the peaks to match.
+    free : Sequence[int]
+        Indices into ``centres`` not yet claimed.
+    tolerance_v : float
+        The furthest a component may be from its peak, in volts.
 
-    WHAT THE WINDOW IS MEASURED FROM (1.9.0.23)
-    -------------------------------------------
-    Until now every cycle was matched against the REFERENCE CYCLE's fitted
-    positions, so `tolerance_V` was a LIFETIME allowance: a peak drifting
-    2 mV/cycle used it up in forty cycles and was then matched to whichever
-    component was nearest, which on a crowded curve is a different peak. That
-    made the tolerance a ceiling on the drift the tracker could measure —
-    which is the one quantity ICA is usually read for.
+    Returns
+    -------
+    list[tuple[int, int]]
+        ``(reference id, index into centres)`` of each match.
+    """
+    unmatched = 1.0e6
+    cost = np.full((len(expected), len(free)), unmatched)
+    for i, (_rid, centre) in enumerate(expected):
+        for j, ci in enumerate(free):
+            distance = abs(centres[ci] - centre)
+            if distance <= tolerance_v:
+                cost[i, j] = distance
+    rows, cols = linear_sum_assignment(cost)
+    return [
+        (expected[int(i)][0], free[int(j)])
+        for i, j in zip(rows, cols, strict=True)
+        if cost[i, j] < unmatched
+    ]
 
-    The expectation now MOVES WITH THE PEAK: each reference id carries a
-    running centre, initialised to its reference-cycle position and updated to
-    the fitted centre every time it is matched. `tolerance_V` becomes a
-    PER-CYCLE step limit — how far a feature may move between consecutive
-    cycles and still be the same feature — which is what the number was always
-    a sensible size for, and the lifetime drift is then unbounded.
+
+def _assign_components(  # pylint: disable=too-many-arguments
+    params_df: pd.DataFrame,
+    ref_list: Sequence[tuple[int, float, bool]],
+    step_cycles: Iterable[int],
+    step: str,
+    tolerance_v: float,
+    reference_cycle: int | None = None,
+    chain: bool | None = None,
+) -> dict[tuple[int, int], int]:
+    """
+    Assign fitted components to reference peaks one-to-one, per cycle.
+
+    Ported from 1.8.7 Module 5. Each component is claimed once, by optimal assignment, with PRIMARIES matched before
+    shoulders — so when a primary and its shoulder merge into one component it is the shoulder that is recorded as
+    disappeared, and the primary's centre history stays continuous. The earlier per-peak nearest-neighbour scheme let
+    two reference ids take the same component and orphan a real one.
+
+    Parameters
+    ----------
+    params_df : pd.DataFrame
+        The component table, with ``cycle``, ``step`` and ``centre``.
+    ref_list : Sequence[tuple[int, float, bool]]
+        ``(reference id, reference voltage, is shoulder)`` per reference peak.
+    step_cycles : Iterable[int]
+        The cycles to match, in order.
+    step : str
+        The step.
+    tolerance_v : float
+        The window, in volts: per cycle when chaining, from the reference otherwise.
+    reference_cycle : int | None
+        The cycle the expectations start from; chaining runs from the first cycle when None.
+    chain : bool | None
+        Whether the expectation moves with the peak; ``TRACK_AGAINST_PREVIOUS_CYCLE`` when None.
+
+    Returns
+    -------
+    dict[tuple[int, int], int]
+        ``(cycle, reference id)`` to the component's position among that cycle's components for the step.
+
+    Notes
+    -----
+    **What the window is measured from (1.9.0.23).** Until then every cycle was matched against the REFERENCE CYCLE's
+    fitted positions, so ``tolerance_v`` was a LIFETIME allowance: a peak drifting 2 mV/cycle used it up in forty
+    cycles and was then matched to whichever component was nearest, which on a crowded curve is a different peak. That
+    made the tolerance a ceiling on the drift the tracker could measure — which is the one quantity ICA is usually read
+    for.
+
+    The expectation now MOVES WITH THE PEAK: each reference id carries a running centre, initialised to its
+    reference-cycle position and updated to the fitted centre every time it is matched. ``tolerance_v`` becomes a
+    PER-CYCLE step limit — how far a feature may move between consecutive cycles and still be the same feature — which
+    is what the number was always a sensible size for, and the lifetime drift is then unbounded.
 
     Two properties this has to keep, and does:
 
-    * A peak that is MISSING for some cycles keeps its last matched position
-      as the expectation rather than reverting to the reference. Reverting
-      would make a gap into a jump and, on the far side of a long gap, hand
-      the peak to a neighbour.
-    * Matching walks OUTWARD FROM THE REFERENCE CYCLE in both directions,
-      never from cycle 1. The reference is the measured end of formation, and
-      the cycles before it are where the curve moves fastest; chaining
-      forwards from cycle 1 would arrive at the reference having already
-      wandered, and the reference cycle is the one position we are certain of.
+    * A peak that is MISSING for some cycles keeps its last matched position as the expectation rather than reverting
+      to the reference. Reverting would make a gap into a jump and, on the far side of a long gap, hand the peak to a
+      neighbour.
+    * Matching walks OUTWARD FROM THE REFERENCE CYCLE in both directions, never from cycle 1. The reference is the
+      measured end of formation, and the cycles before it are where the curve moves fastest; chaining forwards from
+      cycle 1 would arrive at the reference having already wandered, and the reference cycle is the one position we
+      are certain of.
 
-    The cost of chaining is that an error made in one cycle is inherited by
-    the next. That is bounded here by the per-cycle window and reported: a
-    single-cycle step larger than the window is a discontinuity, is counted as
-    one, and the summary says so.
+    The cost of chaining is that an error made in one cycle is inherited by the next. That is bounded here by the
+    per-cycle window and reported: a single-cycle step larger than the window is a discontinuity, is counted as one,
+    and the summary says so.
 
-    `chain=False` restores the fixed-reference behaviour, which is how the
-    two are compared on the synthetic ground truth.
+    ``chain=False`` restores the fixed-reference behaviour, which is how the two are compared on the synthetic ground
+    truth.
     """
     if chain is None:
         chain = TRACK_AGAINST_PREVIOUS_CYCLE
-    assignment = {}
+    assignment: dict[tuple[int, int], int] = {}
 
     ordered = list(step_cycles)
     if chain and reference_cycle is not None and ordered:
@@ -1662,16 +1941,16 @@ def _assign_components(
     else:
         passes = [ordered]
 
-    for _pass in passes:
+    for cycles in passes:
         # The running expectation. Fixed for the whole pass when chaining is
         # off, which reproduces the pre-1.9.0.23 assignment exactly.
         expect = {rid: rv for rid, rv, _sh in ref_list}
-        for cyc in _pass:
+        for cyc in cycles:
             cps = params_df[(params_df["cycle"] == cyc) & (params_df["step"] == step)]
             if cps.empty:
                 continue
-            centres = cps["centre"].values
-            used = set()
+            centres = cps["centre"].to_numpy()
+            used: set[int] = set()
             for shoulder_pass in (False, True):
                 ids = [
                     (rid, expect[rid])
@@ -1681,23 +1960,13 @@ def _assign_components(
                 free = [ci for ci in range(len(centres)) if ci not in used]
                 if not ids or not free:
                     continue
-                BIG = 1e6
-                cost = np.full((len(ids), len(free)), BIG)
-                for i, (_rid, rv) in enumerate(ids):
-                    for j, ci in enumerate(free):
-                        d = abs(centres[ci] - rv)
-                        if d <= tolerance_V:
-                            cost[i, j] = d
-                ri, cj = linear_sum_assignment(cost)
-                for i, j in zip(ri, cj):
-                    if cost[i, j] >= BIG:
-                        continue
-                    assignment[(cyc, ids[i][0])] = free[j]
-                    used.add(free[j])
+                for rid, ci in _claim(centres, ids, free, tolerance_v):
+                    assignment[(cyc, rid)] = ci
+                    used.add(ci)
                     if chain:
                         # Carry the position forward. An unmatched id keeps
                         # the expectation it already had.
-                        expect[ids[i][0]] = float(centres[free[j]])
+                        expect[rid] = float(centres[ci])
     return assignment
 
 
@@ -1793,16 +2062,27 @@ INTEGRAL_FIDELITY_CEILING = 1.20
 # text now says which.
 
 
-def cycle_column(t, wanted):
-    """Find a cycling-table column by bare name, then by cell-prefixed name.
-
-    The per-cell table uses the bare name (`Discharge_mAh_g`); the combined
-    export prefixes it with the cell id. A COMBINED table carrying more than
-    one cell returns None rather than the first match, because taking the
-    first would put cell A's capacities in cell C's report.
+def cycle_column(t: pd.DataFrame | None, wanted: Iterable[str]) -> str | None:
     """
-    if t is None or getattr(t, "empty", True):
+    Find a cycling-table column by bare name, then by cell-prefixed name.
+
+    Parameters
+    ----------
+    t : pd.DataFrame | None
+        A cycling table. The per-cell table uses the bare name (``Discharge_mAh_g``); the combined export prefixes it
+        with the cell id.
+    wanted : Iterable[str]
+        Acceptable names, most preferred first.
+
+    Returns
+    -------
+    str | None
+        The column; None when there is no table, no match, or a COMBINED table carrying more than one cell matches,
+        because taking the first would put cell A's capacities in cell C's report.
+    """
+    if t is None or t.empty:
         return None
+    wanted = tuple(wanted)
     for w in wanted:
         if w in t.columns:
             return w
@@ -1815,17 +2095,30 @@ def cycle_column(t, wanted):
     return None
 
 
-def capacity_retention_pct(cycle_table, reference_cycle=None):
+def capacity_retention_pct(
+    cycle_table: pd.DataFrame | None, reference_cycle: int | None = None
+) -> float:
     """
-    Delivered discharge capacity at the end as a percentage of the reference.
+    Express the delivered discharge capacity at the end as a percentage of the reference.
 
-    Both ends are a median of up to three cycles, matching how `track_peaks`
-    measures a peak's area retention — the two numbers are only comparable if
-    they are computed the same way. Incomplete cycles are excluded. Returns
-    NaN when the table cannot answer, which is not the same as 100%.
+    Both ends are a median of up to three cycles, matching how ``track_peaks`` measures a peak's area retention — the
+    two numbers are only comparable if they are computed the same way.
+
+    Parameters
+    ----------
+    cycle_table : pd.DataFrame | None
+        A cycling table with ``Cycle``, a discharge capacity column and optionally ``Incomplete``.
+    reference_cycle : int | None
+        Cycles before it are left out; none are when None.
+
+    Returns
+    -------
+    float
+        The retention, from complete cycles with positive capacity. NaN when the table cannot answer (no table, no
+        capacity column, fewer than two usable cycles), which is not the same as 100%.
     """
     t = cycle_table
-    if t is None or getattr(t, "empty", True) or "Cycle" not in t.columns:
+    if t is None or t.empty or "Cycle" not in t.columns:
         return np.nan
     # FROM THE ION TABLE, not typed out. Three separate tuples listed Li and
     # Na only, so a third working ion would have stopped matching in silence.
@@ -1833,7 +2126,7 @@ def capacity_retention_pct(cycle_table, reference_cycle=None):
     if dcol is None:
         return np.nan
     icol = cycle_column(t, ("Incomplete",))
-    good = t[t[icol] != True] if icol else t
+    good = t[t[icol].ne(True)] if icol else t
     good = good[good["Cycle"].notna()].sort_values("Cycle")
     if reference_cycle is not None:
         good = good[good["Cycle"] >= float(reference_cycle)]
@@ -1847,35 +2140,48 @@ def capacity_retention_pct(cycle_table, reference_cycle=None):
 
 
 def flag_low_fidelity(
-    tracking,
-    fidelity,
+    tracking: Tracking,
+    fidelity: Mapping[tuple[int, str], float] | float | None,
     *,
-    floor=INTEGRAL_FIDELITY_FLOOR,
-    ceiling=INTEGRAL_FIDELITY_CEILING,
-):
+    floor: float = INTEGRAL_FIDELITY_FLOOR,
+    ceiling: float = INTEGRAL_FIDELITY_CEILING,
+) -> list[str]:
     """
-    Mark a dataset's area trends untrustworthy where the dQ/dV curve does not
-    account for the cell's charge. See INTEGRAL_FIDELITY_FLOOR.
+    Mark area trends untrustworthy where the dQ/dV curve does not account for the cell's charge.
 
-    `fidelity` is `{(cycle, step): ratio}` — what `quality.integral_fidelity`
-    returns per half-cycle — or a single float. The test is applied PER STEP,
-    because a half-cycle with a constant-voltage hold and one without behave
-    quite differently and a dataset average would hide it.
+    The test is applied PER STEP, because a half-cycle with a constant-voltage hold and one without behave quite
+    differently and a dataset average would hide it. Nothing is deleted: ``area_retention_trustworthy`` goes False and
+    ``area_withheld_reason`` says why, so a reader of the summary sees the number and the reason for doubting it side
+    by side. See ``INTEGRAL_FIDELITY_FLOOR``.
 
-    Nothing is deleted. `area_retention_trustworthy` goes False and
-    `area_withheld_reason` says why, so a reader of the summary sees the
-    number and the reason for doubting it side by side.
+    Parameters
+    ----------
+    tracking : Tracking
+        Its summary entries gain ``integral_fidelity``, ``area_retention_trustworthy`` and ``area_withheld_reason``,
+        and it records the median per step.
+    fidelity : Mapping[tuple[int, str], float] | float | None
+        ``{(cycle, step): ratio}`` — what ``quality.integral_fidelity`` returns per half-cycle — or a single float for
+        both steps. Non-finite ratios are ignored.
+    floor : float
+        Below this the curve is short of the delivered charge.
+    ceiling : float
+        Above this it carries more charge than the cell passed.
+
+    Returns
+    -------
+    list[str]
+        The summary keys marked untrustworthy.
     """
     if isinstance(fidelity, (int, float)):
         per_step = {"Charge": float(fidelity), "Discharge": float(fidelity)}
     else:
-        acc = {}
+        acc: dict[str, list[float]] = {}
         for (_cyc, step), f in (fidelity or {}).items():
             if np.isfinite(f):
                 acc.setdefault(str(step), []).append(float(f))
         per_step = {k: float(np.median(v)) for k, v in acc.items() if v}
     tracking.integral_fidelity = dict(per_step)
-    marked = []
+    marked: list[str] = []
     for k, sm in tracking.summary.items():
         f = per_step.get(sm.get("step"), np.nan)
         sm["integral_fidelity"] = f
@@ -1906,22 +2212,34 @@ def flag_low_fidelity(
 
 
 def flag_area_growth(
-    tracking, capacity_retention, *, headroom_pct=AREA_GROWTH_HEADROOM_PCT
-):
+    tracking: Tracking,
+    capacity_retention: float,
+    *,
+    headroom_pct: float = AREA_GROWTH_HEADROOM_PCT,
+) -> list[str]:
     """
     Mark tracked peaks whose area grew by more than the cell's capacity allows.
 
-    Writes `area_exceeds_capacity` and `area_growth_excess_pct` into every
-    entry of `tracking.summary` and records the bound on the `Tracking`, so
-    the flag travels with the object rather than being recomputed by whoever
-    prints it. Returns the list of offending keys.
+    Nothing is deleted and no fit is rejected: this is a WARNING that the decomposition in that step is not supported
+    by the cell's own charge balance, and the right response is to look at the fit, not to drop it.
 
-    Nothing is deleted and no fit is rejected: this is a WARNING that the
-    decomposition in that step is not supported by the cell's own charge
-    balance, and the right response is to look at the fit, not to drop it.
+    Parameters
+    ----------
+    tracking : Tracking
+        Every summary entry gains ``area_exceeds_capacity`` and ``area_growth_excess_pct``, and the retention is
+        recorded on it, so the flag travels with the object rather than being recomputed by whoever prints it.
+    capacity_retention : float
+        The cell's discharge-capacity retention, in percent; NaN flags nothing.
+    headroom_pct : float
+        How far above it, in points, a peak's area retention may go. Ghost peaks are never flagged.
+
+    Returns
+    -------
+    list[str]
+        The offending summary keys.
     """
     tracking.capacity_retention_pct = float(capacity_retention)
-    flagged = []
+    flagged: list[str] = []
     if not np.isfinite(capacity_retention):
         for s in tracking.summary.values():
             s["area_exceeds_capacity"] = False
@@ -1939,22 +2257,97 @@ def flag_area_growth(
     return flagged
 
 
-def track_peaks(
-    params_df, detection, *, tolerance_mV=TRACKING_TOLERANCE_MV, verbose=True
-):
+def _component_kinds(tracked: pd.DataFrame | None) -> list[str]:
+    """
+    List the shapes the fit chose for a peak's tracked components.
+
+    Parameters
+    ----------
+    tracked : pd.DataFrame | None
+        The peak's tracked rows.
+
+    Returns
+    -------
+    list[str]
+        Each non-empty ``component_kind``; none without the column.
+    """
+    if tracked is None or "component_kind" not in tracked.columns:
+        return []
+    return [str(k) for k in tracked["component_kind"].dropna().tolist() if k]
+
+
+def _modal_kind(tracked: pd.DataFrame | None) -> str | None:
+    """
+    Name the shape the fit chose most often for a peak.
+
+    Parameters
+    ----------
+    tracked : pd.DataFrame | None
+        The peak's tracked rows.
+
+    Returns
+    -------
+    str | None
+        The most common ``component_kind``; None without any.
+    """
+    kinds = _component_kinds(tracked)
+    if not kinds:
+        return None
+    return max(set(kinds), key=kinds.count)
+
+
+def _kind_is_mixed(tracked: pd.DataFrame | None) -> bool:
+    """
+    Say whether the fit chose more than one shape for a peak.
+
+    Parameters
+    ----------
+    tracked : pd.DataFrame | None
+        The peak's tracked rows.
+
+    Returns
+    -------
+    bool
+        True when its ``component_kind`` varies.
+    """
+    return len(set(_component_kinds(tracked))) > 1
+
+
+def track_peaks(  # pylint: disable=too-many-locals,too-many-statements
+    params_df: pd.DataFrame,
+    detection: Detection,
+    *,
+    tolerance_mV: float = TRACKING_TOLERANCE_MV,  # pylint: disable=invalid-name
+    verbose: bool = True,
+) -> Tracking:
     """
     Match fitted components to the reference peak list, cycle by cycle.
 
-    Drift and retention are measured against the REFERENCE CYCLE, not cycle 1:
-    a peak that behaves differently during formation would otherwise be given
-    an artefactual retention. Peaks whose reference-cycle area is already
-    ~zero — the fitter kept a collapsed component — are ghosts, and retention
-    is not reported for them at all rather than reported as a ratio of two
-    numbers that mean nothing.
+    Drift and retention are measured against the REFERENCE CYCLE, not cycle 1: a peak that behaves differently during
+    formation would otherwise be given an artefactual retention. Peaks whose reference-cycle area is already ~zero —
+    the fitter kept a collapsed component — are ghosts, and retention is not reported for them at all rather than
+    reported as a ratio of two numbers that mean nothing.
+
+    Parameters
+    ----------
+    params_df : pd.DataFrame
+        ``parameters_frame``'s component table.
+    detection : Detection
+        The detection, for its reference cycle, its reference peaks per step and the cycles each step was detected in.
+    tolerance_mV : float
+        The matching window; see ``_assign_components``.
+    verbose : bool
+        Log the summary text.
+
+    Returns
+    -------
+    Tracking
+        One row per reference peak and cycle with its ``status`` (``tracked``, ``disappeared``, ``no_fit`` or
+        ``not_fitted``), the matched component's columns and ``reliable``, and one summary entry per peak.
     """
-    tol_V = tolerance_mV / 1000.0
+    tol_v = tolerance_mV / 1000.0
     ref_cycle = detection.reference_cycle
-    P = params_df
+    params = params_df
     # Inferred components are NOT struck from the table here. They were, on
     # the reasoning that an inferred-and-unreliable component is worthless —
     # but `reliable` is now False for every inferred component by definition,
@@ -1963,9 +2356,8 @@ def track_peaks(
     # keeps them out of the drift and retention numbers, which is where the
     # exclusion belongs.
 
-    nan_params = {
-        c: np.nan
-        for c in (
+    nan_params = dict.fromkeys(
+        (
             "centre",
             "centre_stderr",
             "amplitude_area",
@@ -2070,8 +2462,9 @@ def track_peaks(
             # see its own flag here is a demotion that does nothing.
             "area_is_lower_bound",
             "centre_poorly_determined",
-        )
-    }
+        ),
+        np.nan,
+    )
     rows = []
     for step in ("Charge", "Discharge"):
         ref_peaks = detection.reference_peaks.get(step, pd.DataFrame())
@@ -2083,11 +2476,11 @@ def track_peaks(
             for _, r in ref_peaks.iterrows()
         ]
         assignment = _assign_components(
-            P,
+            params,
             ref_list,
             step_cycles,
             step,
-            tol_V,
+            tol_v,
             reference_cycle=detection.reference_cycle,
         )
 
@@ -2121,7 +2514,7 @@ def track_peaks(
                 "is_truncated": (ref_pk.get("is_truncated", False)),
             }
             for cycle in step_cycles:
-                cp = P[(P["cycle"] == cycle) & (P["step"] == step)]
+                cp = params[(params["cycle"] == cycle) & (params["step"] == step)]
                 base = {
                     "dataset": detection.name,
                     "cycle": cycle,
@@ -2155,35 +2548,48 @@ def track_peaks(
                     }
                 )
 
-    T = pd.DataFrame(rows)
+    tracked = pd.DataFrame(rows)
     tk = Tracking(
         name=detection.name,
-        tracked_df=T,
+        tracked_df=tracked,
         reference_peaks=detection.reference_peaks,
         reference_cycle=ref_cycle,
         tolerance_mV=tolerance_mV,
     )
-    if T.empty:
+    if tracked.empty:
         return tk
 
     # --- reliability of a tracked point ---------------------------------
     # From the fit, per row, with the module constant only as a fallback —
     # see `_flag_reliable_peaks` for why a fixed 200 mV disabled this test on
     # every sharp and moderate profile.
-    if "sigma_max_fitted" in T:
-        _bound = pd.to_numeric(T["sigma_max_fitted"], errors="coerce")
+    if "sigma_max_fitted" in tracked:
+        _bound = pd.to_numeric(tracked["sigma_max_fitted"], errors="coerce")
         sigma_max_by_row = _bound.fillna(FIT_SIGMA_MAX_MV / 1000.0)
     else:
-        sigma_max_by_row = pd.Series(FIT_SIGMA_MAX_MV / 1000.0, index=T.index)
+        sigma_max_by_row = pd.Series(FIT_SIGMA_MAX_MV / 1000.0, index=tracked.index)
     ref_areas, ghosts = {}, set()
-    at_ref = T[(T["cycle"] == ref_cycle) & (T["status"] == "tracked")]
+    at_ref = tracked[(tracked["cycle"] == ref_cycle) & (tracked["status"] == "tracked")]
     for _, r in at_ref.iterrows():
         k = (r["step"], int(r["tracked_peak_id"]))
         ref_areas[k] = r["amplitude_area"]
         if pd.notna(r["amplitude_area"]) and r["amplitude_area"] < GHOST_AREA_THRESHOLD:
             ghosts.add(k)
 
-    def _reliable(row):
+    def _reliable(row: pd.Series) -> bool:  # pylint: disable=too-many-return-statements
+        """
+        Recompute reliability on this table: tracked, detected, in a sound half-cycle, not a ghost, off its bounds.
+
+        Parameters
+        ----------
+        row : pd.Series
+            One tracked row.
+
+        Returns
+        -------
+        bool
+            Whether it counts towards drift and retention.
+        """
         if row["status"] != "tracked":
             return False
         # An inferred component is a seed carried in from a neighbouring
@@ -2262,37 +2668,20 @@ def track_peaks(
         if _sr is not None and pd.notna(_sr) and float(_sr) >= _pin:
             return False
         ra = ref_areas.get(k, np.nan)
-        # ns-rse Ruff SIM103 https://docs.astral.sh/ruff/rules/needless-bool/
-        if (
+        return not (
             pd.notna(ra)
             and ra > 0
             and pd.notna(row["amplitude_area"])
             and row["amplitude_area"] < _AREA_COLLAPSE_FRAC * ra
-        ):
-            return False
-        return True
+        )
 
-    T["reliable"] = T.apply(_reliable, axis=1)
+    tracked["reliable"] = tracked.apply(_reliable, axis=1)
     tk.ghost_peaks = ghosts
 
     # --- per-peak summary ------------------------------------------------
-    def _kinds(ts):
-        if ts is None or "component_kind" not in getattr(ts, "columns", []):
-            return []
-        return [str(k) for k in ts["component_kind"].dropna().tolist() if k]
-
-    def _modal_kind(ts):
-        ks = _kinds(ts)
-        if not ks:
-            return None
-        return max(set(ks), key=ks.count)
-
-    def _kind_is_mixed(ts):
-        return len(set(_kinds(ts))) > 1
-
-    summary = {}
+    summary: dict[str, dict[str, Any]] = {}
     for step in ("Charge", "Discharge"):
-        sdf = T[T["step"] == step]
+        sdf = tracked[tracked["step"] == step]
         if sdf.empty:
             continue
         for tid in sorted(sdf["tracked_peak_id"].unique()):
@@ -2343,8 +2732,12 @@ def track_peaks(
                     # cycles instead overstates the interval by two cycles,
                     # and anyone dividing by it to get mV per cycle inherits
                     # that error.
-                    _vend_cycle = int(np.median(rel.loc[_tail.index, "cycle"].values))
-                    _vstart_cycle = int(np.median(rel.loc[_head.index, "cycle"].values))
+                    _vend_cycle = int(
+                        np.median(rel.loc[_tail.index, "cycle"].to_numpy(dtype=float))
+                    )
+                    _vstart_cycle = int(
+                        np.median(rel.loc[_head.index, "cycle"].to_numpy(dtype=float))
+                    )
                 else:
                     _vend = ts["voltage_shift"].iloc[-1]
                     _vstart = ref_row["voltage_shift"].iloc[0]
@@ -2372,17 +2765,17 @@ def track_peaks(
             # now tracked rather than handed to a neighbour at 80. What still
             # breaks an identity is a single-cycle STEP wider than the
             # matching window, so that is what the flag now tests.
-            _shift_mV = (
+            shift_mv = (
                 pk["voltage_shift"].abs().max() * 1000
                 if "voltage_shift" in pk
                 else np.nan
             )
             n_ev, first_ev, max_step, established = _discontinuity_events(pk)
-            _gate_mV = max_step if TRACK_AGAINST_PREVIOUS_CYCLE else _shift_mV
+            gate_mv = max_step if TRACK_AGAINST_PREVIOUS_CYCLE else shift_mv
             _beyond = bool(
                 FLAG_DRIFT_BEYOND_TOLERANCE
-                and np.isfinite(_gate_mV)
-                and _gate_mV > tolerance_mV
+                and np.isfinite(gate_mv)
+                and gate_mv > tolerance_mV
             )
             summary[f"{step}_peak{tid}"] = {
                 "step": step,
@@ -2398,7 +2791,7 @@ def track_peaks(
                 "never_fitted": bool(n_never and n_never == n_tot),
                 "total_cycles": n_tot,
                 "tracking_rate": (n_trk / n_tot if n_tot else 0.0),
-                "max_shift_mV": _shift_mV,
+                "max_shift_mV": shift_mv,
                 "drift_exceeds_tolerance": _beyond,
                 "voltage_drift_mV": v_drift,
                 "voltage_drift_first_cycle": _vstart_cycle,
@@ -2422,7 +2815,7 @@ def track_peaks(
             }
     tk.summary = summary
     if verbose:
-        print("\n" + tk.summary_text())
+        logger.info(f"[{detection.name}] : peak tracking\n{tk.summary_text()}")
     return tk
 
 
@@ -2433,18 +2826,42 @@ def track_peaks(
 
 @dataclass
 class DeltaV:
-    """Charge/discharge pairing and the polarisation history of each couple."""
+    """
+    Charge/discharge pairing and the polarisation history of each couple.
+
+    Attributes
+    ----------
+    name : str
+        The dataset.
+    pairs : list[tuple[int, int, float, float, bool]]
+        ``(charge id, discharge id, charge voltage, discharge voltage, either is a shoulder)`` per couple, from
+        ``_auto_pair_peaks``.
+    df : pd.DataFrame
+        One row per couple and cycle with both centres and ``delta_v``.
+    changes : dict[str, tuple[float, float, float]]
+        Pair label to ``(net change, start, end)`` of the polarisation |dV|, in mV.
+    windows : dict[str, tuple[float, float, int]]
+        Pair label to ``(first cycle, last cycle, points)`` of the window the change was measured over.
+    """
 
     name: str
-    pairs: list = field(default_factory=list)
+    pairs: list[tuple[int, int, float, float, bool]] = field(default_factory=list)
     df: pd.DataFrame = field(default_factory=pd.DataFrame)
-    changes: dict = field(default_factory=dict)  # label -> (net, v0, v1)
-    windows: dict = field(default_factory=dict)  # label -> (c0, c1, n)
+    changes: dict[str, tuple[float, float, float]] = field(default_factory=dict)
+    windows: dict[str, tuple[float, float, int]] = field(default_factory=dict)
 
-    def summary_text(self):
-        L = [section("  Redox pairs")]
+    def summary_text(self) -> str:
+        """
+        Describe each couple's separation at the reference and its polarisation trend.
+
+        Returns
+        -------
+        str
+            The text, one line per row.
+        """
+        lines = [section("  Redox pairs")]
         if not self.pairs:
-            L.append("    none found within the pairing window")
+            lines.append("    none found within the pairing window")
         for cid, did, cv, dv, sh in self.pairs:
             # SIGNED here and a MAGNITUDE in the trend below, and both are
             # right: the sign is electrode-dependent (see this function's
@@ -2453,7 +2870,7 @@ class DeltaV:
             # Printed adjacent under one name "dV", a reader saw -31 then
             # +37 for what looked like one quantity. They are now named
             # apart, and the signed value is labelled with its convention.
-            L.append(
+            lines.append(
                 f"    Charge {cid} ({cv:.3f} V) <-> Discharge {did} "
                 f"({dv:.3f} V)   V(chg)-V(dis) "
                 f"{(cv - dv) * 1000:+.0f} mV at the reference cycle"
@@ -2467,36 +2884,53 @@ class DeltaV:
                 sub = self.df[self.df["pair_label"] == label]
                 if len(sub) and bool(sub["pair_involves_truncated"].iloc[0]):
                     trunc = "  [truncated peak — centre unreliable]"
-            L.append(
+            lines.append(
                 f"    {label}: polarisation |dV| {v0:.0f} -> "
                 f"{v1:.0f} mV (net {net:+.0f} mV = {rate:+.3f} mV/cyc "
                 f"over n={n}) cyc {c0:.0f}-{c1:.0f}{trunc}"
             )
-        return "\n".join(L)
+        return "\n".join(lines)
 
 
-def delta_v(
-    tracking,
+def delta_v(  # pylint: disable=too-many-locals
+    tracking: Tracking,
     *,
-    is_anode=False,
-    max_sep_mV=PAIR_MAX_SEPARATION_MV,
-    exclude_formation=EXCLUDE_FORMATION_FROM_DELTAV,
-    verbose=True,
-    first_cycle=None,
-):
+    is_anode: bool = False,
+    max_sep_mV: float = PAIR_MAX_SEPARATION_MV,  # pylint: disable=invalid-name
+    exclude_formation: bool = EXCLUDE_FORMATION_FROM_DELTAV,
+    verbose: bool = True,
+    first_cycle: int | None = None,
+) -> DeltaV:
     """
-    Charge-discharge peak separation for each redox couple.
+    Measure the charge-discharge peak separation for each redox couple.
 
-    dV = V_charge - V_discharge, and its SIGN is electrode-dependent: for a
-    cathode the charge peak sits above the discharge peak, while for a negative
-    electrode `io._apply_electrode_convention` has swapped the labels so the
-    delithiation "Discharge" peak sits above the lithiation "Charge" peak and
-    dV is negative. Polarisation is the magnitude, so a widening |dV| means
-    rising internal resistance either way.
+    dV = V_charge - V_discharge, and its SIGN is electrode-dependent: for a cathode the charge peak sits above the
+    discharge peak, while for a negative electrode ``io._apply_electrode_convention`` has swapped the labels so the
+    delithiation "Discharge" peak sits above the lithiation "Charge" peak and dV is negative. Polarisation is the
+    magnitude, so a widening |dV| means rising internal resistance either way.
 
-    The trend is reported as a NET CHANGE over the leading coherent window, not
-    as a fitted slope: polarisation growth is sigmoidal, and a single rate would
-    misstate it.
+    The trend is reported as a NET CHANGE over the leading coherent window, not as a fitted slope: polarisation growth
+    is sigmoidal, and a single rate would misstate it.
+
+    Parameters
+    ----------
+    tracking : Tracking
+        The tracked peaks; couples are paired from its reference peaks.
+    is_anode : bool
+        Expect the discharge peak above the charge peak.
+    max_sep_mV : float
+        The widest separation that still makes a couple.
+    exclude_formation : bool
+        Leave out the cycles before ``first_cycle``.
+    verbose : bool
+        Log the summary text.
+    first_cycle : int | None
+        The end of formation (the reference cycle); 2 when None.
+
+    Returns
+    -------
+    DeltaV
+        The couples, their per-cycle separation where both peaks were tracked, and each couple's net change in |dV|.
     """
     ref = tracking.reference_peaks
     pairs = _auto_pair_peaks(
@@ -2505,22 +2939,22 @@ def delta_v(
         max_sep_mV,
         is_anode=is_anode,
     )
-    T = tracking.tracked_df
-    if T is None or T.empty or "step" not in T:
+    tracked = tracking.tracked_df
+    if tracked is None or tracked.empty or "step" not in tracked:
         return DeltaV(
             name=tracking.name, pairs=pairs, df=pd.DataFrame(), changes={}, windows={}
         )
-    rows = []
-    for cid, did, cv, dv, is_sh in pairs:
-        cdat = T[
-            (T["step"] == "Charge")
-            & (T["tracked_peak_id"] == cid)
-            & (T["status"] == "tracked")
+    rows: list[dict[str, Any]] = []
+    for cid, did, cv, dv, _either_shoulder in pairs:
+        cdat = tracked[
+            (tracked["step"] == "Charge")
+            & (tracked["tracked_peak_id"] == cid)
+            & (tracked["status"] == "tracked")
         ].set_index("cycle")
-        ddat = T[
-            (T["step"] == "Discharge")
-            & (T["tracked_peak_id"] == did)
-            & (T["status"] == "tracked")
+        ddat = tracked[
+            (tracked["step"] == "Discharge")
+            & (tracked["tracked_peak_id"] == did)
+            & (tracked["status"] == "tracked")
         ].set_index("cycle")
         # A truncated peak's centre is an extrapolation, so a pair resting on
         # one is flagged rather than silently trusted.
@@ -2552,29 +2986,30 @@ def delta_v(
                 else np.nan
             )
             rows.append(
-                dict(
-                    dataset=tracking.name,
-                    cycle=cycle,
-                    charge_peak_id=cid,
-                    discharge_peak_id=did,
-                    charge_ref_voltage=cv,
-                    discharge_ref_voltage=dv,
-                    pair_label=f"{cv:.2f}/{dv:.2f} V",
-                    charge_centre=c_cen,
-                    discharge_centre=d_cen,
-                    delta_v=c_cen - d_cen,
-                    delta_v_mV=(c_cen - d_cen) * 1000,
-                    delta_v_stderr=err,
-                    delta_v_stderr_mV=(err * 1000 if pd.notna(err) else np.nan),
-                    pair_involves_truncated=pair_trunc,
-                )
+                {
+                    "dataset": tracking.name,
+                    "cycle": cycle,
+                    "charge_peak_id": cid,
+                    "discharge_peak_id": did,
+                    "charge_ref_voltage": cv,
+                    "discharge_ref_voltage": dv,
+                    "pair_label": f"{cv:.2f}/{dv:.2f} V",
+                    "charge_centre": c_cen,
+                    "discharge_centre": d_cen,
+                    "delta_v": c_cen - d_cen,
+                    "delta_v_mV": (c_cen - d_cen) * 1000,
+                    "delta_v_stderr": err,
+                    "delta_v_stderr_mV": (err * 1000 if pd.notna(err) else np.nan),
+                    "pair_involves_truncated": pair_trunc,
+                }
             )
 
-    D = pd.DataFrame(rows)
-    changes, windows = {}, {}
-    if not D.empty:
-        for label in D["pair_label"].unique():
-            p = D[D["pair_label"] == label].sort_values("cycle")
+    separation = pd.DataFrame(rows)
+    changes: dict[str, tuple[float, float, float]] = {}
+    windows: dict[str, tuple[float, float, int]] = {}
+    if not separation.empty:
+        for label in separation["pair_label"].unique():
+            p = separation[separation["pair_label"] == label].sort_values("cycle")
             # The MAGNITUDE, as the docstring says. Feeding the signed
             # column meant that on an anode — where dV is negative because
             # the labels are swapped — growing polarisation was reported as
@@ -2587,62 +3022,153 @@ def delta_v(
                 windows[label] = (c0, c1, n)
 
     out = DeltaV(
-        name=tracking.name, pairs=pairs, df=D, changes=changes, windows=windows
+        name=tracking.name, pairs=pairs, df=separation, changes=changes, windows=windows
     )
     if verbose:
-        print("\n" + out.summary_text())
+        logger.info(f"[{tracking.name}] : redox pairs\n{out.summary_text()}")
     return out
 
 
-def capacity_attribution(
-    tracking,
+# `(cycle, step) -> (lo, hi)`, from `quality.closure_interval`.
+type ClosureIntervals = Mapping[tuple[int, str], tuple[float, float] | None]
+
+
+def _log_attribution(
+    name: str, attribution: Mapping[str, pd.DataFrame], withhold_above: float
+) -> None:
+    """
+    Log what ``capacity_attribution`` found: per step, what was withheld and why, and the last attributed cycle.
+
+    Parameters
+    ----------
+    name : str
+        The dataset.
+    attribution : Mapping[str, pd.DataFrame]
+        Its result.
+    withhold_above : float
+        The closure-interval width it withheld above.
+    """
+    lines = [section("  Capacity attribution (basis = summed reference-cycle area)")]
+    for step, table in attribution.items():
+        if table.empty:
+            continue
+        n_w = int(table["attribution_withheld"].sum())
+        last = table.iloc[-1]
+        lines.append(
+            f"    {step} (basis cycle {int(last['basis_cycle'])}, {len(table)} cycles)"
+        )
+        if bool(table["fidelity_withheld"].any()):
+            lines.append(
+                f"      WITHHELD on every cycle — the dQ/dV curve "
+                f"accounts for only "
+                f"{100 * float(table['integral_fidelity'].iloc[0]):.0f}% of "
+                f"this step's delivered capacity, so there is no "
+                f"capacity here to attribute. The fitted AREAS are "
+                f"kept and so are the peak positions."
+            )
+        if n_w:
+            w = table.loc[table["attribution_withheld"], "closure_interval_width"]
+            lines.append(
+                f"      WITHHELD on {n_w}/{len(table)} cycles — closure "
+                f"interval {w.min():.2f}-{w.max():.2f} wide, above the "
+                f"{withhold_above:.2f} at which the peak/background "
+                f"split stops being determined by the data."
+            )
+            lines.append(
+                "      The fitted areas are still in the table; the SHARE of capacity is not a measurement here."
+            )
+        rep = table[~table["attribution_withheld"]]
+        if rep.empty:
+            continue
+        last = rep.iloc[-1]
+        lines.append(
+            f"      cycle {int(last['cycle'])}: {last['retained_fraction'] * 100:.0f}% of basis retained"
+        )
+        for pid in sorted(
+            {
+                int(c.split("_")[0][4:])
+                for c in table.columns
+                if c.startswith("peak") and c.endswith("_fraction")
+            }
+        ):
+            f = last.get(f"peak{pid}_fraction", np.nan)
+            if pd.notna(f) and f > 0:
+                tr = (
+                    " [truncated — area is a lower bound]"
+                    if last.get(f"peak{pid}_is_truncated", False)
+                    else ""
+                )
+                lines.append(
+                    f"        peak {pid} ({last[f'peak{pid}_ref_V']:.3f} V): {f * 100:.1f}% of basis{tr}"
+                )
+    logger.info(f"[{name}] : capacity attribution\n" + "\n".join(lines))
+
+
+def capacity_attribution(  # pylint: disable=too-many-arguments,too-many-locals,too-many-statements
+    tracking: Tracking,
     *,
-    closure_intervals=None,
-    unattributed=None,
-    withhold_above=ATTRIBUTION_WITHHOLD_ABOVE,
-    fidelity_floor=INTEGRAL_FIDELITY_FLOOR,
-    fidelity_ceiling=INTEGRAL_FIDELITY_CEILING,
-    verbose=True,
-):
+    closure_intervals: ClosureIntervals | None = None,
+    unattributed: Mapping[tuple[int, str], float] | None = None,
+    withhold_above: float = ATTRIBUTION_WITHHOLD_ABOVE,
+    fidelity_floor: float = INTEGRAL_FIDELITY_FLOOR,
+    fidelity_ceiling: float = INTEGRAL_FIDELITY_CEILING,
+    verbose: bool = True,
+) -> dict[str, pd.DataFrame]:
     """
-    Each peak's area as a fraction of a FIXED reference total — where that
-    fraction is a measurement, and NaN where it is not.
+    Express each peak's area as a fraction of a FIXED reference total, where that fraction is a measurement.
 
-    The basis is the summed fitted area of every peak tracked at the reference
-    cycle: the same baseline tracking uses for drift and retention. A per-cycle
-    denominator shrinks as peaks drop out, which redistributes lost capacity
-    onto the survivors; a fixed one lets the stack fall below 100%, which is
-    what actually happened.
+    The basis is the summed fitted area of every peak tracked at the reference cycle: the same baseline tracking uses
+    for drift and retention. A per-cycle denominator shrinks as peaks drop out, which redistributes lost capacity onto
+    the survivors; a fixed one lets the stack fall below 100%, which is what actually happened.
 
-    NEW IN 1.9.0 — attribution is withheld where the split is not determined.
-    `closure_intervals` maps (cycle, step) -> (lo, hi) from
-    `quality.closure_interval`. Where hi - lo exceeds `withhold_above`, a
-    pseudo-Voigt and the polynomial baseline are near-degenerate over that
-    window: refitting with a different baseline degree moves the "peak" share
-    of the capacity by more than the number being reported. The AREA is kept —
-    it is what the fit found — but the FRACTION is set to NaN and the row
-    carries `attribution_withheld` and the interval that caused it. On NMC111
-    that suppresses the whole dataset, which is the correct answer; on LTO and
-    P3 it suppresses nothing.
+    Parameters
+    ----------
+    tracking : Tracking
+        The tracked peaks, with ``integral_fidelity`` per step once ``flag_low_fidelity`` has run.
+    closure_intervals : ClosureIntervals | None
+        ``(cycle, step) -> (lo, hi)`` from ``quality.closure_interval``. A half-cycle without one takes its step's
+        widest.
+    unattributed : Mapping[tuple[int, str], float] | None
+        ``(cycle, step) ->`` the fraction of the curve the fit left unattributed.
+    withhold_above : float
+        The widest closure interval at which the split is still determined.
+    fidelity_floor : float
+        A step whose curve carries less of the delivered charge than this is withheld.
+    fidelity_ceiling : float
+        ...and one carrying more than this.
+    verbose : bool
+        Log the attribution.
 
-    NEW IN 1.9.1 — attribution is ALSO withheld where the curve does not
-    account for the cell's charge. Closure asks "do the fitted peaks account
-    for the CURVE"; integral fidelity asks "does the curve account for the
-    CELL". A dataset can pass the first perfectly and fail the second
-    completely, and the LTO triplicate does: closure 0.98-1.00, fidelity
-    0.58-0.68. Attributing capacity to peaks on a curve carrying 60% of the
-    charge would be attributing a capacity that is not there. The reason is
-    recorded per step in `fidelity_withheld`, so the two grounds stay
-    distinguishable in the CSV.
+    Returns
+    -------
+    dict[str, pd.DataFrame]
+        Per step, one row per cycle: the countable total and every peak's area, fraction of the basis and reference
+        voltage, with why any fraction was withheld. Empty when nothing was tracked.
+
+    Notes
+    -----
+    **New in 1.9.0 — attribution is withheld where the split is not determined.** Where hi - lo exceeds
+    ``withhold_above``, a pseudo-Voigt and the polynomial baseline are near-degenerate over that window: refitting with
+    a different baseline degree moves the "peak" share of the capacity by more than the number being reported. The
+    AREA is kept — it is what the fit found — but the FRACTION is set to NaN and the row carries
+    ``attribution_withheld`` and the interval that caused it. On NMC111 that suppresses the whole dataset, which is the
+    correct answer; on LTO and P3 it suppresses nothing.
+
+    **New in 1.9.1 — attribution is ALSO withheld where the curve does not account for the cell's charge.** Closure
+    asks "do the fitted peaks account for the CURVE"; integral fidelity asks "does the curve account for the CELL". A
+    dataset can pass the first perfectly and fail the second completely, and the LTO triplicate does: closure
+    0.98-1.00, fidelity 0.58-0.68. Attributing capacity to peaks on a curve carrying 60% of the charge would be
+    attributing a capacity that is not there. The reason is recorded per step in ``fidelity_withheld``, so the two
+    grounds stay distinguishable in the CSV.
     """
-    T = tracking.tracked_df
+    tracked = tracking.tracked_df
     # `Tracking.tracked_df` defaults to a bare DataFrame, and `track_peaks`
     # returns exactly that when nothing was tracked — reachable whenever the
     # reference cycle has no detected peaks. `coherence_audit` already
     # handled it; these two raised KeyError: 'step'.
-    if T is None or T.empty or "step" not in T:
+    if tracked is None or tracked.empty or "step" not in tracked:
         return {}
-    ref_v_lookup = {}
+    ref_v_lookup: dict[tuple[str, int], float] = {}
     for step in ("Charge", "Discharge"):
         rp = tracking.reference_peaks.get(step, pd.DataFrame())
         if rp is not None and not rp.empty:
@@ -2656,7 +3182,7 @@ def capacity_attribution(
     # cycle a NaN width and a quiet "not withheld" — the safeguard was inert
     # on ~97% of the run. The sample is propagated the same way it was
     # taken: the widest interval seen for a step stands for that step.
-    _step_width = {}
+    _step_width: dict[str, float] = {}
     for (_c, _s), _iv in (closure_intervals or {}).items():
         if _iv is None:
             continue
@@ -2666,9 +3192,9 @@ def capacity_attribution(
         _w = float(_hi - _lo) if np.isfinite(_lo) and np.isfinite(_hi) else np.inf
         _step_width[_s] = max(_step_width.get(_s, -np.inf), _w)
 
-    out = {}
+    out: dict[str, pd.DataFrame] = {}
     for step in ("Charge", "Discharge"):
-        st = T[(T["step"] == step) & (T["status"] == "tracked")]
+        st = tracked[(tracked["step"] == step) & (tracked["status"] == "tracked")]
         if st.empty:
             continue
         _sw = _step_width.get(step, np.nan)
@@ -2691,7 +3217,7 @@ def capacity_attribution(
         pids = sorted(st["tracked_peak_id"].unique())
         basis_area, basis_cycle = _attribution_basis(st, tracking.reference_cycle)
         basis = basis_area if (pd.notna(basis_area) and basis_area > 0) else np.nan
-        rows = []
+        rows: list[dict[str, Any]] = []
         for cycle in sorted(st["cycle"].unique()):
             cd = st[st["cycle"] == cycle]
             iv = (closure_intervals or {}).get((int(cycle), step))
@@ -2768,66 +3294,7 @@ def capacity_attribution(
         out[step] = pd.DataFrame(rows)
 
     if verbose:
-        print(
-            "\n"
-            + section("  Capacity attribution (basis = summed reference-cycle area)")
-        )
-        for step, A in out.items():
-            if A.empty:
-                continue
-            n_w = int(A["attribution_withheld"].sum())
-            last = A.iloc[-1]
-            print(
-                f"    {step} (basis cycle {int(last['basis_cycle'])}, {len(A)} cycles)"
-            )
-            if bool(A["fidelity_withheld"].any()):
-                print(
-                    f"      WITHHELD on every cycle — the dQ/dV curve "
-                    f"accounts for only "
-                    f"{100 * float(A['integral_fidelity'].iloc[0]):.0f}% of "
-                    f"this step's delivered capacity, so there is no "
-                    f"capacity here to attribute. The fitted AREAS are "
-                    f"kept and so are the peak positions."
-                )
-            if n_w:
-                w = A.loc[A["attribution_withheld"], "closure_interval_width"]
-                print(
-                    f"      WITHHELD on {n_w}/{len(A)} cycles — closure "
-                    f"interval {w.min():.2f}-{w.max():.2f} wide, above the "
-                    f"{withhold_above:.2f} at which the peak/background "
-                    f"split stops being determined by the data."
-                )
-                print(
-                    "      The fitted areas are still in the table; the "
-                    "SHARE of capacity is not a measurement here."
-                )
-            rep = A[~A["attribution_withheld"]]
-            if rep.empty:
-                continue
-            last = rep.iloc[-1]
-            print(
-                f"      cycle {int(last['cycle'])}: "
-                f"{last['retained_fraction'] * 100:.0f}% of basis retained"
-            )
-            for pid in sorted(
-                {
-                    int(c.split("_")[0][4:])
-                    for c in A.columns
-                    if c.startswith("peak") and c.endswith("_fraction")
-                }
-            ):
-                f = last.get(f"peak{pid}_fraction", np.nan)
-                if pd.notna(f) and f > 0:
-                    tr = (
-                        " [truncated — area is a lower bound]"
-                        if last.get(f"peak{pid}_is_truncated", False)
-                        else ""
-                    )
-                    print(
-                        f"        peak {pid} "
-                        f"({last[f'peak{pid}_ref_V']:.3f} V): "
-                        f"{f * 100:.1f}% of basis{tr}"
-                    )
+        _log_attribution(tracking.name, out, withhold_above)
     return out
 
 
@@ -2836,65 +3303,159 @@ def capacity_attribution(
 # =============================================================================
 
 
-def _assign_to_reference(rel, ref_voltages, tol_V):
-    """One component per reference peak per cycle, chosen once.
+def _assign_to_reference(
+    rel: pd.DataFrame, ref_voltages: npt.ArrayLike, tol_v: float
+) -> dict[tuple[int, int], Any]:
+    """
+    Choose one component per reference peak per cycle, once.
 
-    Reference peaks less than 2 x COHERENCE_BAND_TOL_MV apart have
-    OVERLAPPING bands, and detection allows peaks 30 mV apart against a
-    70 mV tolerance. Selecting each band independently let two reference
-    peaks be judged from the same fitted component while another component
-    was never examined at all. Assigning them jointly, cycle by cycle, on
+    Reference peaks less than 2 x COHERENCE_BAND_TOL_MV apart have OVERLAPPING bands, and detection allows peaks 30 mV
+    apart against a 70 mV tolerance. Selecting each band independently let two reference peaks be judged from the same
+    fitted component while another component was never examined at all. Assigning them jointly, cycle by cycle, on
     minimum total distance makes the mapping one-to-one.
 
-    Returns {(cycle, ref_index): row index into `rel`}.
+    Parameters
+    ----------
+    rel : pd.DataFrame
+        One step's reliable components, with ``cycle`` and ``centre``.
+    ref_voltages : npt.ArrayLike
+        The reference peaks' voltages.
+    tol_v : float
+        The furthest a component may be from its reference, in volts.
+
+    Returns
+    -------
+    dict[tuple[int, int], Any]
+        ``(cycle, reference index)`` to the component's row label in ``rel``.
     """
-    out = {}
-    if rel.empty or not len(ref_voltages):
-        return out
+    out: dict[tuple[int, int], Any] = {}
     rv = np.asarray(ref_voltages, float)
-    for cyc, g in rel.groupby("cycle", dropna=True):
+    if rel.empty or rv.size == 0:
+        return out
+    unmatched = 1.0e6
+    for _cyc, g in rel.groupby("cycle", dropna=True):
+        cycle = int(g["cycle"].iloc[0])
         cv = pd.to_numeric(g["centre"], errors="coerce").to_numpy()
         ok = np.isfinite(cv)
         if not ok.any():
             continue
         idx = g.index.to_numpy()[ok]
         cv = cv[ok]
-        BIG = 1e6
         cost = np.abs(rv[:, None] - cv[None, :])
-        cost = np.where(cost <= tol_V, cost, BIG)
+        cost = np.where(cost <= tol_v, cost, unmatched)
         ri, cj = linear_sum_assignment(cost)
-        for i, j in zip(ri, cj):
-            if cost[i, j] >= BIG:
+        for i, j in zip(ri, cj, strict=True):
+            if cost[i, j] >= unmatched:
                 continue
-            out[(int(cyc), int(i))] = idx[j]
+            out[(cycle, int(i))] = idx[j]
     return out
 
 
-def coherence_audit(
-    params_df, detection, *, profile="broad", verbose=True, rate_protocol=None
-):
+def _log_coherence(
+    name: str, coherence: pd.DataFrame, scope: str, n_cross: int
+) -> None:
     """
-    Does each peak move like a redox feature, or like a fitting artefact?
+    Log what ``coherence_audit`` found: rate-change pairs dropped, a line per peak, and the tally.
 
-    At C/10 a redox centre moves a few mV per cycle and holds its area. On P3
-    cell B the three well-behaved peaks drifted a median of 1.0, 1.3 and 4.5 mV
-    per cycle; the truncated peak drifted 15.2 mV with half its consecutive
+    Parameters
+    ----------
+    name : str
+        The dataset.
+    coherence : pd.DataFrame
+        Its result.
+    scope : str
+        What was audited, for the heading.
+    n_cross : int
+        Consecutive-cycle pairs left out for crossing a rate change.
+    """
+    if n_cross:
+        logger.info(
+            f"[{name}] : {n_cross} consecutive-cycle pair(s) crossing a rate "
+            f"change excluded — a peak that moves when the current "
+            f"changes is not drifting."
+        )
+    if coherence.empty:
+        return
+    lines = [
+        section(f"  Fit coherence ({scope})"),
+        f"    {'step':<10}{'ref V':>8}{'pairs':>7}{'median drift':>14}{'>20 mV':>9}{'area >2x':>10}  verdict",
+    ]
+    for r in coherence.to_dict("records"):
+        med = (
+            "      —"
+            if not np.isfinite(r["median_drift_mV"])
+            else f"{r['median_drift_mV']:9.1f} mV"
+        )
+        fv = (
+            "    —"
+            if not np.isfinite(r["f_drift_over_20mV"])
+            else f"{r['f_drift_over_20mV']:8.0%}"
+        )
+        fa = (
+            "     —"
+            if not np.isfinite(r["f_area_over_2x"])
+            else f"{r['f_area_over_2x']:9.0%}"
+        )
+        note = ("TRUNCATED; " if r["is_truncated"] else "") + str(r["verdict"])
+        lines.append(
+            f"    {r['step']:<10}{r['reference_voltage']:>8.3f}{r['pairs']:>7}{med:>14}{fv:>9}{fa:>10}  {note}"
+        )
+    tally = coherence["verdict"].value_counts()
+    lines.append(
+        "    "
+        + "   ".join(
+            f"{int(tally.get(k, 0))} {k}"
+            for k in ("coherent", "questionable", "NOT trend-worthy", "not assessable")
+        )
+        + f"   ({len(coherence)} peak(s) examined)"
+    )
+    logger.info(f"[{name}] : fit coherence\n" + "\n".join(lines))
+
+
+def coherence_audit(  # pylint: disable=too-many-locals,too-many-branches,too-many-statements
+    params_df: pd.DataFrame | None,
+    detection: Detection,
+    *,
+    profile: str = "broad",
+    verbose: bool = True,
+    rate_protocol: Mapping[str, Any] | None = None,
+) -> pd.DataFrame:
+    """
+    Judge whether each peak moves like a redox feature, or like a fitting artefact.
+
+    At C/10 a redox centre moves a few mV per cycle and holds its area. On P3 cell B the three well-behaved peaks
+    drifted a median of 1.0, 1.3 and 4.5 mV per cycle; the truncated peak drifted 15.2 mV with half its consecutive
     pairs over 20 mV.
 
-    The verdict is driven by the MEDIAN drift, not by the tail fractions. An
-    earlier version used the tails and denied "coherent" to a peak drifting
-    1.4 mV per cycle because 14% of its pairs crossed 20 mV — the tails are a
-    noisy statistic on a few dozen pairs and the median is not. Tails are still
-    reported, as corroboration.
+    The verdict is driven by the MEDIAN drift, not by the tail fractions. An earlier version used the tails and denied
+    "coherent" to a peak drifting 1.4 mV per cycle because 14% of its pairs crossed 20 mV — the tails are a noisy
+    statistic on a few dozen pairs and the median is not. Tails are still reported, as corroboration.
 
-    Returns a DataFrame, one row per reference peak. It deliberately declines
-    to judge below COHERENCE_MIN_PAIRS: three consecutive pairs cannot
-    establish a trend, and saying so is more useful than a verdict.
+    Parameters
+    ----------
+    params_df : pd.DataFrame | None
+        The component table; only reliable components are judged.
+    detection : Detection
+        The detection, for its reference peaks per step.
+    profile : str
+        The profile name, for the log.
+    verbose : bool
+        Log the audit.
+    rate_protocol : Mapping[str, Any] | None
+        The cycling rate protocol. When ``is_variable``, consecutive cycles in different ``blocks`` or in
+        ``transition_cycles`` are not compared.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per reference peak: consecutive pairs, median drift, the tail fractions and the verdict. It
+        deliberately declines to judge below ``COHERENCE_MIN_PAIRS``: three consecutive pairs cannot establish a trend,
+        and saying so is more useful than a verdict. Empty without components.
     """
-    P = params_df
-    if P is None or P.empty:
+    params = params_df
+    if params is None or params.empty:
         return pd.DataFrame()
-    rel = P[P["reliable"] == True] if "reliable" in P else P
+    rel = params[params["reliable"].eq(True)] if "reliable" in params else params
     tol = COHERENCE_BAND_TOL_MV / 1000.0
 
     # A PAIR THAT CROSSES A RATE CHANGE IS NOT A PAIR. This audit compares
@@ -2912,7 +3473,7 @@ def coherence_audit(
     # So cross-block pairs are DROPPED, not counted. The peak is then judged
     # only on cycle pairs measured at the same current, which is the
     # comparison the audit was always meant to make.
-    _rate_of = {}
+    _rate_of: dict[int, int | None] = {}
     if rate_protocol and rate_protocol.get("is_variable"):
         for _bi, _b in enumerate(rate_protocol.get("blocks") or []):
             for _c in _b.get("cycles", ()):
@@ -2921,7 +3482,7 @@ def coherence_audit(
             _rate_of[int(_c)] = None
     _n_cross = 0
 
-    rows = []
+    rows: list[dict[str, Any]] = []
     for step in ("Charge", "Discharge"):
         ref = detection.reference_peaks.get(step)
         if ref is None or ref.empty:
@@ -2932,16 +3493,16 @@ def coherence_audit(
         )
         for _ri, (_, rr) in enumerate(ref.iterrows()):
             rv = float(rr["voltage"])
-            rec = dict(
-                step=step,
-                reference_voltage=rv,
-                is_truncated=bool(rr.get("is_truncated", False)),
-                pairs=0,
-                median_drift_mV=np.nan,
-                f_drift_over_20mV=np.nan,
-                f_area_over_2x=np.nan,
-                verdict="never recovered",
-            )
+            rec: dict[str, Any] = {
+                "step": step,
+                "reference_voltage": rv,
+                "is_truncated": bool(rr.get("is_truncated", False)),
+                "pairs": 0,
+                "median_drift_mV": np.nan,
+                "f_drift_over_20mV": np.nan,
+                "f_area_over_2x": np.nan,
+                "verdict": "never recovered",
+            }
             _rows = {c: i for (c, k), i in _assign.items() if k == _ri}
             if not _rows:
                 rows.append(rec)
@@ -2953,8 +3514,9 @@ def coherence_audit(
             b = _rel_step.loc[[_rows[c] for c in sorted(_rows)]].copy()
             b.index = sorted(_rows)
             cyc = list(b.index)
-            dv, ar = [], []
-            for a, c in zip(cyc, cyc[1:]):
+            steps_mv: list[float] = []
+            ratios: list[float] = []
+            for a, c in pairwise(cyc):
                 if c - a != 1:
                     continue
                 if _rate_of:
@@ -2962,16 +3524,16 @@ def coherence_audit(
                     if _ra is None or _rc is None or _ra != _rc:
                         _n_cross += 1
                         continue
-                dv.append((b.loc[c, "centre"] - b.loc[a, "centre"]) * 1000)
+                steps_mv.append((b.loc[c, "centre"] - b.loc[a, "centre"]) * 1000)
                 _ba = _area(b)
                 a0 = _ba.loc[a]
-                ar.append(_ba.loc[c] / a0 if (pd.notna(a0) and a0) else np.nan)
-            if not dv:
+                ratios.append(_ba.loc[c] / a0 if (pd.notna(a0) and a0) else np.nan)
+            if not steps_mv:
                 rec["verdict"] = "never in consecutive cycles"
                 rows.append(rec)
                 continue
-            dv = np.asarray(dv, float)
-            ar = np.asarray(ar, float)
+            dv = np.asarray(steps_mv, float)
+            ar = np.asarray(ratios, float)
             f_v = float((np.abs(dv) > COHERENCE_DRIFT_IMPLAUSIBLE_MV).mean())
             with np.errstate(invalid="ignore"):
                 f_a = float(
@@ -2982,77 +3544,33 @@ def coherence_audit(
                 )
             med = float(np.median(np.abs(dv)))
             if len(dv) < COHERENCE_MIN_PAIRS:
-                verdict = "not assessable"
+                call = "not assessable"
             elif med > COHERENCE_MEDIAN_SUSPECT_MV or f_v > 0.5 or f_a > 0.5:
-                verdict = "NOT trend-worthy"
+                call = "NOT trend-worthy"
             elif med <= COHERENCE_MEDIAN_COHERENT_MV:
-                verdict = "coherent"
+                call = "coherent"
             else:
-                verdict = "questionable"
+                call = "questionable"
             rec.update(
-                pairs=len(dv),
-                median_drift_mV=med,
-                f_drift_over_20mV=f_v,
-                f_area_over_2x=f_a,
-                verdict=verdict,
+                {
+                    "pairs": len(dv),
+                    "median_drift_mV": med,
+                    "f_drift_over_20mV": f_v,
+                    "f_area_over_2x": f_a,
+                    "verdict": call,
+                }
             )
             rows.append(rec)
 
-    C = pd.DataFrame(rows)
-    if verbose and _n_cross:
-        print(
-            f"    {_n_cross} consecutive-cycle pair(s) crossing a rate "
-            f"change excluded — a peak that moves when the current "
-            f"changes is not drifting."
+    coherence = pd.DataFrame(rows)
+    if verbose:
+        _log_coherence(
+            detection.name,
+            coherence,
+            f"profile {profile}, {len(params)} components, {len(rel)} reliable",
+            _n_cross,
         )
-    if verbose and not C.empty:
-        print(
-            "\n"
-            + section(
-                f"  Fit coherence (profile {profile}, "
-                f"{len(P)} components, {len(rel)} reliable)"
-            )
-        )
-        print(
-            f"    {'step':<10}{'ref V':>8}{'pairs':>7}{'median drift':>14}"
-            f"{'>20 mV':>9}{'area >2x':>10}  verdict"
-        )
-        for r in C.itertuples():
-            med = (
-                "      —"
-                if not np.isfinite(r.median_drift_mV)
-                else f"{r.median_drift_mV:9.1f} mV"
-            )
-            fv = (
-                "    —"
-                if not np.isfinite(r.f_drift_over_20mV)
-                else f"{r.f_drift_over_20mV:8.0%}"
-            )
-            fa = (
-                "     —"
-                if not np.isfinite(r.f_area_over_2x)
-                else f"{r.f_area_over_2x:9.0%}"
-            )
-            note = ("TRUNCATED; " if r.is_truncated else "") + r.verdict
-            print(
-                f"    {r.step:<10}{r.reference_voltage:>8.3f}{r.pairs:>7}"
-                f"{med:>14}{fv:>9}{fa:>10}  {note}"
-            )
-        tally = C["verdict"].value_counts()
-        print(
-            "    "
-            + "   ".join(
-                f"{int(tally.get(k, 0))} {k}"
-                for k in (
-                    "coherent",
-                    "questionable",
-                    "NOT trend-worthy",
-                    "not assessable",
-                )
-            )
-            + f"   ({len(C)} peak(s) examined)"
-        )
-    return C
+    return coherence
 
 
 # =============================================================================
