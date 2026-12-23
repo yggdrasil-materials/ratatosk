@@ -3309,6 +3309,40 @@ def _last_cell(last, last_cycle):
     return f"{last:.0f} (c{int(last_cycle)})"
 
 
+def _drift_rows(material):
+    """
+    Table rows for how fast each redox feature of a material moves.
+
+    Parameters
+    ----------
+    material : dict
+        The summary of one material across its cells.
+
+    Returns
+    -------
+    list[str]
+        A Markdown table row for each feature with a finite mean drift, charge
+        first. ``†`` marks a feature the coherence audit graded questionable
+        and ``‡`` one it did not reach.
+    """
+    rows = []
+    for step in ("Charge", "Discharge"):
+        for feature in material.get(f"drift_{step.lower()}_features", []):
+            if not np.isfinite(feature["mean"]):
+                continue
+            mark = ""
+            if feature.get("unaudited"):
+                mark = " ‡"
+            elif feature.get("questionable_only"):
+                mark = " †"
+            drift = _pm(feature["mean"], feature["sd"], feature["n"], dp=2, show_n=True)
+            rows.append(
+                f"| {material['composition']} | {step} | "
+                f"{feature['voltage']:.3f} | {drift}{mark} |"
+            )
+    return rows
+
+
 def build_run_summary(facts_by_name, *, run_id="", n_files=0):
     """
     One page for the whole run: the cells side by side, and whether they agree.
@@ -3979,24 +4013,7 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
                 "|---|---|---|---|",
             ]
             for v in _has_drift:
-                for _step in ("Charge", "Discharge"):
-                    for _f in v.get(f"drift_{_step.lower()}_features", []):
-                        if not np.isfinite(_f["mean"]):
-                            continue
-                        _mark = (
-                            " ‡"
-                            if _f.get("unaudited")
-                            else " †"
-                            if _f.get("questionable_only")
-                            else ""
-                        )
-                        m.append(
-                            f"| {v['composition']} | {_step} | "
-                            f"{_f['voltage']:.3f} | "
-                            + _pm(_f["mean"], _f["sd"], _f["n"], dp=2, show_n=True)
-                            + _mark
-                            + " |"
-                        )
+                m += _drift_rows(v)
             m += [
                 "",
                 (

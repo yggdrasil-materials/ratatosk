@@ -166,6 +166,27 @@ def _explicit(params, keys):
     return out
 
 
+def _number_or_none(value):
+    """
+    A spreadsheet cell as a number.
+
+    Parameters
+    ----------
+    value : object
+        Contents of the cell.
+
+    Returns
+    -------
+    float | None
+        The number, or ``None`` if the cell is empty or holds something else.
+    """
+    try:
+        number = float(value)
+    except TypeError, ValueError:
+        return None
+    return None if np.isnan(number) else number
+
+
 def extract_neware_metadata(source):
     """
     Extract metadata from the 'test' sheet of a Neware xlsx file.
@@ -333,39 +354,21 @@ def extract_neware_metadata(source):
 
         if step_name_idx is not None:
             for row in range(step_header_row + 1, len(df_test)):
-                sn = str(_get(row, step_name_idx) or "").lower()
-
-                if any(t in sn for t in ["chg", "charge"]):
-                    if crate_idx is not None:
-                        try:
-                            cr = float(_get(row, crate_idx))
-                            if not np.isnan(cr):
-                                metadata["c_rate"] = cr
-                        except ValueError, TypeError:
-                            pass
-                    if current_idx is not None:
-                        try:
-                            cu = float(_get(row, current_idx))
-                            if not np.isnan(cu):
-                                metadata["charge_current_A"] = cu
-                        except ValueError, TypeError:
-                            pass
-
-                elif any(t in sn for t in ["dchg", "discharge"]):
-                    if crate_idx is not None and metadata["c_rate"] is None:
-                        try:
-                            cr = float(_get(row, crate_idx))
-                            if not np.isnan(cr):
-                                metadata["c_rate"] = cr
-                        except ValueError, TypeError:
-                            pass
-                    if current_idx is not None:
-                        try:
-                            cu = float(_get(row, current_idx))
-                            if not np.isnan(cu):
-                                metadata["discharge_current_A"] = cu
-                        except ValueError, TypeError:
-                            pass
+                step_name = str(_get(row, step_name_idx) or "").lower()
+                rate, current = (
+                    None if col is None else _number_or_none(_get(row, col))
+                    for col in (crate_idx, current_idx)
+                )
+                if any(word in step_name for word in ("chg", "charge")):
+                    if rate is not None:
+                        metadata["c_rate"] = rate
+                    if current is not None:
+                        metadata["charge_current_A"] = current
+                elif any(word in step_name for word in ("dchg", "discharge")):
+                    if rate is not None and metadata["c_rate"] is None:
+                        metadata["c_rate"] = rate
+                    if current is not None:
+                        metadata["discharge_current_A"] = current
 
     return metadata
 

@@ -102,3 +102,17 @@ def test_choose_files_shows_the_choices(
     files = ["data/JQ_LTO_a.xlsx", "data/JQ_NMC_b.xlsx"]
     assert params.choose_files(files) == files[1:]
     assert " 2. JQ_NMC_b" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param("0.1", 0.1, id="text"),
+        pytest.param(None, None, id="empty"),
+        pytest.param("C/10", None, id="not a number"),
+        pytest.param(float("nan"), None, id="nan"),
+    ],
+)
+def test_number_or_none(value: object, expected: float | None) -> None:
+    """A cell that does not hold a number gives nothing."""
+    assert params._number_or_none(value) == expected

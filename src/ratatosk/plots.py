@@ -57,7 +57,6 @@ from __future__ import annotations
 import re
 from contextlib import suppress
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 
 import matplotlib.patheffects as path_effects
@@ -1422,6 +1421,96 @@ def _height_on_curve(voltage, dqdv, peaks):
     return np.interp(np.asarray(peaks["voltage"], float), voltage, dqdv)
 
 
+def _draw_peak_markers(ax, peaks, voltage, dqdv, step):
+    """
+    Mark and number the detected peaks of one half-cycle.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Panel to draw on.
+    peaks : pandas.DataFrame
+        Peaks of the half-cycle.
+    voltage : numpy.ndarray
+        Voltages of the drawn curve, in increasing order.
+    dqdv : numpy.ndarray
+        The drawn dQ/dV at each voltage.
+    step : str
+        ``Charge`` or ``Discharge``, which sets where the numbers go.
+    """
+    primary = peaks[~peaks["is_shoulder"] & ~peaks["is_truncated"]]
+    shoulders = peaks[peaks["is_shoulder"]]
+    truncated = peaks[peaks["is_truncated"]]
+    mk = "^" if step == "Charge" else "v"
+
+    # THE MARKER GOES ON THE CURVE THAT IS DRAWN. It used to
+    # be placed at `height_original`, which is the height on
+    # the RAW dQ/dV, while the line plotted here is
+    # `dQ/dV_processed`. Wherever processing changes the
+    # curve — a sharp formation spike is the clearest case —
+    # the marker floated off the line, and a peak found
+    # exactly at the maximum LOOKED like a miss. Detection was
+    # right and the picture said otherwise, which is the worse
+    # of the two failures.
+    #
+    # Interpolating onto the drawn curve is correct whatever
+    # the columns mean, so this cannot drift again if the
+    # processing changes.
+    if not primary.empty:
+        ax.scatter(
+            primary["voltage"],
+            _height_on_curve(voltage, dqdv, primary),
+            color=PEAK_KIND_COLOURS["primary"],
+            s=50,
+            zorder=5,
+            marker=mk,
+            edgecolors=PEAK_KIND_EDGES["primary"],
+            linewidths=0.5,
+        )
+    if not shoulders.empty:
+        ax.scatter(
+            shoulders["voltage"],
+            _height_on_curve(voltage, dqdv, shoulders),
+            color=PEAK_KIND_COLOURS["shoulder"],
+            s=50,
+            zorder=5,
+            marker="s",
+            edgecolors=PEAK_KIND_EDGES["shoulder"],
+            linewidths=0.5,
+        )
+    if not truncated.empty:
+        ax.scatter(
+            truncated["voltage"],
+            _height_on_curve(voltage, dqdv, truncated),
+            color=PEAK_KIND_COLOURS["truncated"],
+            s=60,
+            zorder=5,
+            marker="D",
+            edgecolors=PEAK_KIND_EDGES["truncated"],
+            linewidths=0.5,
+        )
+    for _, pk in peaks.iterrows():
+        if pk["is_truncated"]:
+            clr_a = PEAK_KIND_EDGES["truncated"]
+        elif pk["is_shoulder"]:
+            clr_a = PEAK_KIND_EDGES["shoulder"]
+        else:
+            clr_a = PEAK_KIND_EDGES["primary"]
+        ax.annotate(
+            f"{int(pk['peak_id'])}",
+            (
+                pk["voltage"],
+                float(np.interp(float(pk["voltage"]), voltage, dqdv)),
+            ),
+            textcoords="offset points",
+            xytext=(0, 12 if step == "Charge" else -14),
+            ha="center",
+            fontsize=9,
+            fontweight="bold",
+            color=clr_a,
+        )
+
+
 def plot_detected_peaks(
     processed_dqdv,
     detected_peaks,
@@ -1497,79 +1586,7 @@ def plot_detected_peaks(
 
                 peaks = det["peaks"].get((cycle, step), pd.DataFrame())
                 if not peaks.empty:
-                    primary = peaks[~peaks["is_shoulder"] & ~peaks["is_truncated"]]
-                    shoulders = peaks[peaks["is_shoulder"]]
-                    truncated = peaks[peaks["is_truncated"]]
-                    mk = "^" if step == "Charge" else "v"
-
-                    # THE MARKER GOES ON THE CURVE THAT IS DRAWN. It used to
-                    # be placed at `height_original`, which is the height on
-                    # the RAW dQ/dV, while the line plotted here is
-                    # `dQ/dV_processed`. Wherever processing changes the
-                    # curve — a sharp formation spike is the clearest case —
-                    # the marker floated off the line, and a peak found
-                    # exactly at the maximum LOOKED like a miss. Detection was
-                    # right and the picture said otherwise, which is the worse
-                    # of the two failures.
-                    #
-                    # Interpolating onto the drawn curve is correct whatever
-                    # the columns mean, so this cannot drift again if the
-                    # processing changes.
-                    _on_curve = partial(_height_on_curve, v, dq)
-
-                    if not primary.empty:
-                        ax.scatter(
-                            primary["voltage"],
-                            _on_curve(primary),
-                            color=PEAK_KIND_COLOURS["primary"],
-                            s=50,
-                            zorder=5,
-                            marker=mk,
-                            edgecolors=PEAK_KIND_EDGES["primary"],
-                            linewidths=0.5,
-                        )
-                    if not shoulders.empty:
-                        ax.scatter(
-                            shoulders["voltage"],
-                            _on_curve(shoulders),
-                            color=PEAK_KIND_COLOURS["shoulder"],
-                            s=50,
-                            zorder=5,
-                            marker="s",
-                            edgecolors=PEAK_KIND_EDGES["shoulder"],
-                            linewidths=0.5,
-                        )
-                    if not truncated.empty:
-                        ax.scatter(
-                            truncated["voltage"],
-                            _on_curve(truncated),
-                            color=PEAK_KIND_COLOURS["truncated"],
-                            s=60,
-                            zorder=5,
-                            marker="D",
-                            edgecolors=PEAK_KIND_EDGES["truncated"],
-                            linewidths=0.5,
-                        )
-                    for _, pk in peaks.iterrows():
-                        if pk["is_truncated"]:
-                            clr_a = PEAK_KIND_EDGES["truncated"]
-                        elif pk["is_shoulder"]:
-                            clr_a = PEAK_KIND_EDGES["shoulder"]
-                        else:
-                            clr_a = PEAK_KIND_EDGES["primary"]
-                        ax.annotate(
-                            f"{int(pk['peak_id'])}",
-                            (
-                                pk["voltage"],
-                                float(np.interp(float(pk["voltage"]), v, dq)),
-                            ),
-                            textcoords="offset points",
-                            xytext=(0, 12 if step == "Charge" else -14),
-                            ha="center",
-                            fontsize=9,
-                            fontweight="bold",
-                            color=clr_a,
-                        )
+                    _draw_peak_markers(ax, peaks, v, dq, step)
 
                 n_p = len(peaks)
                 n_sh = peaks["is_shoulder"].sum() if not peaks.empty else 0
@@ -1660,6 +1677,201 @@ def plot_detected_peaks(
             )
 
 
+def _cycles_to_check(fit_summary, key_cycles, available, ref_cycle):
+    """
+    The cycles whose fits are drawn when none are asked for.
+
+    Parameters
+    ----------
+    fit_summary : pandas.DataFrame
+        One row for each fitted half-cycle.
+    key_cycles : list[int]
+        Cycles chosen for the dataset, of which the first five are used.
+    available : set[int]
+        Cycles there is data for.
+    ref_cycle : int
+        The reference cycle.
+
+    Returns
+    -------
+    list[int]
+        The key and reference cycles, with the worst fit not already among them
+        and one that failed, so that the figure is an honest check.
+    """
+    shown = set([c for c in key_cycles if c in available][:5])
+    if ref_cycle in available:
+        shown.add(ref_cycle)
+
+    # Add worst-fitting converged cycle for honest QC
+    converged = fit_summary[fit_summary["success"].eq(True)]
+    if not converged.empty:
+        rank = "lowest"
+        worst = converged.loc[converged["r_squared"].idxmin()]
+        if int(worst["cycle"]) in shown:
+            # Worst already shown — find worst unseen
+            rank = "lowest unseen"
+            converged = converged[~converged["cycle"].isin(shown)]
+            if not converged.empty:
+                worst = converged.loc[converged["r_squared"].idxmin()]
+        if int(worst["cycle"]) not in shown:
+            shown.add(int(worst["cycle"]))
+            logger.info(
+                f"  Including cycle {int(worst['cycle'])} "
+                f"({rank} R² = {worst['r_squared']:.4f}, "
+                f"{worst['step']}) for QC"
+            )
+
+    # Also include one failed cycle if any exist
+    failed = fit_summary[fit_summary["success"].eq(False)]
+    if not failed.empty and int(failed["cycle"].iloc[0]) not in shown:
+        shown.add(int(failed["cycle"].iloc[0]))
+        logger.info(
+            f"  Including cycle {int(failed['cycle'].iloc[0])} "
+            f"(FAILED, {failed['step'].iloc[0]}) for QC"
+        )
+    return sorted(shown)
+
+
+def _draw_fit(ax, voltage, fit, step, colour):
+    """
+    Draw a fitted curve and its components over the data.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Panel to draw on.
+    voltage : numpy.ndarray
+        Voltages to draw at.
+    fit : dict
+        The fit, with its ``lmfit_result``.
+    step : str
+        ``Charge`` or ``Discharge``. Discharge is drawn below zero.
+    colour : str
+        Colour of the curves.
+
+    Returns
+    -------
+    bool
+        Whether the model had a baseline to draw.
+    """
+    drew_baseline = False
+    result = fit["lmfit_result"]
+
+    best_fit = result.best_fit
+    if step == "Discharge":
+        best_fit = -best_fit
+
+    ax.plot(
+        voltage,
+        best_fit,
+        color=colour,
+        linewidth=1.5,
+        label="Composite fit",
+    )
+
+    # Individual components
+    comps = result.eval_components(x=voltage)
+    for comp_name, component in comps.items():
+        comp_vals = -component if step == "Discharge" else component
+
+        if "bg_" in comp_name:
+            # Only if there IS one. With no free background
+            # the component is identically zero, and a flat
+            # line at zero labelled "Baseline" tells the
+            # reader the model has something it has not.
+            if float(np.nanmax(np.abs(comp_vals))) <= 0.0:
+                continue
+            drew_baseline = True
+            ax.plot(
+                voltage,
+                comp_vals,
+                "k--",
+                linewidth=0.8,
+                alpha=0.5,
+                label="Baseline",
+            )
+        else:
+            ax.fill_between(voltage, comp_vals, alpha=0.15, color=colour)
+            ax.plot(
+                voltage,
+                comp_vals,
+                color=colour,
+                linewidth=0.6,
+                alpha=0.5,
+                linestyle="--",
+            )
+    return drew_baseline
+
+
+def _draw_residuals(ax, voltage, fit, step, colour):
+    """
+    Draw the difference between the data and a fit.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Panel to draw on.
+    voltage : numpy.ndarray
+        Voltages to draw at.
+    fit : dict
+        The fit, with its ``residuals``.
+    step : str
+        ``Charge`` or ``Discharge``. Discharge is drawn with its sign reversed.
+    colour : str
+        Colour of the curve.
+    """
+    residuals = -fit["residuals"] if step == "Discharge" else fit["residuals"]
+    ax.plot(voltage, residuals, color=colour, linewidth=0.6, alpha=0.7)
+    ax.axhline(y=0, color="grey", linewidth=0.4)
+    ax.fill_between(voltage, residuals, alpha=0.1, color=colour)
+
+
+def _zoom_to_curve(ax, voltage, dqdv):
+    """
+    Limit a panel to the voltages at which the curve rises above its floor.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Panel to limit.
+    voltage : numpy.ndarray
+        Voltages of the curve.
+    dqdv : numpy.ndarray
+        The dQ/dV at each voltage.
+    """
+    # THE PANEL SHOWS THE FEATURE, NOT THE WHOLE WINDOW.
+    # No x-limit was ever set here, so both panels spanned the
+    # full analysis range. On a sharp profile that is unreadable:
+    # LTO's single peak is about 40 mV wide inside a 1.3 V window
+    # — roughly 3% of the axis — and the discharge panel renders
+    # as a vertical line. A fit was misread by 4x because of it.
+    #
+    # The limits are taken from where the CURVE actually is: the
+    # span over which |dQ/dV| stays above PEAK_FIT_XLIM_FLOOR of
+    # its own maximum, padded, with a minimum width so a very
+    # narrow peak still gets context around it rather than
+    # filling the panel edge to edge. `sharex` carries it to the
+    # residual panel. Nothing is cropped that carries signal, and
+    # a curve that genuinely fills the window is unchanged.
+    with suppress(IndexError, TypeError, ValueError):
+        _amp = np.abs(np.asarray(dqdv, float))
+        _mx = float(np.nanmax(_amp)) if _amp.size else 0.0
+        if _mx > 0:
+            _keep = np.asarray(voltage, float)[_amp >= PEAK_FIT_XLIM_FLOOR * _mx]
+            if _keep.size:
+                _lo, _hi = float(_keep.min()), float(_keep.max())
+                _pad = max(
+                    PEAK_FIT_XLIM_PAD * (_hi - _lo),
+                    0.5 * (PEAK_FIT_XLIM_MIN_V - (_hi - _lo)),
+                    0.0,
+                )
+                _v0 = float(np.nanmin(voltage))
+                _v1 = float(np.nanmax(voltage))
+                _lo, _hi = max(_v0, _lo - _pad), min(_v1, _hi + _pad)
+                if _hi > _lo:
+                    ax.set_xlim(_lo, _hi)
+
+
 def plot_fit_quality(
     processed_dqdv,
     detected_peaks,
@@ -1693,53 +1905,9 @@ def plot_fit_quality(
         ref_cycle = det["reference_cycle"]
 
         if cycles_to_show is None:
-            available = sorted({c for c, s in data})
-            cycles_to_show_actual = sorted(
-                set([c for c in key_cycles if c in available][:5])
+            cycles_to_show_actual = _cycles_to_check(
+                fs, key_cycles, {c for c, _ in data}, ref_cycle
             )
-            if ref_cycle not in cycles_to_show_actual and ref_cycle in available:
-                cycles_to_show_actual = sorted({*cycles_to_show_actual, ref_cycle})
-
-            # Add worst-fitting converged cycle for honest QC
-            converged = fs[fs["success"].eq(True)]
-            if not converged.empty:
-                worst = converged.loc[converged["r_squared"].idxmin()]
-                worst_cycle = int(worst["cycle"])
-                if worst_cycle not in cycles_to_show_actual:
-                    cycles_to_show_actual = sorted(
-                        {*cycles_to_show_actual, worst_cycle}
-                    )
-                    logger.info(
-                        f"  Including cycle {worst_cycle} "
-                        f"(lowest R² = {worst['r_squared']:.4f}, "
-                        f"{worst['step']}) for QC"
-                    )
-                else:
-                    # Worst already shown — find worst unseen
-                    unseen = converged[~converged["cycle"].isin(cycles_to_show_actual)]
-                    if not unseen.empty:
-                        worst2 = unseen.loc[unseen["r_squared"].idxmin()]
-                        w2_cycle = int(worst2["cycle"])
-                        cycles_to_show_actual = sorted(
-                            {*cycles_to_show_actual, w2_cycle}
-                        )
-                        logger.info(
-                            f"  Including cycle {w2_cycle} "
-                            f"(lowest unseen R² = "
-                            f"{worst2['r_squared']:.4f}, "
-                            f"{worst2['step']}) for QC"
-                        )
-
-            # Also include one failed cycle if any exist
-            failed = fs[fs["success"].eq(False)]
-            if not failed.empty:
-                fail_cycle = int(failed["cycle"].iloc[0])
-                fail_step = failed["step"].iloc[0]
-                if fail_cycle not in cycles_to_show_actual:
-                    cycles_to_show_actual = sorted({*cycles_to_show_actual, fail_cycle})
-                    logger.info(
-                        f"  Including cycle {fail_cycle} (FAILED, {fail_step}) for QC"
-                    )
         else:
             cycles_to_show_actual = cycles_to_show
 
@@ -1782,60 +1950,12 @@ def plot_fit_quality(
 
                 fit = fits.get((cycle, step))
                 if fit is not None and fit.get("lmfit_result") is not None:
-                    result = fit["lmfit_result"]
-
-                    best_fit = result.best_fit
-                    if step == "Discharge":
-                        best_fit = -best_fit
-
-                    ax.plot(
-                        voltage,
-                        best_fit,
-                        color=colour,
-                        linewidth=1.5,
-                        label="Composite fit",
-                    )
-
-                    # Individual components
-                    comps = result.eval_components(x=voltage)
-                    for comp_name, component in comps.items():
-                        comp_vals = -component if step == "Discharge" else component
-
-                        if "bg_" in comp_name:
-                            # Only if there IS one. With no free background
-                            # the component is identically zero, and a flat
-                            # line at zero labelled "Baseline" tells the
-                            # reader the model has something it has not.
-                            if float(np.nanmax(np.abs(comp_vals))) <= 0.0:
-                                continue
-                            _drew_baseline = True
-                            ax.plot(
-                                voltage,
-                                comp_vals,
-                                "k--",
-                                linewidth=0.8,
-                                alpha=0.5,
-                                label="Baseline",
-                            )
-                        else:
-                            ax.fill_between(
-                                voltage, comp_vals, alpha=0.15, color=colour
-                            )
-                            ax.plot(
-                                voltage,
-                                comp_vals,
-                                color=colour,
-                                linewidth=0.6,
-                                alpha=0.5,
-                                linestyle="--",
-                            )
-
-                    is_ref = cycle == ref_cycle
-                    suffix = " (REF)" if is_ref else ""
+                    _drew_baseline |= _draw_fit(ax, voltage, fit, step, colour)
+                    _suffix = " (REF)" if cycle == ref_cycle else ""
                     ax.text(
                         0.02,
                         0.95,
-                        f"R² = {fit['r_squared']:.4f}{suffix}",
+                        f"R² = {fit['r_squared']:.4f}{_suffix}",
                         transform=ax.transAxes,
                         fontsize=9,
                         va="top",
@@ -1847,16 +1967,8 @@ def plot_fit_quality(
                         },
                     )
 
-                    # Difference plot
-                    residuals = fit["residuals"]
-                    if residuals is not None:
-                        if step == "Discharge":
-                            residuals = -residuals
-                        ax_res.plot(
-                            voltage, residuals, color=colour, linewidth=0.6, alpha=0.7
-                        )
-                        ax_res.axhline(y=0, color="grey", linewidth=0.4)
-                        ax_res.fill_between(voltage, residuals, alpha=0.1, color=colour)
+                    if fit["residuals"] is not None:
+                        _draw_residuals(ax_res, voltage, fit, step, colour)
 
                 elif fit is not None and not fit.get("success", False):
                     ax.text(
@@ -1872,39 +1984,7 @@ def plot_fit_quality(
                         alpha=0.5,
                     )
 
-                # THE PANEL SHOWS THE FEATURE, NOT THE WHOLE WINDOW.
-                # No x-limit was ever set here, so both panels spanned the
-                # full analysis range. On a sharp profile that is unreadable:
-                # LTO's single peak is about 40 mV wide inside a 1.3 V window
-                # — roughly 3% of the axis — and the discharge panel renders
-                # as a vertical line. A fit was misread by 4x because of it.
-                #
-                # The limits are taken from where the CURVE actually is: the
-                # span over which |dQ/dV| stays above PEAK_FIT_XLIM_FLOOR of
-                # its own maximum, padded, with a minimum width so a very
-                # narrow peak still gets context around it rather than
-                # filling the panel edge to edge. `sharex` carries it to the
-                # residual panel. Nothing is cropped that carries signal, and
-                # a curve that genuinely fills the window is unchanged.
-                with suppress(IndexError, TypeError, ValueError):
-                    _amp = np.abs(np.asarray(dqdv, float))
-                    _mx = float(np.nanmax(_amp)) if _amp.size else 0.0
-                    if _mx > 0:
-                        _keep = np.asarray(voltage, float)[
-                            _amp >= PEAK_FIT_XLIM_FLOOR * _mx
-                        ]
-                        if _keep.size:
-                            _lo, _hi = float(_keep.min()), float(_keep.max())
-                            _pad = max(
-                                PEAK_FIT_XLIM_PAD * (_hi - _lo),
-                                0.5 * (PEAK_FIT_XLIM_MIN_V - (_hi - _lo)),
-                                0.0,
-                            )
-                            _v0 = float(np.nanmin(voltage))
-                            _v1 = float(np.nanmax(voltage))
-                            _lo, _hi = max(_v0, _lo - _pad), min(_v1, _hi + _pad)
-                            if _hi > _lo:
-                                ax.set_xlim(_lo, _hi)
+                _zoom_to_curve(ax, voltage, dqdv)
 
                 # Fit panel formatting
                 ax.set_title(f"Cycle {cycle} — {step}", fontsize=11)
@@ -1983,6 +2063,120 @@ def _areas_are_capacities(summary, step=None):
             _ok = False
             _reason = _reason or str(_s.get("area_withheld_reason") or "")
     return _ok, _reason
+
+
+# The standard error behind the band of each trend panel, how many of it make one
+# standard error of what is plotted, and where the band is clipped for display.
+_TREND_STDERR = {
+    "centre": ("centre_stderr", 1.0, TREND_BAND_CLIP_V),
+    "amplitude_area": ("amplitude_stderr", 1.0, None),
+    "fwhm": ("sigma_stderr", 2.0, TREND_BAND_CLIP_V),
+}
+
+
+def _has_stderr(peak, column):
+    """
+    Whether the fits of a tracked peak carry the errors for a band.
+
+    Parameters
+    ----------
+    peak : pandas.DataFrame
+        The reliable cycles of one tracked peak.
+    column : str
+        Column that is plotted: ``centre``, ``amplitude_area`` or ``fwhm``.
+
+    Returns
+    -------
+    bool
+        ``True`` if there are two cycles or more and any has a standard error.
+    """
+    error_column = _TREND_STDERR[column][0]
+    return (
+        error_column in peak.columns
+        and len(peak) >= 2
+        and bool(peak[error_column].notna().any())
+    )
+
+
+def _has_split_widths(peak):
+    """
+    Whether a tracked peak was fitted with a separate width for each flank.
+
+    Parameters
+    ----------
+    peak : pandas.DataFrame
+        The cycles of one tracked peak.
+
+    Returns
+    -------
+    bool
+        ``True`` if any cycle has a standard error for the right-hand width.
+    """
+    return "sigma_r_stderr" in peak.columns and bool(
+        peak["sigma_r_stderr"].notna().any()
+    )
+
+
+def _stderr_band(peak, column):
+    """
+    The band of one standard error either side of a trend.
+
+    Until 1.9.0.4 only the centre carried one, although the fit returns a
+    standard error for every parameter and `track_peaks` carries them all into
+    `tracked_df`: the area panel simply was not reading `amplitude_stderr`, and
+    FWHM is 2 x sigma exactly (`fitting._FWHM_FACTOR`), so its error is
+    2 x sigma_stderr. A trend drawn without them invites the reader to believe
+    a wobble that the fit itself calls noise.
+
+    Parameters
+    ----------
+    peak : pandas.DataFrame
+        The reliable cycles of one tracked peak.
+    column : str
+        Column that is plotted: ``centre``, ``amplitude_area`` or ``fwhm``.
+
+    Returns
+    -------
+    tuple[pandas.Series, pandas.Series, int]
+        The lower edge, the upper edge and how many errors were clipped.
+    """
+    error_column, error_scale, limit = _TREND_STDERR[column]
+    error = peak[error_column].fillna(0) * error_scale
+    if column == "fwhm" and _has_split_widths(peak):
+        # FWHM IS NO LONGER 2 x SIGMA. With a split lineshape it is
+        # sigma + sigma_r, so its error is the two errors ADDED — not in
+        # quadrature: the widths are tied by one shared ratio
+        # (sigma_r = k * sigma), so they move together and a quadrature sum
+        # would understate a correlated pair. On LTO, where k is about 9, the
+        # old 2 x sigma_stderr drew a band five times too narrow.
+        error = peak["sigma_stderr"].fillna(0) + peak["sigma_r_stderr"].fillna(0)
+    clipped = 0
+    if limit is not None:
+        # Clipped for display: one unconverged cycle otherwise draws a triangle
+        # across the panel. COUNTED, because `_BAND_NOTE` in the caption tells
+        # the reader to look for a band wider than the trend it describes — and
+        # after a 20 mV cap no such band can be drawn on these two panels, so
+        # the instruction was unfollowable. NMC cell B has a `centre_stderr` of
+        # 14.7 V on a row flagged reliable; P3 cell C one of 153 V. Both
+        # rendered as a tidy +/-20 mV.
+        clipped = int((error > limit).sum())
+        error = error.clip(upper=limit)
+    else:
+        # No natural ceiling on an area, so clip to the peak's own median area
+        # instead of a constant.
+        median_area = float(peak["amplitude_area"].abs().median())
+        if np.isfinite(median_area) and median_area > 0:
+            error = error.clip(upper=median_area)
+    lower = peak[column] - error
+    if column in ("fwhm", "amplitude_area"):
+        # A NEGATIVE WIDTH IS NOT A LOWER BOUND. On LTO cell C cycle 10
+        # `sigma_stderr` (3.603e-3) exceeded `sigma` (3.000e-3) — a component
+        # sitting on its floor, whose error is therefore not a measurement
+        # either — and the band was drawn through zero into negative FWHM.
+        # Clipped here so the figure cannot state an impossibility; the flag
+        # that says WHY belongs in the table.
+        lower = lower.clip(lower=0.0)
+    return lower, peak[column] + error, clipped
 
 
 def plot_tracked_trends(tracked, user_parameters, save_location=None, file_format=None):
@@ -2080,80 +2274,15 @@ def plot_tracked_trends(tracked, user_parameters, save_location=None, file_forma
                             fillstyle="none",
                             alpha=0.35,
                         )
-                    # A +/-1 sigma envelope on all three panels. Until
-                    # 1.9.0.4 only the centre carried one, although the fit
-                    # returns a standard error for every parameter and
-                    # `track_peaks` carries them all into `tracked_df`: the
-                    # area panel simply was not reading `amplitude_stderr`,
-                    # and FWHM is 2 x sigma exactly (`fitting._FWHM_FACTOR`),
-                    # so its error is 2 x sigma_stderr. A trend drawn without
-                    # them invites the reader to believe a wobble that the
-                    # fit itself calls noise.
-                    _err_col, _err_scale, _clip = {
-                        "centre": ("centre_stderr", 1.0, TREND_BAND_CLIP_V),
-                        "amplitude_area": ("amplitude_stderr", 1.0, None),
-                        "fwhm": ("sigma_stderr", 2.0, TREND_BAND_CLIP_V),
-                    }[col]
-                    if (
-                        _err_col in pk_good.columns
-                        and not pk_good.empty
-                        and pk_good[_err_col].notna().any()
-                        and len(pk_good) >= 2
-                    ):
-                        se = pk_good[_err_col].fillna(0) * _err_scale
-                        if (
-                            col == "fwhm"
-                            and "sigma_r_stderr" in pk_good.columns
-                            and pk_good["sigma_r_stderr"].notna().any()
-                        ):
-                            _split_seen = True
-                        if col == "fwhm" and "sigma_r_stderr" in pk_good.columns:
-                            # FWHM IS NO LONGER 2 x SIGMA. With a split
-                            # lineshape it is sigma + sigma_r, so its error is
-                            # the two errors ADDED — not in quadrature: the
-                            # widths are tied by one shared ratio
-                            # (sigma_r = k * sigma), so they move together and
-                            # a quadrature sum would understate a correlated
-                            # pair. On LTO, where k is about 9, the old
-                            # 2 x sigma_stderr drew a band five times too
-                            # narrow.
-                            _sr = pk_good["sigma_r_stderr"]
-                            if _sr.notna().any():
-                                se = pk_good["sigma_stderr"].fillna(0) + _sr.fillna(0)
-                        if _clip is not None:
-                            # Clipped for display: one unconverged cycle
-                            # otherwise draws a triangle across the panel.
-                            # COUNTED, because `_BAND_NOTE` in the caption
-                            # tells the reader to look for a band wider than
-                            # the trend it describes — and after a 20 mV cap
-                            # no such band can be drawn on these two panels,
-                            # so the instruction was unfollowable. NMC cell B
-                            # has a `centre_stderr` of 14.7 V on a row flagged
-                            # reliable; P3 cell C one of 153 V. Both rendered
-                            # as a tidy +/-20 mV.
-                            _n_band_clipped += int((se > _clip).sum())
-                            se = se.clip(upper=_clip)
-                        else:
-                            # No natural ceiling on an area, so clip to the
-                            # peak's own median area instead of a constant.
-                            _med = float(pk_good["amplitude_area"].abs().median())
-                            if np.isfinite(_med) and _med > 0:
-                                se = se.clip(upper=_med)
-                        _lo = (pk_good[col] - se) * scale
-                        if col in ("fwhm", "amplitude_area"):
-                            # A NEGATIVE WIDTH IS NOT A LOWER BOUND. On LTO
-                            # cell C cycle 10 `sigma_stderr` (3.603e-3)
-                            # exceeded `sigma` (3.000e-3) — a component
-                            # sitting on its floor, whose error is therefore
-                            # not a measurement either — and the band was
-                            # drawn through zero into negative FWHM. Clipped
-                            # here so the figure cannot state an impossibility;
-                            # the flag that says WHY belongs in the table.
-                            _lo = _lo.clip(lower=0.0)
+                    # A +/-1 sigma envelope on all three panels.
+                    if _has_stderr(pk_good, col):
+                        lower, upper, clipped = _stderr_band(pk_good, col)
+                        _n_band_clipped += clipped
+                        _split_seen |= col == "fwhm" and _has_split_widths(pk_good)
                         ax.fill_between(
                             pk_good["cycle"],
-                            _lo,
-                            (pk_good[col] + se) * scale,
+                            lower * scale,
+                            upper * scale,
                             alpha=0.15,
                             color=clr,
                         )
