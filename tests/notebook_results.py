@@ -304,3 +304,57 @@ def tracked(name: str) -> tracking.TrackingResult:
         assessed(name),
         verbose=False,
     )
+
+
+@cache
+def recorded_fits(name: str) -> peak_fitting.FittingResult:
+    """
+    Read the notebook's own fits of a test file, so that what follows from them does not depend on the machine.
+
+    Parameters
+    ----------
+    name : str
+        The test file.
+
+    Returns
+    -------
+    peak_fitting.FittingResult
+        A fitting result with the notebook's fits and nothing else.
+    """
+    results = read_json("fitting", name, "fit_results.json")
+    return peak_fitting.FittingResult(
+        results=[fit | {"key": tuple(fit["key"])} for fit in results]
+    )
+
+
+@cache
+def recorded_tracking(name: str) -> tracking.TrackingResult:
+    """
+    Run the tracking stage on the notebook's own fits of a test file.
+
+    Parameters
+    ----------
+    name : str
+        The test file.
+
+    Returns
+    -------
+    tracking.TrackingResult
+        Its result.
+    """
+    signals = preprocessed(name).signals
+    closure = read_json("quality", name, "quality.json")["closure"]
+    quality_of_fit = assessment.AssessmentResult(
+        intervals={tuple(fit["key"]): (fit["lo"], fit["hi"]) for fit in closure},
+        unattributed={tuple(fit["key"]): fit["unattributed"] for fit in closure},
+        fidelity=assessment.fidelities(signals),
+    )
+    return tracking.run(
+        loaded(name),
+        preprocessed(name),
+        checked(name),
+        detected(name).detection,
+        recorded_fits(name),
+        quality_of_fit,
+        verbose=False,
+    )
