@@ -923,7 +923,7 @@ def _unusable(ct):
     reasons not to plot a point; they are kept as separate columns so the
     CSV still says which is which.
     """
-    if ct is None or not len(ct):
+    if ct is None or ct.empty:
         return pd.Series(dtype=bool)
     bad = pd.Series(False, index=ct.index)
     for col in ("Incomplete", "Partial_Final"):
@@ -937,7 +937,7 @@ def _unusable_cycles(ct):
     rebuild their y-values from the raw records and can only be told which
     cycles to drop."""
     bad = _unusable(ct)
-    if ct is None or not len(bad) or "Cycle" not in ct.columns:
+    if ct is None or bad.empty or "Cycle" not in ct.columns:
         return set()
     return set(
         pd.to_numeric(ct.loc[bad, "Cycle"], errors="coerce")
@@ -952,7 +952,7 @@ def _ct_with_flag(ct, value_col):
     folded into the flag, so a caller's existing `~df['Incomplete']` mask
     excludes it too."""
     out = ct[["Cycle", value_col]].copy()
-    out["Incomplete"] = _unusable(ct).values
+    out["Incomplete"] = _unusable(ct).to_numpy()
     return out
 
 
@@ -1056,7 +1056,7 @@ def cycling_summary(
         # after Cell 4b normalisation)
         cycle_df["CE_%"] = coulombic_efficiency(
             cycle_df["Discharge_mAh_g"], cycle_df["Charge_mAh_g"]
-        ).values
+        ).to_numpy()
 
         # --- Detect incomplete cycles (v1.7.1: protocol-level only) ---
         incomplete_flags = _detect_incomplete_cycles(
@@ -1645,7 +1645,7 @@ def cycling_summary(
             if combined is None:
                 combined = export_df
             else:
-                combined = pd.merge(combined, export_df, on="Cycle", how="outer")
+                combined = combined.merge(export_df, on="Cycle", how="outer")
 
         if combined is not None:
             combined = combined.sort_values("Cycle").reset_index(drop=True)
@@ -2354,7 +2354,7 @@ def comparative_capacity(
             plot_data = pd.DataFrame(
                 {
                     "Cycle": grp.max().index.astype(int),
-                    "Discharge_Capacity": (grp.max() - grp.min()).values,
+                    "Discharge_Capacity": (grp.max() - grp.min()).to_numpy(),
                     "Incomplete": False,
                 }
             )
@@ -2635,7 +2635,7 @@ def capacity_retention(
             cap_df = pd.DataFrame(
                 {
                     "Cycle": grp.max().index.astype(int),
-                    "Discharge_Capacity": (grp.max() - grp.min()).values,
+                    "Discharge_Capacity": (grp.max() - grp.min()).to_numpy(),
                     "Incomplete": False,
                 }
             )
@@ -2858,7 +2858,7 @@ def fade_rate(
             cap_df = pd.DataFrame(
                 {
                     "Cycle": grp.max().index.astype(int),
-                    "Discharge_mAh_g": (grp.max() - grp.min()).values,
+                    "Discharge_mAh_g": (grp.max() - grp.min()).to_numpy(),
                     "Incomplete": False,
                 }
             )
@@ -4346,8 +4346,8 @@ def energy_efficiency(
 
             if len(dc) >= 3:
                 dc_sorted = dc.sort_values("Discharge_Capacity")
-                Q_d = dc_sorted["Discharge_Capacity"].values
-                V_d = dc_sorted["Voltage"].values
+                Q_d = dc_sorted["Discharge_Capacity"].to_numpy()
+                V_d = dc_sorted["Voltage"].to_numpy()
 
                 row["Discharge_Energy"] = abs(trapezoid(V_d, Q_d))
             else:
@@ -4360,8 +4360,8 @@ def energy_efficiency(
 
             if len(cc) >= 3:
                 cc_sorted = cc.sort_values("Charge_Capacity")
-                Q_c = cc_sorted["Charge_Capacity"].values
-                V_c = cc_sorted["Voltage"].values
+                Q_c = cc_sorted["Charge_Capacity"].to_numpy()
+                V_c = cc_sorted["Voltage"].to_numpy()
 
                 row["Charge_Energy"] = abs(trapezoid(V_c, Q_c))
             else:
@@ -4392,7 +4392,7 @@ def energy_efficiency(
                 out[c] = np.nan
         out["CE_%"] = coulombic_efficiency(
             out["Discharge_mAh_g"], out["Charge_mAh_g"]
-        ).values
+        ).to_numpy()
 
         # --- mean voltages: energy / that same capacity ------------------
         # Voltage efficiency decomposes the energy loss: EE ~ CE * VE / 100.
@@ -5451,7 +5451,7 @@ def rate_capability(
             cap_df = pd.DataFrame(
                 {
                     "Cycle": grp.max().index.astype(int),
-                    "Discharge_mAh_g": (grp.max() - grp.min()).values,
+                    "Discharge_mAh_g": (grp.max() - grp.min()).to_numpy(),
                     "Incomplete": False,
                 }
             )
@@ -5477,7 +5477,7 @@ def rate_capability(
             cap_df = cap_df[~cap_df["Incomplete"]].copy()
 
         # Merge current and capacity data
-        merged = pd.merge(cap_df, current_df, on="Cycle", how="inner")
+        merged = cap_df.merge(current_df, on="Cycle", how="inner")
 
         if merged.empty:
             continue

@@ -1115,7 +1115,9 @@ def plot_dqdv_heatmap(
         # below the first measured point was painted as a flat band of colour
         # that no measurement supports. Both faults are silent, and both are
         # present on every dataset in every run on disk.
-        _vals = [data[(c, step)]["Voltage"].values for c in cycles if (c, step) in data]
+        _vals = [
+            data[(c, step)]["Voltage"].to_numpy() for c in cycles if (c, step) in data
+        ]
         _vals = [v[np.isfinite(v)] for v in _vals]
         _vals = [v for v in _vals if v.size]
         if _vals:
@@ -1134,8 +1136,8 @@ def plot_dqdv_heatmap(
             if (cycle, step) not in data:
                 continue
             df = data[(cycle, step)]
-            _v = df["Voltage"].values
-            _y = df["dQ/dV_processed"].values
+            _v = df["Voltage"].to_numpy()
+            _y = df["dQ/dV_processed"].to_numpy()
             _m = np.isfinite(_v) & np.isfinite(_y)
             if _m.sum() < 2:
                 continue
@@ -1448,7 +1450,7 @@ def plot_detected_peaks(
                     continue
 
                 df = data[(cycle, step)]
-                v, dq = df["Voltage"].values, df["dQ/dV_processed"].values
+                v, dq = df["Voltage"].to_numpy(), df["dQ/dV_processed"].to_numpy()
                 is_ref = cycle == ref_cycle
                 clr = COLOUR_CHARGE if step == "Charge" else COLOUR_DISCHARGE
                 ax.plot(v, dq, color=clr, linewidth=1.5 if is_ref else 1.0, alpha=0.9)
@@ -1660,7 +1662,7 @@ def plot_fit_quality(
                 cycles_to_show_actual = sorted(set(cycles_to_show_actual + [ref_cycle]))
 
             # Add worst-fitting converged cycle for honest QC
-            converged = fs[fs["success"] == True]
+            converged = fs[fs["success"].eq(True)]
             if not converged.empty:
                 worst = converged.loc[converged["r_squared"].idxmin()]
                 worst_cycle = int(worst["cycle"])
@@ -1690,7 +1692,7 @@ def plot_fit_quality(
                         )
 
             # Also include one failed cycle if any exist
-            failed = fs[fs["success"] == False]
+            failed = fs[fs["success"].eq(False)]
             if not failed.empty:
                 fail_cycle = int(failed["cycle"].iloc[0])
                 fail_step = failed["step"].iloc[0]
@@ -1733,8 +1735,8 @@ def plot_fit_quality(
                     continue
 
                 df = data[(cycle, step)]
-                voltage = df["Voltage"].values
-                dqdv = df["dQ/dV_processed"].values
+                voltage = df["Voltage"].to_numpy()
+                dqdv = df["dQ/dV_processed"].to_numpy()
 
                 colour = COLOUR_CHARGE if step == "Charge" else COLOUR_DISCHARGE
                 ax.plot(
@@ -2417,7 +2419,7 @@ def plot_capacity_attribution(
             _plotted = adf.copy()
             _kept = np.zeros(len(_plotted), dtype=bool)
             for _, _, _, _fc in peak_info:
-                _kept |= _plotted[_fc].notna().values
+                _kept |= _plotted[_fc].notna().to_numpy()
             _plotted = _plotted[_kept]
             _n_withheld = int(len(adf) - len(_plotted))
             # ...AND WITHHELD PER PEAK IS NOT ZERO EITHER. The row filter above
@@ -2437,7 +2439,7 @@ def plot_capacity_attribution(
             for i, (pid, _, ref_str, frac_col) in enumerate(peak_info):
                 _miss = int(_plotted[frac_col].isna().sum())
                 _cells_withheld += _miss
-                fracs = _plotted[frac_col].fillna(0).values * 100
+                fracs = _plotted[frac_col].fillna(0).to_numpy() * 100
                 ax2.bar(
                     _plotted["cycle"],
                     fracs,
@@ -2466,13 +2468,13 @@ def plot_capacity_attribution(
                     (
                         "\n".join(_msg) + " —\nthe peak/background split is "
                         "not\ndetermined by the data"
-                        if not len(_plotted)
+                        if _plotted.empty
                         else "; ".join(_msg)
                     ),
                     transform=ax2.transAxes,
                     ha="center",
-                    va="center" if not len(_plotted) else "top",
-                    fontsize=10 if not len(_plotted) else 8,
+                    va="center" if _plotted.empty else "top",
+                    fontsize=10 if _plotted.empty else 8,
                     color="#666666",
                     bbox={
                         "boxstyle": "round,pad=0.4",

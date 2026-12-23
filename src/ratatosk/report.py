@@ -626,7 +626,7 @@ def _facts(
         icol = cycle_column(t, ("Incomplete",))
         _cmax = t["Cycle"].max()
         f["n_cycles"] = int(_cmax) if pd.notna(_cmax) else None
-        good = t[t[icol] != True] if icol else t
+        good = t[t[icol].ne(True)] if icol else t
         # A half-cycle the export caught mid-flight is not a measurement.
         f["in_progress"] = sorted(in_progress or ())
         f["partial_final"] = _trailing_partial(good, dcol, f["in_progress"])
@@ -757,12 +757,12 @@ def _facts(
         # that heading instead; listing it twice reads as two faults.
         _an = integrity[integrity["band"] == "ANOMALOUS"]
         if "over_theoretical" in _an:
-            _an = _an[_an["over_theoretical"] != True]
+            _an = _an[_an["over_theoretical"].ne(True)]
         f["anomalous"] = _an.sort_values("parasitic_fraction", ascending=False)
         f["parasitic_total"] = float(integrity["parasitic_charge"].sum())
         f["plateau_total"] = float(integrity["plateau_charge"].sum())
         if "over_theoretical" in integrity:
-            ot = integrity["over_theoretical"] == True
+            ot = integrity["over_theoretical"].eq(True)
             f["over_theoretical"] = integrity[ot].sort_values(
                 "capacity_ratio", ascending=False
             )
@@ -1575,7 +1575,7 @@ def _lineshape_sentence(f):
             " Only one direction was fitted with a split lineshape, so "
             "there is nothing here to compare it with."
         )
-    elif (max(_ks) > 1.0) and (min(_ks) < 1.0):
+    elif min(_ks) < 1.0 < max(_ks):
         _lean = (
             " The two directions lean OPPOSITE ways, which is what a "
             "kinetic tail or a spread of particle sizes gives and is not "
@@ -1711,7 +1711,7 @@ def _census_sentence(f):
         rn, rc = s.get("reference_n"), s.get("reference_cycle")
         if rn is not None and rc is not None:
             _p.append(f"; the reference cycle ({rc}) got {rn}")
-            if rn <= s["lo"] and s["hi"] > s["lo"]:
+            if rn <= s["lo"] < s["hi"]:
                 _p.append(
                     " — **the thinnest fit in the dataset**, and every "
                     "tracked feature, every drift rate and the whole "
@@ -3150,7 +3150,7 @@ def _spread(values):
     these values come from report facts where a missing number is `None`, and
     `np.isfinite(None)` raises rather than returning False.
     """
-    v = pd.to_numeric(pd.Series(list(values)), errors="coerce").dropna().values
+    v = pd.to_numeric(pd.Series(list(values)), errors="coerce").dropna().to_numpy()
     if v.size < 2:
         return np.nan
     med = float(np.median(v))
@@ -3228,7 +3228,7 @@ def _mean_sd(values, *, ddof=REPLICATE_SD_DDOF):
     `sd` is NaN for a single cell — one measurement has no spread, and
     reporting 0 would claim a precision nothing established.
     """
-    v = pd.to_numeric(pd.Series(list(values)), errors="coerce").dropna().values
+    v = pd.to_numeric(pd.Series(list(values)), errors="coerce").dropna().to_numpy()
     if v.size == 0:
         return (np.nan, np.nan, 0)
     if v.size < 2:
@@ -3565,7 +3565,9 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
         _lc = pd.to_numeric(g["last_cycle"], errors="coerce").dropna()
         entry["last_cycle_min"] = float(_lc.min()) if len(_lc) else np.nan
         entry["last_cycle_max"] = float(_lc.max()) if len(_lc) else np.nan
-        entry["last_cycle_mixed"] = bool(len(_lc) > 1 and _lc.nunique() > 1)
+        entry["last_cycle_mixed"] = (
+            bool((_lc != _lc.iloc[0]).any()) if len(_lc) else False
+        )
         gf = g[g["retention"].notna()]
         entry["n_compared"] = len(gf)
         if np.isfinite(s_ret) and len(gf) >= 3:
