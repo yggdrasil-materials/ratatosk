@@ -45,18 +45,27 @@ number currently depends on either quantity.
 from __future__ import annotations
 
 import builtins as _builtins
+import glob
 import os
 import re
+import warnings
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from loguru import logger
 
+try:
+    import tkinter as tk
+    from tkinter import filedialog
+except ImportError:  # Python built without Tk, as on many servers
+    tk = None
+
 # The final summary block prints display names. `_get_display_name` lives in
 # `plots` because every figure needs it; importing it here rather than keeping
 # a second copy is what stops the two drifting apart. `plots` does not import
 # `params`, so there is no cycle.
+from . import plots as _plots
 from .cycling import rate_protocol, snap_crate
 from .plots import _get_display_name
 from .preprocess import KEYS_BY_DQDV_METHOD, PREPROCESS_DEFAULTS
@@ -198,10 +207,8 @@ def extract_neware_metadata(source):
         # it once per file. It is not a problem with the data and it buries
         # the loading messages, so it is silenced here rather than left to
         # scroll past eight times.
-        import warnings as _w
-
-        with _w.catch_warnings():
-            _w.filterwarnings("ignore", message=".*no default style.*")
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*no default style.*")
             df_test = pd.read_excel(source, sheet_name="test", header=None)
     except ValueError:
         # pandas raises ValueError for a sheet that is not in the workbook.
@@ -395,19 +402,7 @@ default_dqdv_charge_linestyle = "-"
 default_dqdv_discharge_linestyle = "-"
 
 
-default_key_cycles = [1, 5, 10, 20, 30, 40, 50]
-# `plots.DEFAULT_KEY_CYCLES` mirrors this (importing params into plots would
-# be a cycle), so the two are checked against each other rather than trusted.
-_plots_key_cycles = None
-try:
-    from .plots import DEFAULT_KEY_CYCLES as _plots_key_cycles
-except Exception:  # pragma: no cover
-    pass
-if _plots_key_cycles is not None and list(_plots_key_cycles) != default_key_cycles:
-    raise RuntimeError(
-        "params.default_key_cycles and plots.DEFAULT_KEY_CYCLES disagree: "
-        f"{default_key_cycles} vs {list(_plots_key_cycles)}"
-    )
+default_key_cycles = list(_plots.DEFAULT_KEY_CYCLES)
 
 
 default_electrode_diameter_mm = 12.0
@@ -2372,12 +2367,7 @@ def pick_files_dialog(initialdir=None, title="Select one or more cycler files"):
     The `-topmost` / `update()` pair is not decoration: without it the dialog
     opens BEHIND the Jupyter window on Windows and the run appears to hang.
     """
-    if not USE_FILE_DIALOG:
-        return None
-    try:
-        import tkinter as tk
-        from tkinter import filedialog
-    except Exception:
+    if not USE_FILE_DIALOG or tk is None:
         return None
     root = None
     try:
@@ -2609,8 +2599,6 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
     Returns the path, or "" if nothing was found. Everything tried is left on
     `find_data_dir.searched` so the caller's error message can list it.
     """
-    import glob as _glob
-
     tried, empty = [], []
     env = os.environ.get(DATA_DIR_ENV, "").strip()
     order = ([env] if env else []) + [str(p) for p in (extra or [])]
@@ -2634,7 +2622,7 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
         try:
             if not os.path.isdir(cand):
                 continue
-            if _glob.glob(os.path.join(cand, pattern)):
+            if glob.glob(os.path.join(cand, pattern)):
                 found = cand
                 break
             empty.append(cand)
@@ -2648,7 +2636,7 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
             _why = (
                 "$" + DATA_DIR_ENV
                 if env and found == env
-                else f"{len(_glob.glob(os.path.join(found, pattern)))} "
+                else f"{len(glob.glob(os.path.join(found, pattern)))} "
                 f"file(s) matching {pattern}"
             )
             print(entry("data folder", "found", _why))

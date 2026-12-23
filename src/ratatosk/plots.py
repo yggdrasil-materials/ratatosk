@@ -57,7 +57,6 @@ from __future__ import annotations
 import os
 import re
 
-import matplotlib.colors as mcolors  # noqa: F401  (used by ported code)
 import matplotlib.patheffects as path_effects
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
@@ -65,6 +64,7 @@ import numpy as np
 import pandas as pd
 from matplotlib import cm, gridspec
 from matplotlib.colors import Normalize
+from matplotlib.lines import Line2D
 
 from . import fitting as _ft
 from .style import (
@@ -696,8 +696,6 @@ def plot_dqdv_key_cycles_combined(
             cbar.set_label("Cycle number", fontsize=12)
             cbar.ax.tick_params(labelsize=10)
         else:
-            from matplotlib.lines import Line2D
-
             handles = [
                 Line2D(
                     [0],
@@ -1397,8 +1395,6 @@ def plot_detected_peaks(
       ■    green  = shoulder peaks (d² detected)
       ◆    purple = truncated peaks (retained but clipped at window edge)
     """
-    import matplotlib.pyplot as plt
-
     for name in processed_dqdv:
         result = processed_dqdv[name]
         det = detected_peaks[name]

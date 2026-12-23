@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import getpass
 import hashlib
+import importlib
+import importlib.util
 import json
 import os
 import platform
@@ -38,6 +40,20 @@ import shutil
 import sys
 from datetime import UTC, datetime
 
+import numpy as np
+
+from . import (
+    analyse,
+    cycling,
+    detect,
+    fitting,
+    io,
+    plots,
+    quality,
+    report,
+    signal,
+)
+from . import params as params_module
 from .style import WORKING_ION_WORDS
 
 __all__ = [
@@ -56,6 +72,19 @@ __all__ = [
 FREEZE_ROOT_NAME = "published"  # frozen runs live here, never overwritten
 HASH_CHUNK = 1 << 20
 _MISSING = object()  # "this value is not a recordable flag"
+# The modules whose constants `default_flags` records, in the order it records them.
+_FLAG_MODULES = (
+    signal,
+    detect,
+    fitting,
+    quality,
+    analyse,
+    plots,
+    cycling,
+    io,
+    params_module,
+    report,
+)
 
 # Where each output lands. Rules are ordered and the first match wins:
 # 'capacity_attribution' must be caught as a descriptor before the generic
@@ -139,12 +168,6 @@ def default_flags():
     complete whatever order the notebook was run in. 1.8.7 read a hardcoded
     name list out of `globals()`, and noted in its own docstring that a flag
     defined in Module 4 could not be seen from Cell 3b.
-
-    Works in BOTH builds. The package has modules to ask; the inline notebook
-    is one flat namespace with no modules at all, so the relative import
-    below raised `ImportError` there and — since `start_run` does not catch
-    it — the flags were never recorded in the notebook anyone actually runs.
-    In that build the constants are plain globals and are read directly.
     """
 
     def _scalar(v):
@@ -163,58 +186,14 @@ def default_flags():
         return _MISSING
 
     out = {}
-    try:
-        from . import (
-            analyse,
-            cycling,
-            detect,
-            fitting,
-            io,
-            params,
-            plots,
-            quality,
-            report,
-            signal,
-        )  # inline-ok: the notebook
-
-        # has no package, raises ImportError here, and the `except` below
-        # reads the same constants from the flat namespace instead. Deliberate
-        # and handled — see the docstring.
-        mods = [
-            signal,
-            detect,
-            fitting,
-            quality,
-            analyse,
-            plots,
-            cycling,
-            io,
-            params,
-            report,
-        ]
-    except ImportError:
-        mods = []
-
-    if mods:
-        for mod in mods:
-            short = mod.__name__.rsplit(".", 1)[-1]
-            for k in dir(mod):
-                if not re.fullmatch(r"[A-Z][A-Z0-9_]*", k):
-                    continue
-                v = _scalar(getattr(mod, k))
-                if v is not _MISSING:
-                    out[f"{short}.{k}"] = v
-        return out
-
-    # Flattened notebook: one namespace, no modules. The names are the same;
-    # only the module prefix is unavailable, so they are recorded bare.
-    g = dict(globals())
-    for k, raw in list(g.items()):
-        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", k):
-            continue
-        v = _scalar(raw)
-        if v is not _MISSING:
-            out[k] = v
+    for mod in _FLAG_MODULES:
+        short = mod.__name__.rsplit(".", 1)[-1]
+        for k in dir(mod):
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]*", k):
+                continue
+            v = _scalar(getattr(mod, k))
+            if v is not _MISSING:
+                out[f"{short}.{k}"] = v
     return out
 
 
@@ -239,15 +218,13 @@ def _jsonable(obj):
     fails to write is worse than no manifest at all.
     """
     try:
-        import numpy as _np
-
-        if isinstance(obj, (_np.integer,)):
+        if isinstance(obj, (np.integer,)):
             return int(obj)
-        if isinstance(obj, (_np.floating,)):
+        if isinstance(obj, (np.floating,)):
             return float(obj)
-        if isinstance(obj, (_np.bool_,)):
+        if isinstance(obj, (np.bool_,)):
             return bool(obj)
-        if isinstance(obj, _np.ndarray):
+        if isinstance(obj, np.ndarray):
             return obj.tolist()
     except Exception:
         pass
@@ -269,9 +246,6 @@ def _package_versions():
     'not installed' and 'import failed' are now distinguished, because
     'not loaded' read as "we did not check" when it meant "it was not there".
     """
-    import importlib
-    import importlib.util
-
     out = {}
     for mod in (
         "numpy",

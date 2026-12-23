@@ -3,20 +3,11 @@ Where the scientific stack changed under us, handled in one place.
 
 Why this module exists
 ----------------------
-`np.trapz` was REMOVED in numpy 2.0 and `np.trapezoid` does not exist before
-it. The codebase had all three responses to that at once: nine direct calls to
-`np.trapezoid` (numpy 2 only), a `trapz` alias imported unconditionally from
-numpy (crashes on numpy 1), and a careful `getattr` fallback in two places —
-one of which sat twenty-five lines AFTER the crashing import, so it could
-never run.
-
-The result was an undeclared hard dependency on numpy >= 2. On a numpy 1.26
-Anaconda environment, which is still common, Cell 1 died with
-`ImportError: cannot import name 'trapezoid'` and nothing in the notebook
-explained why.
-
-One name, defined once, used everywhere. Nothing else in the package should
-reach for `np.trapz` or `np.trapezoid` directly.
+The trapezium rule has been called both `np.trapz` and `np.trapezoid`, and
+the codebase once answered that in three different ways, one of which crashed
+on import. It is defined once here and used everywhere; nothing else in the
+package should reach for the numpy name directly. Ratatosk now requires a
+numpy that has `np.trapezoid`, so no fallback is needed.
 
 The environment check
 ---------------------
@@ -30,16 +21,16 @@ three cells later as an unrelated error.
 
 from __future__ import annotations
 
+import importlib
 import os
+import platform
 import sys
 
 import numpy as np
 
 __all__ = ["PYTHON_MINIMUM", "TESTED_AGAINST", "check_environment", "trapezoid"]
 
-# `np.trapezoid` on numpy >= 2, `np.trapz` before it. Identical signature and
-# identical results; only the name changed.
-trapezoid = getattr(np, "trapezoid", None) or np.trapz
+trapezoid = np.trapezoid
 
 # What this pipeline has actually been run against. Not a hard requirement —
 # see the module docstring — but the numbers a bug report should quote.
@@ -71,8 +62,6 @@ def _tuple(version):
 
 def installed_versions():
     """`{package: version string}` for everything the pipeline imports."""
-    import importlib
-
     found = {}
     for name in (
         "numpy",
@@ -113,22 +102,18 @@ def numerical_backend():
     it ran on. The manifest recorded Python and package versions, which are
     identical across those two machines and therefore explain nothing.
     """
-    import platform as _pf
-
     out = dict(
-        system=_pf.system(),
-        release=_pf.release(),
-        machine=_pf.machine(),
-        processor=_pf.processor() or "",
-        python_implementation=_pf.python_implementation(),
+        system=platform.system(),
+        release=platform.release(),
+        machine=platform.machine(),
+        processor=platform.processor() or "",
+        python_implementation=platform.python_implementation(),
     )
     # The BLAS numpy is linked against. `__config__` has changed shape more
     # than once, so every access is guarded and a failure records that it
     # could not be read rather than dropping the field.
     try:
-        import numpy as _np
-
-        _cfg = getattr(_np, "__config__", None)
+        _cfg = getattr(np, "__config__", None)
         _show = getattr(_cfg, "show", None)
         _blas = None
         if _show is not None:

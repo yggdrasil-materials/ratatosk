@@ -24,9 +24,11 @@ its colour says in hue, so a log file with the codes stripped loses nothing.
 
 from __future__ import annotations
 
+import ctypes
 import math
 import os
 import sys
+import textwrap
 
 __all__ = [
     "ENTRY_LINE_WIDTH",
@@ -60,8 +62,6 @@ def _enable_windows_vt():
     if os.name != "nt":
         return True
     try:
-        import ctypes
-
         k = ctypes.windll.kernel32
         for handle in (-11, -12):  # stdout, stderr
             h = k.GetStdHandle(handle)
@@ -80,14 +80,11 @@ def supports_colour():
         return False
     if os.environ.get("FORCE_COLOR"):
         return True
-    # A notebook's stdout is not a tty but does render ANSI.
-    try:
-        from IPython import get_ipython
-
-        if get_ipython() is not None:
-            return _enable_windows_vt()
-    except Exception:  # noqa: BLE001
-        pass
+    # A notebook's stdout is not a tty but does render ANSI. A notebook has
+    # already imported IPython, so there is no need to import it to find out.
+    ipython = sys.modules.get("IPython")
+    if ipython is not None and ipython.get_ipython() is not None:
+        return _enable_windows_vt()
     if not hasattr(sys.stdout, "isatty") or not sys.stdout.isatty():
         return False
     return _enable_windows_vt()
@@ -275,8 +272,6 @@ def entry(label, value, note="", label_width=22, value_width=16, indent=2):
     continues on the next line, aligned under the note, so the value column
     stays scannable.
     """
-    import textwrap
-
     pad = " " * indent
     # A LABEL LONGER THAN ITS COLUMN must not run into the value. `f"{x:<22}"`
     # pads a short label and does nothing at all to a long one, so
@@ -321,8 +316,6 @@ def verdict(level, text, label="verdict", label_width=22, indent=2):
     the text says it in words as well — so the line survives being pasted
     into an email, a log, or a colourblind reader's terminal.
     """
-    import textwrap
-
     glyph, _ = _MARK.get(level, ("", ""))
     col = {"ok": S.OK, "caution": S.CAUTION, "bad": S.BAD}.get(level, "")
     pad = " " * indent
@@ -346,8 +339,6 @@ def bullet(text, indent=4, label_width=22, width=RULE_WIDTH):
     a notebook cell and is then read by nobody, which defeats the point of
     having written it.
     """
-    import textwrap
-
     pad = " " * (indent + label_width - 2)
     lines = textwrap.wrap(str(text), width=max(20, width - len(pad))) or [""]
     return "\n".join(f"{pad}{S.DIM}{ln}{S.RESET}" for ln in lines)
@@ -377,9 +368,7 @@ def saved(path):
     Windows path in full, once per figure. The run folder is printed once, by
     Cell 3b, and nothing else about the path changes between figures.
     """
-    import os as _os
-
-    print(entry("saved", _os.path.basename(str(path))))
+    print(entry("saved", os.path.basename(str(path))))
 
 
 def nice_axis_limit(vmax, target_ticks=6):
