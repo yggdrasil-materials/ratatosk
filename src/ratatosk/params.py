@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import warnings
 import zipfile
 from contextlib import suppress
@@ -198,7 +199,7 @@ def extract_neware_metadata(source):
     # cycler that had not written its metadata: no prompt was pre-filled and
     # nothing said why. They are separated here, and neither is silent.
     if isinstance(source, pd.ExcelFile) and "test" not in source.sheet_names:
-        print(
+        logger.info(
             f"      no 'test' sheet in this workbook "
             f"(sheets: {', '.join(map(str, source.sheet_names))}) "
             f"— nothing to pre-fill from"
@@ -214,7 +215,7 @@ def extract_neware_metadata(source):
             df_test = pd.read_excel(source, sheet_name="test", header=None)
     except ValueError:
         # pandas raises ValueError for a sheet that is not in the workbook.
-        print("      no 'test' sheet in this workbook — nothing to pre-fill")
+        logger.info("      no 'test' sheet in this workbook — nothing to pre-fill")
         return metadata
     except (
         CalamineError,
@@ -224,7 +225,7 @@ def extract_neware_metadata(source):
         SyntaxError,  # malformed XML inside the workbook
         zipfile.BadZipFile,
     ) as exc:
-        print(
+        logger.warning(
             f"      *** the 'test' sheet could not be read ({exc}); "
             f"every parameter will have to be typed ***"
         )
@@ -481,12 +482,28 @@ def _suggest_cell_id(name, all_names):
     return ""
 
 
+def _tell(text=""):
+    """
+    Write a line of the conversation with the person at the keyboard.
+
+    The choices a question offers have to reach whoever is answering it. A log
+    message may be filtered by level or sent to a file, so these lines go to
+    standard output with the prompts that `input()` writes.
+
+    Parameters
+    ----------
+    text : str
+        The line to write. By default a blank line.
+    """
+    sys.stdout.write(f"{text}\n")
+
+
 def _input_with_default(
     prompt, default_value, cast_type=str, min_val=None, source=None
 ):
     """Prompt for input with a pre-filled default shown in brackets."""
     # input() does not render ANSI codes — build a plain-text prompt.
-    # Styling is applied only to print() calls (errors, confirmations).
+    # Styling is applied only to messages (errors, confirmations).
     if default_value is not None:
         if source == "file":
             src_tag = "[from file: "
@@ -502,15 +519,15 @@ def _input_with_default(
         if not raw:
             if default_value is not None:
                 return cast_type(default_value) if cast_type != str else default_value
-            print(f"  {_S.WARN}No default available — please enter a value.{_S.RESET}")
+            _tell(f"  {_S.WARN}No default available — please enter a value.{_S.RESET}")
             continue
         try:
             value = cast_type(raw)
             if min_val is not None and value < min_val:
-                print(f"  {_S.WARN}Value must be >= {min_val}.{_S.RESET}")
+                _tell(f"  {_S.WARN}Value must be >= {min_val}.{_S.RESET}")
                 continue
         except ValueError, TypeError:
-            print(
+            _tell(
                 f"  {_S.WARN}Invalid input. Please enter a {cast_type.__name__}.{_S.RESET}"
             )
         else:
@@ -530,12 +547,14 @@ def _skip_module(module_name, reason="RUN_PEAK_FITTING=False (set in Cell 3)"):
         else:
             # existing module body, indented +4 spaces
     """
-    print(f"{_S.WARN}--- {module_name} skipped ({reason}). ---{_S.RESET}")
-    print(
+    logger.warning(f"{_S.WARN}--- {module_name} skipped ({reason}). ---{_S.RESET}")
+    logger.info(
         "    To run this analysis now, set "
         "RUN_PEAK_FITTING = True in Cell 3, re-run Cell 3,"
     )
-    print("    then run this module's cell manually. No other cells need to re-run.")
+    logger.info(
+        "    then run this module's cell manually. No other cells need to re-run."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -845,7 +864,7 @@ def collect_parameters(
         for k, v in pre.items():
             if text.startswith(str(k).lower().strip()):
                 if verbose:
-                    print(f"{prompt}{v}   [answered]")
+                    _tell(f"{prompt}{v}   [answered]")
                 return str(v)
         if not headless:
             return input(prompt)
@@ -864,7 +883,7 @@ def collect_parameters(
             )
             raise ValueError(error_msg)
         if verbose:
-            print(f"{prompt}{reply}   [auto]")
+            _tell(f"{prompt}{reply}   [auto]")
         return reply
 
     def _ask(prompt, default_value, cast_type=str, min_val=None, source=None):
@@ -889,7 +908,7 @@ def collect_parameters(
         hit = max(_cands, key=lambda kv: len(str(kv[0])))[1] if _cands else None
         if hit is not None:
             if verbose:
-                print(f"  {prompt}: {hit}   [answered]")
+                _tell(f"  {prompt}: {hit}   [answered]")
             return cast_type(hit) if cast_type is not str else hit
         if headless:
             if default_value is None:
@@ -899,7 +918,7 @@ def collect_parameters(
                 )
                 raise ValueError(error_msg)
             if verbose:
-                print(f"  {prompt}: {default_value}   [default accepted]")
+                _tell(f"  {prompt}: {default_value}   [default accepted]")
             return cast_type(default_value) if cast_type is not str else default_value
         return _input_with_default(prompt, default_value, cast_type, min_val, source)
 
@@ -934,15 +953,15 @@ def collect_parameters(
         # leaves prompts with no default sitting in a `while True` that
         # rejects a blank answer.
         meta = cycler_metadata.get(name, {}) or {}
-        print(f"\n{_S.HEADER}{'=' * 60}")
-        print(f"  Setting parameters for: {name}")
+        _tell(f"\n{_S.HEADER}{'=' * 60}")
+        _tell(f"  Setting parameters for: {name}")
         if any(v is not None for v in meta.values()):
-            print("  (Values marked [from file] were read from the cycler)")
-        print(f"{'=' * 60}{_S.RESET}")
+            _tell("  (Values marked [from file] were read from the cycler)")
+        _tell(f"{'=' * 60}{_S.RESET}")
         confirmed = False
         while not confirmed:
             # ----- MATERIAL -----
-            print(f"\n{_S.SECTION}--- Material ---{_S.RESET}")
+            _tell(f"\n{_S.SECTION}--- Material ---{_S.RESET}")
             # A BLANK COMPOSITION IS NOT A MISSING LABEL, IT CHANGES THE
             # MODEL. `quality.reconcile_mechanisms` groups cells by
             # composition and reconciles a group to its most permissive
@@ -990,7 +1009,7 @@ def collect_parameters(
                     )
                     cell_id = _cid_in or _cid_suggest
                     if not cell_id:
-                        print(
+                        _tell(
                             f"  {_S.WARN}Enter an identifier. Without one you "
                             f"cannot tell which cell a figure came from."
                             f"{_S.RESET}"
@@ -1002,11 +1021,11 @@ def collect_parameters(
                         if str(p.get("cell_id", "")).upper() == cell_id
                     ]
                     if _clash:
-                        print(
+                        _tell(
                             f"  {_S.WARN}'{cell_id}' is already used by "
                             f"{_clash[0]}.{_S.RESET}"
                         )
-                        print(
+                        _tell(
                             f"  {_S.WARN}Two datasets labelled as the same "
                             f"physical cell is exactly the ambiguity this "
                             f"field prevents.{_S.RESET}"
@@ -1028,11 +1047,11 @@ def collect_parameters(
                         and sum(blend_values) > 0
                     ):
                         break
-                    print(
+                    _tell(
                         f"  {_S.WARN}Need at least 2 components, all non-negative.{_S.RESET}"
                     )
                 except ValueError:
-                    print(
+                    _tell(
                         f"  {_S.WARN}Invalid format. Use numbers separated by '/'.{_S.RESET}"
                     )
             active_material_mass_mg = _ask(
@@ -1066,7 +1085,7 @@ def collect_parameters(
                     # is accepted by pressing return, so the assumption behind
                     # it has to be visible at that moment and not in a
                     # manifest read afterwards.
-                    print(
+                    _tell(
                         f"  {_S.VALUE}Library: {_lib_formula} -> "
                         f"{_lib_cap} mAh/g{_S.RESET}  ({_lib_note})"
                     )
@@ -1093,7 +1112,7 @@ def collect_parameters(
             _theo_provenance = _theo_source
             _theo_library_formula = _lib_formula
             # ----- ELECTRODE GEOMETRY -----
-            print(f"\n{_S.SECTION}--- Electrode geometry ---{_S.RESET}")
+            _tell(f"\n{_S.SECTION}--- Electrode geometry ---{_S.RESET}")
             electrode_diameter_mm = _ask(
                 "Electrode punch diameter (mm)",
                 DEFAULT_ELECTRODE_DIAMETER_MM,
@@ -1130,7 +1149,7 @@ def collect_parameters(
             )
 
             if _detected_electrode is not None:
-                print(
+                _tell(
                     f"  Protocol starts with {_first_step} — "
                     f"suggesting {_detected_electrode} electrode"
                 )
@@ -1150,7 +1169,7 @@ def collect_parameters(
                 if electrode_type_input in ["negative", "neg", "n"]:
                     electrode_type = "Negative"
                     break
-                print(f"  {_S.WARN}Enter 'positive'/'p' or 'negative'/'n'.{_S.RESET}")
+                _tell(f"  {_S.WARN}Enter 'positive'/'p' or 'negative'/'n'.{_S.RESET}")
 
             _last_electrode_type = electrode_type
             # ----- PIPELINE-LEVEL: POWER/ENERGY (asked once) -----
@@ -1166,7 +1185,7 @@ def collect_parameters(
                     if _power_energy_for_all
                     else f"{_S.WARN}SKIP{_S.RESET}"
                 )
-                print(
+                _tell(
                     f"Power/energy (Cell 6c): {_pe_state} "
                     f"{_S.FILE}(set on first dataset){_S.RESET}"
                 )
@@ -1203,7 +1222,7 @@ def collect_parameters(
                     if _pk_input in ("", "y", "yes"):
                         run_peak_fitting = True
                         break
-                    print(f"  {_S.WARN}Enter 'yes' or 'no'.{_S.RESET}")
+                    _tell(f"  {_S.WARN}Enter 'yes' or 'no'.{_S.RESET}")
             else:
                 # Second and subsequent datasets: show the existing choice
                 # for reassurance, without asking again.
@@ -1212,13 +1231,13 @@ def collect_parameters(
                     if run_peak_fitting
                     else f"{_S.WARN}SKIP{_S.RESET}"
                 )
-                print(
+                _tell(
                     f"dQ/dV peak fitting (Cells 8-12): {_pk_state} "
                     f"{_S.FILE}(set on first dataset){_S.RESET}"
                 )
 
             # ----- CYCLING CONDITIONS -----
-            print(f"\n{_S.SECTION}--- Cycling conditions ---{_S.RESET}")
+            _tell(f"\n{_S.SECTION}--- Cycling conditions ---{_S.RESET}")
             # ASKING WHAT THE C-RATE WAS MAKES NO SENSE WHEN THE FILE RECORDS
             # THE CURRENT. The cycler's header states one rate — its FIRST
             # step — and on a rate-capability run that is a value the
@@ -1267,7 +1286,7 @@ def collect_parameters(
                         + ", ".join(str(c) for c in _proto["transition_cycles"])
                     )
                 if _proto.get("returns_to_start"):
-                    print(
+                    _tell(
                         f"      returns to {_proto['blocks'][0]['label']} "
                         f"at the end — recovery will be reported"
                     )
@@ -1343,12 +1362,12 @@ def collect_parameters(
                 lower_voltage, upper_voltage = _v_meas_lo, _v_meas_hi
                 voltage_window_source = _v_source
                 if _v_source == "measured from data":
-                    print(
+                    _tell(
                         f"  {_S.FILE}Voltage window measured from data: "
                         f"{lower_voltage}--{upper_voltage} V{_S.RESET}"
                     )
                 else:
-                    print(
+                    _tell(
                         f"  {_S.WARN}Only "
                         f"{len(_pc)} cycle(s) — too few to measure the "
                         f"protocol window from the per-cycle medians. Using "
@@ -1364,7 +1383,7 @@ def collect_parameters(
                         or abs(float(_v_file_hi) - upper_voltage) > 0.05
                     )
                 ):
-                    print(
+                    _tell(
                         f"  {_S.FILE}(file reports "
                         f"{_v_file_lo}--{_v_file_hi} V, which are the channel "
                         f"limits rather than the protocol){_S.RESET}"
@@ -1373,7 +1392,7 @@ def collect_parameters(
                 lower_voltage, upper_voltage = _v_file_lo, _v_file_hi
                 voltage_window_source = "channel limits from file"
                 if lower_voltage is not None:
-                    print(
+                    _tell(
                         f"  {_S.WARN}Voltage window taken from the file's "
                         f"channel limits ({lower_voltage}--"
                         f"{upper_voltage} V). Too few cycles to measure the "
@@ -1396,7 +1415,7 @@ def collect_parameters(
                     key_cycles = [int(c.strip()) for c in key_cycles_str.split(",")]
                     break
                 except ValueError:
-                    print(f"  {_S.WARN}Enter comma-separated integers.{_S.RESET}")
+                    _tell(f"  {_S.WARN}Enter comma-separated integers.{_S.RESET}")
 
             # ----- OPTIONAL CYCLE CUT-OFF (v1.8.5) -----
             # Cap analysis at a chosen cycle for this dataset. Applied to the
@@ -1417,7 +1436,7 @@ def collect_parameters(
             # word that drops it and it is named in the prompt rather than
             # left to be guessed.
             if _max_cycle_carried is not None:
-                print(
+                _tell(
                     f"  Current: {_S.VALUE}cycles 1-{_max_cycle_carried}"
                     f"{_S.RESET} {_S.FILE}(carried from the previous "
                     f"dataset){_S.RESET}"
@@ -1445,12 +1464,12 @@ def collect_parameters(
                     max_cycle = int(_maxcyc_str)
                     if max_cycle >= 1:
                         break
-                    print(
+                    _tell(
                         f"  {_S.WARN}Enter a cycle number >= 1, "
                         f"'all' for no cap, or leave blank.{_S.RESET}"
                     )
                 except ValueError:
-                    print(
+                    _tell(
                         f"  {_S.WARN}Enter a whole number, 'all' for no "
                         f"cap, or leave blank.{_S.RESET}"
                     )
@@ -1459,7 +1478,7 @@ def collect_parameters(
             # prompt goes back to its original form.
             _max_cycle_carried = max_cycle
             # ----- CELL ASSEMBLY -----
-            print(
+            _tell(
                 f"\n{_S.SECTION}--- Cell assembly (for methods section) ---{_S.RESET}"
             )
             separator_type = (
@@ -1477,12 +1496,12 @@ def collect_parameters(
                     electrolyte_volume_ul = float(elyte_vol_input)
                     if electrolyte_volume_ul >= 0:
                         break
-                    print(f"  {_S.WARN}Volume must be non-negative.{_S.RESET}")
+                    _tell(f"  {_S.WARN}Volume must be non-negative.{_S.RESET}")
                 except ValueError:
-                    print(f"  {_S.WARN}Please enter a number.{_S.RESET}")
-            print(f"\n{_S.SECTION}Electrolyte composition:{_S.RESET}")
+                    _tell(f"  {_S.WARN}Please enter a number.{_S.RESET}")
+            _tell(f"\n{_S.SECTION}Electrolyte composition:{_S.RESET}")
             if _electrolyte_for_all is not None:
-                print(
+                _tell(
                     f"  Current: {_S.VALUE}{_electrolyte_for_all}{_S.RESET} "
                     f"{_S.FILE}(set on first dataset){_S.RESET}"
                 )
@@ -1505,15 +1524,15 @@ def collect_parameters(
                             or "Not specified"
                         )
                     else:
-                        print(f"  {_S.WARN}Invalid choice, keeping previous.{_S.RESET}")
+                        _tell(f"  {_S.WARN}Invalid choice, keeping previous.{_S.RESET}")
                         electrolyte_composition = _electrolyte_for_all
                     _electrolyte_for_all = electrolyte_composition
             else:
-                print("  1. 1M LiPF6 in EC:DMC 1:1 v/v")
-                print("  2. 1M NaPF6 in EC:DMC 1:1 v/v")
-                print("  3. 1M NaPF6 in EC:PC 1:1 v/v")
-                print("  4. Other")
-                print(f"  {_S.FILE}(leave blank to skip){_S.RESET}")
+                _tell("  1. 1M LiPF6 in EC:DMC 1:1 v/v")
+                _tell("  2. 1M NaPF6 in EC:DMC 1:1 v/v")
+                _tell("  3. 1M NaPF6 in EC:PC 1:1 v/v")
+                _tell("  4. Other")
+                _tell(f"  {_S.FILE}(leave blank to skip){_S.RESET}")
                 while True:
                     elyte_choice = read_answer("Enter 1, 2, 3, 4, or blank: ").strip()
                     if not elyte_choice:
@@ -1534,7 +1553,7 @@ def collect_parameters(
                             or "Not specified"
                         )
                         break
-                    print(f"  {_S.WARN}Enter 1, 2, 3, 4, or leave blank.{_S.RESET}")
+                    _tell(f"  {_S.WARN}Enter 1, 2, 3, 4, or leave blank.{_S.RESET}")
                 _electrolyte_for_all = electrolyte_composition
             # ----- COUNTER ELECTRODE -----
             # ASK RATHER THAN ASSUME. `infer_chemistry` returns Unknown for an
@@ -1556,7 +1575,7 @@ def collect_parameters(
                     else "a guess: neither the electrolyte nor the composition "
                     "names a working ion"
                 )
-                print(
+                _tell(
                     f"  {_S.WARN}Counter electrode metal not established "
                     f"({_why}).{_S.RESET}"
                 )
@@ -1576,7 +1595,7 @@ def collect_parameters(
                     if _m in _COUNTER_METAL_DENSITY:
                         _ce_metal, _ce_metal_src = _m, "stated"
                         break
-                    print(
+                    _tell(
                         f"  {_S.WARN}Enter Li or Na, or leave blank for "
                         f"{_ce_metal}.{_S.RESET}"
                     )
@@ -1594,21 +1613,21 @@ def collect_parameters(
                     if counter_electrode_mass_mg > 0:
                         counter_electrode_measured = True
                         break
-                    print(f"  {_S.WARN}Mass must be positive.{_S.RESET}")
+                    _tell(f"  {_S.WARN}Mass must be positive.{_S.RESET}")
                 except ValueError:
-                    print(f"  {_S.WARN}Please enter a number.{_S.RESET}")
+                    _tell(f"  {_S.WARN}Please enter a number.{_S.RESET}")
             # ----- OUTPUT PREFERENCES -----
-            print(f"\n{_S.SECTION}--- Output preferences ---{_S.RESET}")
-            print(
+            _tell(f"\n{_S.SECTION}--- Output preferences ---{_S.RESET}")
+            _tell(
                 f"Recommended colour palettes "
                 f"{_S.FILE}(all are valid matplotlib colormaps){_S.RESET}:"
             )
             for i, p in enumerate(recommended_palettes):
-                print(f"  {i + 1:>2}. {p}")
-            print(
+                _tell(f"  {i + 1:>2}. {p}")
+            _tell(
                 f"\n  {_S.WARN}Note: seaborn-only names (bright, deep, dark, hls, husl,"
             )
-            print(
+            _tell(
                 f"  Greys_d, etc.) are not valid here — they will crash at Cell 5.{_S.RESET}"
             )
             while True:
@@ -1618,17 +1637,17 @@ def collect_parameters(
                 ).strip()
                 if not palette_choice:
                     colour_palette = DEFAULT_PALETTE
-                    print(f"  {_S.CONFIRM}Colour palette: {colour_palette} ✓{_S.RESET}")
+                    _tell(f"  {_S.CONFIRM}Colour palette: {colour_palette} ✓{_S.RESET}")
                     break
                 try:
                     idx = int(palette_choice) - 1
                     if 0 <= idx < len(recommended_palettes):
                         colour_palette = recommended_palettes[idx]
-                        print(
+                        _tell(
                             f"  {_S.CONFIRM}Colour palette: {colour_palette} ✓{_S.RESET}"
                         )
                         break
-                    print(
+                    _tell(
                         f"  {_S.WARN}Enter a number between 1 and "
                         f"{len(recommended_palettes)}.{_S.RESET}"
                     )
@@ -1637,7 +1656,7 @@ def collect_parameters(
                     pass
                 if _validate_palette(palette_choice):
                     colour_palette = palette_choice
-                    print(f"  {_S.CONFIRM}Colour palette: {colour_palette} ✓{_S.RESET}")
+                    _tell(f"  {_S.CONFIRM}Colour palette: {colour_palette} ✓{_S.RESET}")
                     break
                 _suggestions = sorted(
                     [
@@ -1647,15 +1666,15 @@ def collect_parameters(
                         in c.lower()
                     ]
                 )[:6]
-                print(
+                _tell(
                     f"  {_S.WARN}✗ '{palette_choice}' is not a valid matplotlib colormap.{_S.RESET}"
                 )
                 if _suggestions:
-                    print(
+                    _tell(
                         f"    Did you mean: {_S.VALUE}{', '.join(_suggestions)}{_S.RESET}?"
                     )
                 else:
-                    print("    Check spelling, or choose a number from the list above.")
+                    _tell("    Check spelling, or choose a number from the list above.")
             if _file_format_for_all is None:
                 while True:
                     file_format = read_answer(
@@ -1665,10 +1684,10 @@ def collect_parameters(
                         file_format = file_format or "png"
                         _file_format_for_all = file_format
                         break
-                    print(f"  {_S.WARN}Enter 'png' or 'tiff'.{_S.RESET}")
+                    _tell(f"  {_S.WARN}Enter 'png' or 'tiff'.{_S.RESET}")
             else:
                 file_format = _file_format_for_all
-                print(
+                _tell(
                     f"File format: {_S.VALUE}{file_format}{_S.RESET} "
                     f"{_S.FILE}(set on first dataset){_S.RESET}"
                 )
@@ -1782,16 +1801,16 @@ def collect_parameters(
                 rate_src = f" {_S.FILE}[from file]{_S.RESET}"
             else:
                 rate_src = ""
-            print(f"\n{_S.HEADER}{'=' * 60}")
-            print(f"  Review parameters for: {name}")
-            print(f"{'=' * 60}{_S.RESET}")
-            print(f"\n{_S.SECTION}  Material:{_S.RESET}")
-            print(f"    Composition:          {_S.VALUE}{composition}{_S.RESET}")
-            print(
+            _tell(f"\n{_S.HEADER}{'=' * 60}")
+            _tell(f"  Review parameters for: {name}")
+            _tell(f"{'=' * 60}{_S.RESET}")
+            _tell(f"\n{_S.SECTION}  Material:{_S.RESET}")
+            _tell(f"    Composition:          {_S.VALUE}{composition}{_S.RESET}")
+            _tell(
                 f"    Cell identifier:      {_S.VALUE}"
                 f"{cell_id or '(not recorded)'}{_S.RESET}"
             )
-            print(f"    Battery chemistry:    {_S.VALUE}{battery_chemistry}{_S.RESET}")
+            _tell(f"    Battery chemistry:    {_S.VALUE}{battery_chemistry}{_S.RESET}")
             # WHAT THE FIGURES WILL CALL THE HALF-CYCLES, said here where the
             # answer can still be changed. A negative electrode names the
             # process rather than the direction, and until 1.9.0.75 an
@@ -1810,11 +1829,11 @@ def collect_parameters(
                     }
                 )
                 if _ci == "Charge":
-                    print(
+                    _tell(
                         f"    Half-cycle labels:    {_S.WARN}Charge / "
                         f"Discharge{_S.RESET}"
                     )
-                    print(
+                    _tell(
                         f"      {_S.WARN}The working ion is not "
                         f"established, so the figures will not name the "
                         f"process. Give the electrolyte, or a formula "
@@ -1822,37 +1841,37 @@ def collect_parameters(
                         f"counter electrode metal.{_S.RESET}"
                     )
                 else:
-                    print(
+                    _tell(
                         f"    Half-cycle labels:    {_S.VALUE}{_ci} / "
                         f"{_co}{_S.RESET} (working ion "
                         f"{_ce_metal}, {_ce_metal_src})"
                     )
-            print(
+            _tell(
                 f"    Theoretical capacity: {_S.VALUE}{theoretical_capacity_mah_g:.1f} mAh/g{_S.RESET}"
             )
-            print(f"    Electrode type:       {_S.VALUE}{electrode_type}{_S.RESET}")
-            print(f"\n{_S.SECTION}  Electrode:{_S.RESET}")
-            print(
+            _tell(f"    Electrode type:       {_S.VALUE}{electrode_type}{_S.RESET}")
+            _tell(f"\n{_S.SECTION}  Electrode:{_S.RESET}")
+            _tell(
                 f"    Active mass:          {_S.VALUE}{active_material_mass_mg:.2f} mg{_S.RESET}{mass_src}"
             )
-            print(
+            _tell(
                 f"    Blend:                {_S.VALUE}{blend} ({active_fraction * 100:.1f}% active){_S.RESET}"
             )
-            print(
+            _tell(
                 f"    Punch diameter:       {_S.VALUE}{electrode_diameter_mm:.1f} mm "
                 f"(area = {electrode_area_cm2:.3f} cm2){_S.RESET}"
             )
-            print(
+            _tell(
                 f"    Active loading:       {_S.VALUE}{active_loading_mg_cm2:.2f} mg/cm2{_S.RESET}"
             )
-            print(
+            _tell(
                 f"    Total loading:        {_S.VALUE}{total_loading_mg_cm2:.2f} mg/cm2{_S.RESET}"
             )
-            print(f"\n{_S.SECTION}  Cycling:{_S.RESET}")
-            print(
+            _tell(f"\n{_S.SECTION}  Cycling:{_S.RESET}")
+            _tell(
                 f"    C-rate:               {_S.VALUE}{charge_rate_c:.2f} C{_S.RESET}{rate_src}"
             )
-            print(
+            _tell(
                 f"    Theoretical current:  {_S.VALUE}{theoretical_charge_current_ma:.3f} mA{_S.RESET}"
             )
             # The window BEING STORED, not the file's. The file's figures
@@ -1861,20 +1880,20 @@ def collect_parameters(
             # measured window. Showing the file's under "are these correct?"
             # asked the operator to confirm a number that was not being used.
             if lower_voltage is not None and upper_voltage is not None:
-                print(
+                _tell(
                     f"    Voltage window:       {_S.VALUE}"
                     f"{lower_voltage:.3f}--{upper_voltage:.3f} V"
                     f"{_S.RESET} {_S.FILE}[{voltage_window_source}]"
                     f"{_S.RESET}"
                 )
-            print(f"    Key cycles:           {_S.VALUE}{key_cycles}{_S.RESET}")
+            _tell(f"    Key cycles:           {_S.VALUE}{key_cycles}{_S.RESET}")
             if max_cycle is not None:
-                print(
+                _tell(
                     f"    Cycle cut-off:        {_S.VALUE}cycles 1-{max_cycle} "
                     f"(later cycles removed){_S.RESET}"
                 )
             else:
-                print(
+                _tell(
                     f"    Cycle cut-off:        {_S.VALUE}none (all cycles){_S.RESET}"
                 )
             if meta.get("charge_current_A") is not None:
@@ -1886,33 +1905,33 @@ def collect_parameters(
                     * 100
                 )
                 if pct_diff > 5:
-                    print(
+                    _tell(
                         f"    {_S.WARN}WARNING: Current mismatch: calculated "
                         f"{calculated_current_ma:.4f} mA vs file "
                         f"{file_current_ma:.4f} mA "
                         f"({pct_diff:.0f}% difference)"
                     )
-                    print(
+                    _tell(
                         f"      Check active mass and theoretical capacity.{_S.RESET}"
                     )
                 else:
-                    print(
+                    _tell(
                         f"    {_S.CONFIRM}Current matches file: "
                         f"{file_current_ma:.4f} mA ✓{_S.RESET}"
                     )
-            print(f"\n{_S.SECTION}  Cell assembly:{_S.RESET}")
-            print(f"    Separator:            {_S.VALUE}{separator_type}{_S.RESET}")
+            _tell(f"\n{_S.SECTION}  Cell assembly:{_S.RESET}")
+            _tell(f"    Separator:            {_S.VALUE}{separator_type}{_S.RESET}")
             if electrolyte_volume_ul is not None:
-                print(
+                _tell(
                     f"    Electrolyte:          {_S.VALUE}{electrolyte_composition} "
                     f"({electrolyte_volume_ul:.0f} uL){_S.RESET}"
                 )
             else:
-                print(
+                _tell(
                     f"    Electrolyte:          {_S.VALUE}{electrolyte_composition}{_S.RESET}"
                 )
             if counter_electrode_measured:
-                print(
+                _tell(
                     f"    Counter electrode:    {_S.VALUE}"
                     f"{counter_electrode_mass_mg:.1f} mg "
                     f"(weighed){_S.RESET}"
@@ -1932,7 +1951,7 @@ def collect_parameters(
                     "library": "from the composition library",
                     "assumed": "ASSUMED",
                 }.get(_ce_metal_src, "")
-                print(
+                _tell(
                     f"    Counter electrode:    {_S.VALUE}"
                     f"~{_est_ce:.0f} mg ({_est_metal} metal, "
                     f"{_DEFAULT_COUNTER_DIAMETER_MM:.0f} mm x "
@@ -1940,7 +1959,7 @@ def collect_parameters(
                     f"estimated){_S.RESET}"
                     + (f" {_S.FILE}[{_src_word}]{_S.RESET}" if _src_word else "")
                 )
-            print(f"\n{_S.SECTION}  Analysis:{_S.RESET}")
+            _tell(f"\n{_S.SECTION}  Analysis:{_S.RESET}")
             pe_str = (
                 f"{_S.CONFIRM}ON{_S.RESET}"
                 if power_energy_analysis
@@ -1951,37 +1970,37 @@ def collect_parameters(
                 if run_peak_fitting
                 else f"{_S.WARN}SKIP{_S.RESET}"
             )
-            print(f"    Power/energy (Cell 6c):           {pe_str}")
-            print(f"    dQ/dV curves (Cell 7):            {_S.CONFIRM}ON{_S.RESET}")
-            print(f"    dQ/dV peak fitting (Cells 8-12):  {pk_str}")
+            _tell(f"    Power/energy (Cell 6c):           {pe_str}")
+            _tell(f"    dQ/dV curves (Cell 7):            {_S.CONFIRM}ON{_S.RESET}")
+            _tell(f"    dQ/dV peak fitting (Cells 8-12):  {pk_str}")
             # dQ/dV preprocessing summary
             _sw = sample_parameters["smoothing_window"]
             _sr = sample_parameters["spike_removal"]
             _st = sample_parameters["spike_threshold_multiplier"]
             _auto_count = sum(1 for v in [_sw, _sr, _st] if v == "auto")
             if _auto_count == 3:
-                print(
+                _tell(
                     f"    dQ/dV preprocessing:               "
                     f"{_S.CONFIRM}AUTO{_S.RESET} "
                     f"(adapts to material type)"
                 )
             elif _auto_count > 0:
-                print(
+                _tell(
                     f"    dQ/dV preprocessing:               "
                     f"{_S.VALUE}MIXED{_S.RESET} "
                     f"({_auto_count} auto, {3 - _auto_count} manual)"
                 )
             else:
-                print(
+                _tell(
                     f"    dQ/dV preprocessing:               "
                     f"{_S.VALUE}MANUAL{_S.RESET} "
                     f"(window={_sw}, spike={_sr}, "
                     f"threshold={_st})"
                 )
-            print(f"\n{_S.SECTION}  Output:{_S.RESET}")
-            print(f"    Palette:              {_S.VALUE}{colour_palette}{_S.RESET}")
-            print(f"    File format:          {_S.VALUE}{file_format}{_S.RESET}")
-            print(f"\n{_S.HEADER}{'=' * 60}{_S.RESET}")
+            _tell(f"\n{_S.SECTION}  Output:{_S.RESET}")
+            _tell(f"    Palette:              {_S.VALUE}{colour_palette}{_S.RESET}")
+            _tell(f"    File format:          {_S.VALUE}{file_format}{_S.RESET}")
+            _tell(f"\n{_S.HEADER}{'=' * 60}{_S.RESET}")
             while True:
                 confirmation = read_answer(
                     "\nAre these parameters correct? (yes/no): "
@@ -1990,20 +2009,20 @@ def collect_parameters(
                     confirmed = True
                     _last_composition = composition
                     _last_theoretical_capacity = theoretical_capacity_mah_g
-                    print(f"{_S.CONFIRM}  ✓ Parameters confirmed.{_S.RESET}")
+                    _tell(f"{_S.CONFIRM}  ✓ Parameters confirmed.{_S.RESET}")
                     break
                 if confirmation in ["no", "n"]:
-                    print(f"\n{_S.WARN}  Re-entering parameters...{_S.RESET}\n")
+                    _tell(f"\n{_S.WARN}  Re-entering parameters...{_S.RESET}\n")
                     break
-                print(f"  {_S.WARN}Enter 'yes' or 'no'.{_S.RESET}")
+                _tell(f"  {_S.WARN}Enter 'yes' or 'no'.{_S.RESET}")
         user_parameters[name] = sample_parameters
 
     # =============================================================================
     # FINAL SUMMARY
     # =============================================================================
-    print(f"\n{_S.HEADER}{'=' * 60}")
-    print(f"  Parameters set for {len(user_parameters)} dataset(s)")
-    print(f"{'=' * 60}{_S.RESET}")
+    _tell(f"\n{_S.HEADER}{'=' * 60}")
+    _tell(f"  Parameters set for {len(user_parameters)} dataset(s)")
+    _tell(f"{'=' * 60}{_S.RESET}")
     for name, params in user_parameters.items():
         display = _get_display_name(name, params, user_parameters)
         mass = params["active_material_mass_mg"]
@@ -2014,30 +2033,30 @@ def collect_parameters(
             if params.get("power_energy_analysis", True)
             else f"{_S.WARN}SKIP{_S.RESET}"
         )
-        print(f"  {_S.VALUE}{display}{_S.RESET}")
-        print(
+        _tell(f"  {_S.VALUE}{display}{_S.RESET}")
+        _tell(
             f"    {mass:.2f} mg active | "
             f"{loading:.2f} mg/cm2 | "
             f"{rate:.2f} C | "
             f"P/E: {pe_flag}"
         )
 
-    print(f"\n{_S.SECTION}  Pipeline-level:{_S.RESET}")
+    _tell(f"\n{_S.SECTION}  Pipeline-level:{_S.RESET}")
     pk_flag = (
         f"{_S.CONFIRM}ON{_S.RESET}" if run_peak_fitting else f"{_S.WARN}SKIP{_S.RESET}"
     )
-    print(f"    dQ/dV peak fitting (Cells 8-12):  {pk_flag}")
+    _tell(f"    dQ/dV peak fitting (Cells 8-12):  {pk_flag}")
     if not run_peak_fitting:
-        print(f"    {_S.FILE}(Cell 7 still runs. To enable fitting later,")
-        print(f"     set RUN_PEAK_FITTING = True above and re-run Cell 3.){_S.RESET}")
+        _tell(f"    {_S.FILE}(Cell 7 still runs. To enable fitting later,")
+        _tell(f"     set RUN_PEAK_FITTING = True above and re-run Cell 3.){_S.RESET}")
 
-    print(f"{_S.HEADER}{'=' * 60}{_S.RESET}")
-    print(
+    _tell(f"{_S.HEADER}{'=' * 60}{_S.RESET}")
+    _tell(
         f"\n{_S.SECTION}  Helper functions available for all downstream cells:{_S.RESET}"
     )
-    print("    _get_display_name(name, params, user_parameters)")
-    print("    _force_integer_cycles(ax)")
-    print(
+    _tell("    _get_display_name(name, params, user_parameters)")
+    _tell("    _force_integer_cycles(ax)")
+    _tell(
         f"    _skip_module(module_name)  {_S.FILE}— used by Modules 3-8 guards{_S.RESET}"
     )
 
@@ -2060,11 +2079,11 @@ def collect_parameters(
     }
     _cuts = {n: c for n, c in _all_cuts.items() if c}
     if _cuts:
-        print(f"\n{_S.HEADER}{'=' * 60}")
-        print("  Cycle cut-offs recorded")
-        print(f"{'=' * 60}{_S.RESET}")
+        _tell(f"\n{_S.HEADER}{'=' * 60}")
+        _tell("  Cycle cut-offs recorded")
+        _tell(f"{'=' * 60}{_S.RESET}")
         for n, c in _cuts.items():
-            print(
+            _tell(
                 f"  {_S.VALUE}"
                 f"{_get_display_name(n, user_parameters[n], user_parameters)}"
                 f"{_S.RESET}: cycles above {c} will be excluded"
@@ -2077,22 +2096,22 @@ def collect_parameters(
         # here rather than left to be noticed.
         if len(_all_cuts) > 1 and len(set(_all_cuts.values())) > 1:
             _uncapped = [n for n, c in _all_cuts.items() if not c]
-            print(
+            _tell(
                 f"\n  {_S.WARN}The cut-offs are not the same for every "
                 f"dataset.{_S.RESET}"
             )
             if _uncapped:
-                print(
+                _tell(
                     f"  {_S.FILE}No cap on: "
                     f"{', '.join(_get_display_name(n, user_parameters[n], user_parameters) for n in _uncapped)}"
                     f"{_S.RESET}"
                 )
-            print(
+            _tell(
                 "  Cells 6b and 6c draw these on shared axes, so those "
                 "figures will compare different cycle ranges. Deliberate "
                 "for a cell that died early; otherwise re-run this cell."
             )
-        print(f"{_S.HEADER}{'=' * 60}{_S.RESET}")
+        _tell(f"{_S.HEADER}{'=' * 60}{_S.RESET}")
     return user_parameters, run_peak_fitting
 
 
@@ -2181,7 +2200,7 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
                 spec["theoretical_capacity_mAh_g"] = _lib_cap
                 spec.setdefault("theoretical_capacity_source", "library")
                 if verbose:
-                    print(
+                    logger.info(
                         f"  {name}: theoretical capacity {_lib_cap} mAh/g "
                         f"from the library ({_lib_formula}, {_lib_note})"
                     )
@@ -2336,7 +2355,7 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
         out[name] = rec
         if verbose:
             src = "file" if meta.get("active_material_mass_mg") else "given"
-            print(
+            logger.info(
                 f"  {name}: {rec['composition']} cell {rec['cell_id']}, "
                 f"{mass:.2f} mg [{src}], {rec['electrode_type'].lower()} "
                 f"electrode, {rec['active_loading_mg_cm2']:.2f} mg/cm2"
@@ -2457,14 +2476,14 @@ def select_files(
         if picked is not None:
             if picked:
                 if verbose:
-                    print(f"  {len(picked)} file(s) chosen from the dialog:")
+                    _tell(f"  {len(picked)} file(s) chosen from the dialog:")
                     for p in picked:
-                        print(f"    {Path(p).name}")
+                        _tell(f"    {Path(p).name}")
                 return picked
             # An explicit Cancel. Fall through to the typed list rather than
             # loading everything, which is what Cancel plainly does not mean.
             if verbose:
-                print(
+                _tell(
                     "  File dialog cancelled — choose from the folder listing instead."
                 )
     return choose_files(candidates, verbose=verbose, headless=headless, answer=answer)
@@ -2495,12 +2514,12 @@ def choose_files(paths, verbose=True, headless=False, answer=None):
         groups.setdefault(key, []).append((i, base))
 
     if verbose:
-        print(f"{len(paths)} file(s) found:\n")
+        _tell(f"{len(paths)} file(s) found:\n")
         for key, items in groups.items():
-            print(f"  {key}")
+            _tell(f"  {key}")
             for i, base in items:
-                print(f"    {i:>2}. {base}")
-        print()
+                _tell(f"    {i:>2}. {base}")
+        _tell()
 
     if headless or answer is not None:
         raw = "" if answer is None else str(answer)
@@ -2511,7 +2530,7 @@ def choose_files(paths, verbose=True, headless=False, answer=None):
 
     if not raw or raw.lower() in ("all", "a", "*"):
         if verbose:
-            print(f"  loading all {len(paths)}")
+            _tell(f"  loading all {len(paths)}")
         return list(paths)
 
     picked = []
@@ -2532,12 +2551,12 @@ def choose_files(paths, verbose=True, headless=False, answer=None):
     out = [paths[i - 1] for i in sorted(set(picked)) if 1 <= i <= len(paths)]
     if not out:
         if verbose:
-            print("  nothing recognised in that answer — loading all")
+            _tell("  nothing recognised in that answer — loading all")
         return list(paths)
     if verbose:
-        print(f"  loading {len(out)} of {len(paths)}:")
+        _tell(f"  loading {len(out)} of {len(paths)}:")
         for p in out:
-            print(f"    {Path(p).stem}")
+            _tell(f"    {Path(p).stem}")
     return out
 
 
@@ -2707,10 +2726,10 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
                 else f"{len(_matching_files(found, pattern))} "
                 f"file(s) matching {pattern}"
             )
-            print(entry("data folder", "found", _why))
-            print(entry("", found[:70]))
+            logger.info(entry("data folder", "found", _why))
+            logger.info(entry("", found[:70]))
         elif empty:
-            print(
+            logger.info(
                 entry(
                     "data folder",
                     "none with data",
@@ -2718,7 +2737,7 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
                 )
             )
         else:
-            print(
+            logger.warning(
                 entry("data folder", "not found", f"searched {len(tried)} location(s)")
             )
     return found
@@ -2901,7 +2920,7 @@ def validate_run_settings(
     }
 
     if verbose:
-        print(
+        logger.info(
             entry(
                 "data",
                 Path(data_dir.rstrip("\\/")).name or data_dir,
@@ -2909,7 +2928,7 @@ def validate_run_settings(
                 value_width=34,
             )
         )
-        print(
+        logger.info(
             entry(
                 "output",
                 Path(output_base.rstrip("\\/")).name,
@@ -2917,7 +2936,7 @@ def validate_run_settings(
                 value_width=34,
             )
         )
-        print(
+        logger.info(
             entry(
                 "files",
                 f"{len(files)} named" if files else "chosen at Cell 3a",
@@ -2925,7 +2944,7 @@ def validate_run_settings(
                 value_width=34,
             )
         )
-        print(
+        logger.info(
             entry(
                 "parameters",
                 mode,
@@ -2935,7 +2954,7 @@ def validate_run_settings(
                 value_width=34,
             )
         )
-        print(
+        logger.info(
             entry(
                 "dQ/dV",
                 method,
@@ -2945,7 +2964,7 @@ def validate_run_settings(
                 value_width=34,
             )
         )
-        print(
+        logger.info(
             entry(
                 "peak fitting",
                 "yes" if run_peak_fitting else "no",
@@ -2959,7 +2978,7 @@ def validate_run_settings(
                 value_width=34,
             )
         )
-        print(
+        logger.info(
             entry(
                 "cycles",
                 f"to {max_cycle}" if max_cycle else "all",

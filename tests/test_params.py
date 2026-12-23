@@ -92,3 +92,13 @@ def test_first_given(spec: dict, meta_key: str | None, expected: float) -> None:
     """A stated value wins over the cycler file, which wins over the default."""
     value = params._first_given(spec, {"c_rate": 0.1}, "rate", 1.0, meta_key)
     assert value == pytest.approx(expected)
+
+
+def test_choose_files_shows_the_choices(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The files on offer are shown beside the question, whatever the log level."""
+    monkeypatch.setattr("builtins.input", lambda _: "2")
+    files = ["data/JQ_LTO_a.xlsx", "data/JQ_NMC_b.xlsx"]
+    assert params.choose_files(files) == files[1:]
+    assert " 2. JQ_NMC_b" in capsys.readouterr().out

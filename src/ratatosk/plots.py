@@ -65,6 +65,7 @@ import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numpy as np
 import pandas as pd
+from loguru import logger
 from matplotlib import cm, gridspec
 from matplotlib.colors import Normalize
 from matplotlib.lines import Line2D
@@ -222,8 +223,8 @@ _BAND_NOTE = (
 
 def _caption(text):
     """Print a figure caption in the same house style as the cycling cells."""
-    print(section("  Suggested caption"))
-    print(bullet(text, indent=2, label_width=2))
+    logger.info(section("  Suggested caption"))
+    logger.info(bullet(text, indent=2, label_width=2))
 
 
 EXCLUDE_FORMATION_FROM_YLIM = True
@@ -520,13 +521,13 @@ def plot_dqdv_all_cycles(
         plot_cycles = [c for c in all_cycles if c not in short_all]
 
         if short_all:
-            print(
+            logger.info(
                 f"  Note: excluding short cycle(s) "
                 f"{sorted(short_all)} from all-cycle overlay"
             )
 
         if not plot_cycles:
-            print(f"  WARNING: No complete cycles for {name}")
+            logger.warning(f"  No complete cycles for {name}")
             continue
 
         fig, ax = plt.subplots(figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height))
@@ -659,7 +660,7 @@ def plot_dqdv_key_cycles_combined(
         key_cycles = [c for c in key_cycles if c in available_cycles]
 
         if not key_cycles:
-            print(f"  WARNING: No key cycles found for {name}")
+            logger.warning(f"  No key cycles found for {name}")
             continue
 
         fig, ax = plt.subplots(figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height))
@@ -896,7 +897,7 @@ def plot_dqdv_waterfall(
 
         complete, short = _detect_short_halfcycles(data, step)
         if short:
-            print(
+            logger.info(
                 f"  Note: excluding short {step.lower()} cycle(s) "
                 f"{short} from waterfall"
             )
@@ -904,13 +905,13 @@ def plot_dqdv_waterfall(
         cycles_to_plot = complete[::every_n]
         if every_n > 1:
             omitted = [c for c in complete if c not in set(cycles_to_plot)]
-            print(
+            logger.info(
                 f"  every_n={every_n}: plotting {len(cycles_to_plot)} of "
                 f"{len(complete)} cycles. Omitted: {omitted}"
             )
 
         if not cycles_to_plot:
-            print(f"  WARNING: No {step} data found for {name}.")
+            logger.warning(f"  No {step} data found for {name}.")
             continue
 
         n_cycles = len(cycles_to_plot)
@@ -934,7 +935,7 @@ def plot_dqdv_waterfall(
         _lo = min(max(WATERFALL_MIN_HEIGHT_IN, FIGURE_SIZE.height), max_height_in)
         fig_h = float(np.clip(wanted_h, _lo, max_height_in))
         if wanted_h > max_height_in and n_cycles > WATERFALL_DENSE_NOTE_ABOVE:
-            print(
+            logger.info(
                 f"  {n_cycles} cycles in {fig_h:.1f} in: traces overlap "
                 f"by {overlap:.0%}. All cycles are shown. Raise "
                 f"max_height_in for a taller figure, or use the "
@@ -1056,7 +1057,7 @@ def plot_dqdv_waterfall(
                     key=_amp.get,
                     reverse=True,
                 )
-                print(
+                logger.info(
                     f"  {step}: cycle {_tall} is {_ratio:.1f}x the median "
                     f"trace and reaches {_over} row(s) above its own"
                     + (
@@ -1114,7 +1115,7 @@ def plot_dqdv_heatmap(
 
         complete, short = _detect_short_halfcycles(data, step)
         if short:
-            print(
+            logger.info(
                 f"  Note: excluding short {step.lower()} cycle(s) {short} from heatmap"
             )
 
@@ -1173,7 +1174,7 @@ def plot_dqdv_heatmap(
         # An all-NaN panel is possible now that unvisited voltages are NaN
         # rather than a repeated endpoint, and `nanpercentile` raises on one.
         if not np.isfinite(plot_data).any():
-            print(
+            logger.warning(
                 f"  {name}: no {step.lower()} data in the analysed window, "
                 f"heatmap skipped"
             )
@@ -1621,13 +1622,13 @@ def plot_detected_peaks(
         # with measured values in the same columns — on a broad layered oxide
         # where most detections are shoulders, almost every number in the
         # table was fabricated and nothing said so.
-        print(f"\n  Reference peak summary (Cycle {ref_cycle}):")
+        logger.info(f"  Reference peak summary (Cycle {ref_cycle}):")
         _any_estimated = False
         for step in ["Charge", "Discharge"]:
             rp = det["reference_peaks"][step]
             if rp is not None and not rp.empty:
-                print(f"\n  {step}:")
-                print(
+                logger.info(f"  {step}:")
+                logger.info(
                     f"  {'Peak':>4}  {'Voltage/V':>10}  {'Height':>10}  "
                     f"{'Prominence':>12}  {'FWHM/mV':>8}  {'Type':>12}"
                 )
@@ -1645,14 +1646,14 @@ def plot_detected_peaks(
                     )
                     _w = float(pk["width_V"]) * 1000.0
                     width = "--" if (not np.isfinite(_w) or _w <= 0.0) else f"{_w:.1f}"
-                    print(
+                    logger.info(
                         f"  {int(pk['peak_id']):>4}  {pk['voltage']:>10.4f}  "
                         f"{pk['height']:>10.3f}  {prom:>12}  "
                         f"{width:>8}  {ptype:>12}"
                     )
         if _any_estimated:
-            print(
-                "\n  ~ prominence NOT measured — a shoulder is not a local "
+            logger.info(
+                "  ~ prominence NOT measured — a shoulder is not a local "
                 "maximum, so this is a\n    placeholder of 0.1 x height, and "
                 "it is what ranks the peak if the list is\n    capped. "
                 "-- width not measured, for the same reason."
@@ -1708,7 +1709,7 @@ def plot_fit_quality(
                     cycles_to_show_actual = sorted(
                         {*cycles_to_show_actual, worst_cycle}
                     )
-                    print(
+                    logger.info(
                         f"  Including cycle {worst_cycle} "
                         f"(lowest R² = {worst['r_squared']:.4f}, "
                         f"{worst['step']}) for QC"
@@ -1722,7 +1723,7 @@ def plot_fit_quality(
                         cycles_to_show_actual = sorted(
                             {*cycles_to_show_actual, w2_cycle}
                         )
-                        print(
+                        logger.info(
                             f"  Including cycle {w2_cycle} "
                             f"(lowest unseen R² = "
                             f"{worst2['r_squared']:.4f}, "
@@ -1736,7 +1737,7 @@ def plot_fit_quality(
                 fail_step = failed["step"].iloc[0]
                 if fail_cycle not in cycles_to_show_actual:
                     cycles_to_show_actual = sorted({*cycles_to_show_actual, fail_cycle})
-                    print(
+                    logger.info(
                         f"  Including cycle {fail_cycle} (FAILED, {fail_step}) for QC"
                     )
         else:

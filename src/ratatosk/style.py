@@ -31,6 +31,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+from loguru import logger
+
 __all__ = [
     "ENTRY_LINE_WIDTH",
     "RULE_WIDTH",
@@ -376,7 +378,7 @@ def saved(path):
     Windows path in full, once per figure. The run folder is printed once, by
     Cell 3b, and nothing else about the path changes between figures.
     """
-    print(entry("saved", Path(path).name))
+    logger.info(entry("saved", Path(path).name))
 
 
 def nice_axis_limit(vmax, target_ticks=6):

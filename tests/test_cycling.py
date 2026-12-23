@@ -8,30 +8,38 @@ import inspect
 
 import pytest
 
-from ratatosk import cycling
+from ratatosk import cycling, style
 
 
 @cycling._honours_verbose
 def _speak(word: str, *, loud: bool = False) -> str:
-    """Print a word and return it."""
+    """Log a word as the name of a saved file and return it."""
     said = word.upper() if loud else word
-    print(said)
+    style.saved(said)
     return said
 
 
 @pytest.mark.parametrize(
-    ("verbose", "printed"),
+    ("verbose", "messages"),
     [
-        pytest.param(True, "HELLO\n", id="verbose"),
-        pytest.param(False, "", id="quiet"),
+        pytest.param(True, 1, id="verbose"),
+        pytest.param(False, 0, id="quiet"),
     ],
 )
 def test_honours_verbose(
-    verbose: bool, printed: str, capsys: pytest.CaptureFixture[str]
+    verbose: bool, messages: int, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Quietening a function hides its output and leaves its result alone."""
+    """Quietening a function hides its messages and leaves its result alone."""
     assert _speak("hello", loud=True, verbose=verbose) == "HELLO"
-    assert capsys.readouterr().out == printed
+    assert len(caplog.messages) == messages
+
+
+def test_honours_verbose_after_an_error(caplog: pytest.LogCaptureFixture) -> None:
+    """Messages return once a quietened function has failed."""
+    with pytest.raises(AttributeError):
+        _speak(None, loud=True, verbose=False)
+    style.saved("figure.png")
+    assert "figure.png" in caplog.text
 
 
 def test_honours_verbose_signature() -> None:

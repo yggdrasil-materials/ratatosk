@@ -27,6 +27,7 @@ import platform
 import sys
 
 import numpy as np
+from loguru import logger
 
 __all__ = ["PYTHON_MINIMUM", "TESTED_AGAINST", "check_environment", "trapezoid"]
 
@@ -193,7 +194,7 @@ def check_environment(verbose=True):
     }
 
     if verbose:
-        print(
+        logger.info(
             f"  Python {state['python']}   "
             + "   ".join(
                 f"{n} {found[n]}"
@@ -211,29 +212,29 @@ def check_environment(verbose=True):
             if isinstance(_bl, dict)
             else str(_bl)
         )
-        print(f"  {_nb['system']} {_nb['machine']}   linear algebra: {_bl}")
+        logger.info(f"  {_nb['system']} {_nb['machine']}   linear algebra: {_bl}")
         if found.get("python_calamine"):
-            print("  calamine present — Excel reading is 5-7x faster")
+            logger.info("  calamine present — Excel reading is 5-7x faster")
         else:
-            print(
+            logger.warning(
                 "  calamine NOT present — `pip install python-calamine` "
                 "makes loading 5-7x faster"
             )
         if not found.get("seaborn"):
-            print(
+            logger.warning(
                 "  seaborn NOT present — the key-cycle voltage profile "
                 "figure will fail; everything else is unaffected"
             )
         if py < PYTHON_MINIMUM:
-            print(
+            logger.warning(
                 f"  *** Python {state['python']} is below the "
                 f"{'.'.join(str(x) for x in PYTHON_MINIMUM)} this was "
                 f"written for. ***"
             )
         for n in missing:
-            print(f"  *** {n} is not installed — the run will fail. ***")
+            logger.warning(f"  *** {n} is not installed — the run will fail. ***")
         for n, v in sorted(old.items()):
-            print(
+            logger.warning(
                 f"  *** {n} {v} is older than the {TESTED_AGAINST[n]} this "
                 f"was tested against; results are not guaranteed. ***"
             )

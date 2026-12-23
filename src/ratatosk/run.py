@@ -491,7 +491,7 @@ def organise_run(
     simply picks up whatever arrived in between.
     """
     if not run_dir or not Path(run_dir).is_dir():
-        print("  No run folder to organise.")
+        logger.warning("  No run folder to organise.")
         return {}
     run_dir = Path(run_dir)
     # 1.8.7 read `user_parameters` out of the notebook's globals. In a package
@@ -560,7 +560,7 @@ def organise_run(
                         # never measured.
                         longest = max(longest, len(str(out.absolute())))
         if verbose and n_copied:
-            print(
+            logger.info(
                 f"      copied {n_copied} run-wide figure(s) into the "
                 f"{len(names)} cell folder(s), prefixed "
                 f"'{COMPARATIVE_COPY_PREFIX}'"
@@ -578,12 +578,12 @@ def organise_run(
             )
 
     if verbose and moved:
-        print(f"\n  Sorted {sum(len(v) for v in moved.values())} file(s):")
+        logger.info(f"  Sorted {sum(len(v) for v in moved.values())} file(s):")
         for folder in sorted(moved):
-            print(f"      {folder:<44} {len(moved[folder])} file(s)")
+            logger.info(f"      {folder:<44} {len(moved[folder])} file(s)")
     if longest > 240 and verbose:
-        print(
-            f"      WARNING: longest output path is {longest} "
+        logger.warning(
+            f"      longest output path is {longest} "
             f"characters. Windows fails above 260; shorten the "
             f"composition or move the output folder nearer the "
             f"drive root."
@@ -612,7 +612,7 @@ def finalise_run(
     run_dir = run_dir or globals().get("RUN_DIR")
     manifest = manifest if manifest is not None else globals().get("RUN_MANIFEST")
     if not run_dir or manifest is None:
-        print("  No active run to finalise.")
+        logger.warning("  No active run to finalise.")
         return None
 
     if organise:
@@ -707,11 +707,11 @@ def finalise_run(
 
     if verbose:
         empties = [f["name"] for f in files if f["empty"]]
-        print(f"\n  Run finalised: {len(files)} output file(s) recorded")
-        print(f"  Manifest: {path}")
+        logger.info(f"  Run finalised: {len(files)} output file(s) recorded")
+        logger.info(f"  Manifest: {path}")
         if empties:
-            print(
-                f"  WARNING: {len(empties)} file(s) written empty: "
+            logger.warning(
+                f"  {len(empties)} file(s) written empty: "
                 f"{', '.join(empties[:5])}"
                 f"{' ...' if len(empties) > 5 else ''}"
             )
@@ -728,12 +728,12 @@ def freeze_run(run_dir=None, label="", base_location=None):
     run_dir = run_dir or globals().get("RUN_DIR")
     base = base_location or globals().get("BASE_SAVE_LOCATION")
     if not run_dir or not base:
-        print("  Nothing to freeze.")
+        logger.warning("  Nothing to freeze.")
         return None
     tag = f"{Path(run_dir).name}{('_' + label) if label else ''}"
     dest = Path(base) / FREEZE_ROOT_NAME / tag
     if dest.exists():
-        print(f"  Already frozen: {dest}")
+        logger.info(f"  Already frozen: {dest}")
         return str(dest)
     shutil.copytree(run_dir, dest)
     with (dest / "README.txt").open("w", encoding="utf-8") as f:
@@ -745,7 +745,7 @@ def freeze_run(run_dir=None, label="", base_location=None):
             f"Do not overwrite or re-run into this folder. Provenance is "
             f"in run_manifest.json.\n"
         )
-    print(f"  Frozen to: {dest}")
+    logger.info(f"  Frozen to: {dest}")
     return str(dest)
 
 
