@@ -710,7 +710,6 @@ def infer_chemistry(composition, electrolyte=""):
     the same cell.
     """
     e = str(electrolyte or "").lower()
-    c = str(composition or "").lower()
     if "napf6" in e or "naclo4" in e or "natfsi" in e:
         return "Na-ion"
     if "lipf6" in e or "litfsi" in e or "libf4" in e or "liclo4" in e:

@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import inspect
 import io as _io
 from pathlib import Path
 
@@ -330,13 +331,16 @@ def _has_tables(all_cycle_tables):
     return isinstance(all_cycle_tables, dict)
 
 
-def _run_image_format(user_parameters):
+def _run_image_format(user_parameters, requested=None):
     """The format for a figure that spans every dataset.
 
     A run-wide figure has no single dataset to ask, so the datasets have to
     agree. Where they do not, PNG — the safe one to open — and the mismatch
-    is the operator's to resolve.
+    is the operator's to resolve. A format passed as `requested` wins, as it
+    does in `image_format`.
     """
+    if requested:
+        return str(requested)
     fmts = {image_format(p) for p in (user_parameters or {}).values()}
     return fmts.pop() if len(fmts) == 1 else "png"
 
@@ -463,16 +467,26 @@ def _honours_verbose(fn):
     its banner anyway and a scheduled run had no way to quieten the log.
     Rather than thread a flag through 227 call sites, the output is captured
     at the boundary, which is exactly the promise the signature was making.
+
+    `verbose` belongs to this wrapper, not to the function it wraps, so it is
+    added to the signature that `help()` shows.
     """
 
     @functools.wraps(fn)
-    def wrapper(*args, **kw):
-        if kw.get("verbose", True):
+    def wrapper(*args, verbose=True, **kw):
+        if verbose:
             return fn(*args, **kw)
         buf = _io.StringIO()
         with contextlib.redirect_stdout(buf):
             return fn(*args, **kw)
 
+    signature = inspect.signature(fn)
+    wrapper.__signature__ = signature.replace(
+        parameters=[
+            *signature.parameters.values(),
+            inspect.Parameter("verbose", inspect.Parameter.KEYWORD_ONLY, default=True),
+        ]
+    )
     return wrapper
 
 
@@ -581,7 +595,7 @@ def _flag_visual_outliers(caps, threshold=VISUAL_OUTLIER_FRACTION, groups=None):
             continue
         g = groups[i] if i < len(groups) else None
         idx_by_group.setdefault(g, []).append(i)
-    for g, idxs in idx_by_group.items():
+    for idxs in idx_by_group.values():
         if len(idxs) < 4:
             continue
         vals = np.array([float(caps[i]) for i in idxs])
@@ -599,8 +613,7 @@ def voltage_profiles(
     *,
     save_location=None,
     all_cycle_tables=None,
-    file_format="png",
-    verbose=True,
+    file_format=None,
 ):
     """
     Voltage vs specific capacity, every cycle.
@@ -717,7 +730,7 @@ def voltage_profiles(
     global_max_capacity = 0
 
     if COMMON_XAXIS_SCALE:
-        for name, df in electrochemical_data.items():
+        for df in electrochemical_data.values():
             for col in ["Charge_Capacity", "Discharge_Capacity"]:
                 if col in df.columns:
                     col_max = pd.to_numeric(df[col], errors="coerce").max()
@@ -744,10 +757,8 @@ def voltage_profiles(
         params = user_parameters.get(name, {})
         composition = _get_display_name(name, params, user_parameters)
         print(rule(composition))
-        charge_rate_c = params.get("charge_rate_c", "Unknown")
         colour_palette = params.get("colour_palette", "viridis_r")
         key_cycles = params.get("key_cycles", [])
-        is_anode = params.get("anode_labels_swapped", False)
         dch_label = _discharge_label(params)
         chg_label = _charge_label(params)
 
@@ -874,8 +885,8 @@ def voltage_profiles(
 
         # --- Save ---
         if save_location:
-            file_format = params.get("file_format", "png")
-            filename = f"{name}_full_voltage_profile.{file_format}"
+            extension = image_format(params, file_format)
+            filename = f"{name}_full_voltage_profile.{extension}"
             filepath = Path(save_location) / filename
             fig.savefig(filepath, dpi=300, bbox_inches="tight")
             saved(filepath)
@@ -952,8 +963,6 @@ def cycling_summary(
     *,
     save_location=None,
     all_cycle_tables=None,
-    file_format="png",
-    verbose=True,
     in_progress=None,
 ):
     """
@@ -973,16 +982,14 @@ def cycling_summary(
         else user_parameters
     )
 
-    def _detect_incomplete_cycles(discharge_capacities, charge_capacities=None):
+    def _detect_incomplete_cycles(discharge_capacities):
         """
         Flag a cycle as incomplete if and only if the cycler did not
         complete its prescribed protocol for that cycle.
 
         Operational definition (v1.7.1):
-          - discharge missing or zero AND charge missing or zero
-                -> cycler aborted before either half-cycle -> incomplete
-          - discharge missing or zero AND charge present
-                -> charge completed, discharge did not -> incomplete
+          - discharge missing or zero -> incomplete, whether the cycler
+                aborted outright or only the charge ran
           - otherwise -> complete (even if degraded, low-CE, or parasitic)
 
         Health-based filtering (low retention, abnormal CE, parasitic
@@ -995,36 +1002,13 @@ def cycling_summary(
             Discharge capacity (mAh/g) per cycle, in cycle order.
             After Cell 4b normalisation, this is always the "useful"
             half-cycle (delithiation for anodes, discharge for cathodes).
-        charge_capacities : list-like of float, optional
-            Charge capacity per cycle. If omitted, the function falls
-            back to flagging only missing/zero discharges (safe default
-            for Cell 5b, which always has charge data in current use).
 
         Returns
         -------
         list of bool
             True = incomplete; False = complete.
         """
-        n = len(discharge_capacities)
-        if charge_capacities is None:
-            charge_capacities = [np.nan] * n
-        else:
-            charge_capacities = list(charge_capacities)
-
-        flags = []
-        for d, c in zip(discharge_capacities, charge_capacities):
-            d_empty = pd.isna(d) or (pd.notna(d) and d <= 0.0)
-            c_empty = pd.isna(c) or (pd.notna(c) and c <= 0.0)
-            if d_empty:
-                # Either cycler aborted entirely, or charge ran but
-                # discharge was not attempted/completed.
-                flags.append(True)
-            else:
-                # Discharge has data — the cycle completed its discharge
-                # step. Charge anomalies (parasitic holds, capacity
-                # spikes) are not incompleteness.
-                flags.append(False)
-        return flags
+        return [bool(pd.isna(d) or d <= 0.0) for d in discharge_capacities]
 
     # Built here and RETURNED; the parameter of the same name exists only
     # because 1.8.7's Cell 5b read a notebook global. It was documented as
@@ -1035,7 +1019,6 @@ def cycling_summary(
     for name, df in electrochemical_data.items():
         params = user_parameters.get(name, {})
         composition = _get_display_name(name, params, user_parameters)
-        charge_rate_c = params.get("charge_rate_c", "Unknown")
         is_anode = params.get("anode_labels_swapped", False)
         dch_label = _discharge_label(params)
         chg_label = _charge_label(params)
@@ -1077,7 +1060,7 @@ def cycling_summary(
 
         # --- Detect incomplete cycles (v1.7.1: protocol-level only) ---
         incomplete_flags = _detect_incomplete_cycles(
-            cycle_df["Discharge_mAh_g"].tolist(), cycle_df["Charge_mAh_g"].tolist()
+            cycle_df["Discharge_mAh_g"].tolist()
         )
         cycle_df["Incomplete"] = incomplete_flags
 
@@ -1689,8 +1672,7 @@ def voltage_profiles_key(
     *,
     save_location=None,
     all_cycle_tables=None,
-    file_format="png",
-    verbose=True,
+    file_format=None,
 ):
     """
     The same overlay, filtered to the key cycles.
@@ -1827,10 +1809,8 @@ def voltage_profiles_key(
         params = user_parameters.get(name, {})
         composition = _get_display_name(name, params, user_parameters)
         print(rule(composition))
-        charge_rate_c = params.get("charge_rate_c", "Unknown")
         colour_palette = params.get("colour_palette", "viridis_r")
         key_cycles = OVERRIDE_KEY_CYCLES or params.get("key_cycles", [])
-        is_anode = params.get("anode_labels_swapped", False)
         dch_label = _discharge_label(params)
         chg_label = _charge_label(params)
 
@@ -1996,8 +1976,8 @@ def voltage_profiles_key(
 
         # --- Save ---
         if save_location:
-            file_format = params.get("file_format", "png")
-            filename = f"{name}_key_cycles_voltage_profile.{file_format}"
+            extension = image_format(params, file_format)
+            filename = f"{name}_key_cycles_voltage_profile.{extension}"
             filepath = Path(save_location) / filename
             fig.savefig(filepath, dpi=300, bbox_inches="tight")
             saved(filepath)
@@ -2033,8 +2013,7 @@ def cycle_life(
     *,
     save_location=None,
     all_cycle_tables=None,
-    file_format="png",
-    verbose=True,
+    file_format=None,
 ):
     """
     Capacity and coulombic efficiency against cycle number.
@@ -2077,7 +2056,7 @@ def cycle_life(
     global_max_capacity = 0
 
     if COMMON_YAXIS_CAPACITY:
-        for name, df in electrochemical_data.items():
+        for df in electrochemical_data.values():
             cap_df = _calculate_cycle_capacities(df)
             if not cap_df.empty:
                 for col in ["Charge_Capacity", "Discharge_Capacity"]:
@@ -2102,8 +2081,6 @@ def cycle_life(
         params = user_parameters.get(name, {})
         composition = _get_display_name(name, params, user_parameters)
         print(rule(composition))
-        charge_rate_c = params.get("charge_rate_c", "Unknown")
-        is_anode = params.get("anode_labels_swapped", False)
         dch_label = _discharge_label(params)
         chg_label = _charge_label(params)
 
@@ -2238,8 +2215,8 @@ def cycle_life(
 
         # --- Save ---
         if save_location:
-            file_format = params.get("file_format", "png")
-            filename = f"{name}_cycle_life.{file_format}"
+            extension = image_format(params, file_format)
+            filename = f"{name}_cycle_life.{extension}"
             filepath = Path(save_location) / filename
             fig.savefig(filepath, dpi=300, bbox_inches="tight")
             saved(filepath)
@@ -2285,8 +2262,7 @@ def comparative_capacity(
     *,
     save_location=None,
     all_cycle_tables=None,
-    file_format="png",
-    verbose=True,
+    file_format=None,
 ):
     """
     Discharge capacity for every dataset on one axis.
@@ -2505,7 +2481,7 @@ def comparative_capacity(
     if save_location:
         filepath = (
             Path(save_location)
-            / f"comparative_discharge_capacity.{_run_image_format(user_parameters)}"
+            / f"comparative_discharge_capacity.{_run_image_format(user_parameters, file_format)}"
         )
         fig.savefig(filepath, dpi=300, bbox_inches="tight")
         saved(filepath)
@@ -2561,8 +2537,7 @@ def capacity_retention(
     *,
     save_location=None,
     all_cycle_tables=None,
-    file_format="png",
-    verbose=True,
+    file_format=None,
 ):
     """
     Retention against a reference cycle.
@@ -2803,7 +2778,7 @@ def capacity_retention(
     if save_location:
         filepath = (
             Path(save_location)
-            / f"capacity_retention_vs_cycle.{_run_image_format(user_parameters)}"
+            / f"capacity_retention_vs_cycle.{_run_image_format(user_parameters, file_format)}"
         )
         fig.savefig(filepath, dpi=300, bbox_inches="tight")
         saved(filepath)
@@ -2822,8 +2797,7 @@ def fade_rate(
     *,
     save_location=None,
     all_cycle_tables=None,
-    file_format="png",
-    verbose=True,
+    file_format=None,
 ):
     """
     Rate of capacity loss, per cycle and cumulative.
@@ -2986,7 +2960,7 @@ def fade_rate(
 
         caption_compositions = []
 
-        for i, (name, fdf) in enumerate(fade_data.items()):
+        for i, fdf in enumerate(fade_data.values()):
             composition = fdf["Composition"].iloc[0]
             colour = palette[i % len(palette)]
             marker = MARKERS[i % len(MARKERS)]
@@ -3034,7 +3008,7 @@ def fade_rate(
         if save_location:
             fpath = (
                 Path(save_location)
-                / f"capacity_fade_percentage.{_run_image_format(user_parameters)}"
+                / f"capacity_fade_percentage.{_run_image_format(user_parameters, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -3050,7 +3024,7 @@ def fade_rate(
             figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
         )
 
-        for i, (name, fdf) in enumerate(fade_data.items()):
+        for i, fdf in enumerate(fade_data.values()):
             composition = fdf["Composition"].iloc[0]
             colour = palette[i % len(palette)]
             marker = MARKERS[i % len(MARKERS)]
@@ -3095,7 +3069,7 @@ def fade_rate(
         if save_location:
             fpath = (
                 Path(save_location)
-                / f"capacity_change_per_cycle.{_run_image_format(user_parameters)}"
+                / f"capacity_change_per_cycle.{_run_image_format(user_parameters, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -3113,7 +3087,7 @@ def fade_rate(
             )
 
             plotted_any = False
-            for i, (name, fdf) in enumerate(fade_data.items()):
+            for i, fdf in enumerate(fade_data.values()):
                 valid = fdf.dropna(subset=["Per_N_Cycle_Loss_%"])
                 if valid.empty:
                     comp = fdf["Composition"].iloc[0]
@@ -3170,7 +3144,7 @@ def fade_rate(
                 if save_location:
                     fpath = (
                         Path(save_location)
-                        / f"capacity_loss_per_{ROLLING_WINDOW}_cycles.{_run_image_format(user_parameters)}"
+                        / f"capacity_loss_per_{ROLLING_WINDOW}_cycles.{_run_image_format(user_parameters, file_format)}"
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
@@ -3196,8 +3170,7 @@ def power_and_energy(
     *,
     save_location=None,
     all_cycle_tables=None,
-    file_format="png",
-    verbose=True,
+    file_format=None,
 ):
     """
     Power and energy density, three normalisations.
@@ -3547,7 +3520,7 @@ def power_and_energy(
                 if save_location:
                     fpath = (
                         Path(save_location)
-                        / f"energy_per_active_mass_vs_cycle.{_run_image_format(user_parameters)}"
+                        / f"energy_per_active_mass_vs_cycle.{_run_image_format(user_parameters, file_format)}"
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
@@ -3587,7 +3560,7 @@ def power_and_energy(
                 if save_location:
                     fpath = (
                         Path(save_location)
-                        / f"energy_per_electrode_mass_vs_cycle.{_run_image_format(user_parameters)}"
+                        / f"energy_per_electrode_mass_vs_cycle.{_run_image_format(user_parameters, file_format)}"
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
@@ -3623,7 +3596,7 @@ def power_and_energy(
                 if save_location:
                     fpath = (
                         Path(save_location)
-                        / f"energy_per_area_vs_cycle.{_run_image_format(user_parameters)}"
+                        / f"energy_per_area_vs_cycle.{_run_image_format(user_parameters, file_format)}"
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
@@ -3691,7 +3664,7 @@ def power_and_energy(
                 if save_location:
                     fpath = (
                         Path(save_location)
-                        / f"{fname}_vs_cycle.{_run_image_format(user_parameters)}"
+                        / f"{fname}_vs_cycle.{_run_image_format(user_parameters, file_format)}"
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
@@ -3790,7 +3763,7 @@ def power_and_energy(
                 if save_location:
                     fpath = (
                         Path(save_location)
-                        / f"ragone_{RAGONE_BASIS}_basis.{_run_image_format(user_parameters)}"
+                        / f"ragone_{RAGONE_BASIS}_basis.{_run_image_format(user_parameters, file_format)}"
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
@@ -3801,7 +3774,7 @@ def power_and_energy(
             if PLOT_AREAL_CAPACITY:
                 # Calculate areal discharge capacity for each dataset
                 all_areal_cap = {}
-                for name, pe_df in all_pe_data.items():
+                for name in all_pe_data:
                     params = user_parameters.get(name, {})
                     active_mass_mg = params.get("active_material_mass_mg")
                     area_cm2 = params.get("electrode_area_cm2")
@@ -3945,7 +3918,7 @@ def power_and_energy(
                     if save_location:
                         fpath = (
                             Path(save_location)
-                            / f"areal_discharge_capacity_vs_cycle.{_run_image_format(user_parameters)}"
+                            / f"areal_discharge_capacity_vs_cycle.{_run_image_format(user_parameters, file_format)}"
                         )
                         fig.savefig(fpath, dpi=300, bbox_inches="tight")
                         saved(fpath)
@@ -4043,8 +4016,7 @@ def average_discharge_voltage(
     *,
     save_location=None,
     all_cycle_tables=None,
-    file_format="png",
-    verbose=True,
+    file_format=None,
 ):
     """
     Mean discharge voltage against cycle number.
@@ -4287,7 +4259,7 @@ def average_discharge_voltage(
         if save_location:
             filepath = (
                 Path(save_location)
-                / f"average_discharge_voltage_vs_cycle.{_run_image_format(user_parameters)}"
+                / f"average_discharge_voltage_vs_cycle.{_run_image_format(user_parameters, file_format)}"
             )
             fig.savefig(filepath, dpi=300, bbox_inches="tight")
             saved(filepath)
@@ -4314,8 +4286,7 @@ def energy_efficiency(
     *,
     save_location=None,
     all_cycle_tables=None,
-    file_format="png",
-    verbose=True,
+    file_format=None,
 ):
     """
     Round-trip energy efficiency against cycle number.
@@ -4609,7 +4580,6 @@ def energy_efficiency(
         for name, ee_df in all_ee_data.items():
             params = user_parameters.get(name, {})
             composition = _get_display_name(name, params, user_parameters)
-            charge_rate_c = params.get("charge_rate_c", "Unknown")
 
             # Filter to stable cycling (skip formation)
             plot_df = ee_df[ee_df["Cycle"] >= EE_START_CYCLE]
@@ -4821,7 +4791,7 @@ def energy_efficiency(
             if save_location:
                 filepath = (
                     Path(save_location)
-                    / f"comparative_energy_efficiency.{_run_image_format(user_parameters)}"
+                    / f"comparative_energy_efficiency.{_run_image_format(user_parameters, file_format)}"
                 )
                 fig.savefig(filepath, dpi=300, bbox_inches="tight")
                 saved(filepath)
@@ -5386,8 +5356,6 @@ def rate_capability(
     *,
     save_location=None,
     all_cycle_tables=None,
-    file_format="png",
-    verbose=True,
 ):
     """
     Capacity grouped by C-rate.
@@ -5710,7 +5678,7 @@ def rate_capability(
 
         # Colour: highlight recovery rate in green
         bar_colours = []
-        for j, ur in enumerate(unique_rates):
+        for j in range(len(unique_rates)):
             if j == len(unique_rates) - 1 and recovery is not None and j > 0:
                 bar_colours.append(RECOVERY_COLOUR)
             else:
@@ -5811,7 +5779,6 @@ def rate_capability(
         )
 
         # Shade rate blocks and label them
-        prev_right = None
         for _, row in rate_df.iterrows():
             left = row["first_cycle"] - 0.5
             right = row["last_cycle"] + 0.5
@@ -5819,11 +5786,6 @@ def rate_capability(
             ax.axvspan(left, right, alpha=0.06, color="grey")
 
             mid_cycle = (row["first_cycle"] + row["last_cycle"]) / 2
-            y_pos = (
-                ax.get_ylim()[1] * 0.95
-                if prev_right is None
-                else ax.get_ylim()[1] * 0.95
-            )
 
             ax.text(
                 mid_cycle,
@@ -5835,8 +5797,6 @@ def rate_capability(
                 fontweight="bold",
                 color="#333333",
             )
-
-            prev_right = right
 
         ax.set_xlabel("Cycle number", fontsize=14)
         _force_integer_cycles(ax)

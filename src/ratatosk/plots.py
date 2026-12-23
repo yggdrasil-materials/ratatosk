@@ -497,8 +497,8 @@ def plot_dqdv_all_cycles(
 
         all_cycles = sorted({c for c, s in data.keys()})
 
-        complete_c, short_c = _detect_short_halfcycles(data, "Charge")
-        complete_d, short_d = _detect_short_halfcycles(data, "Discharge")
+        _, short_c = _detect_short_halfcycles(data, "Charge")
+        _, short_d = _detect_short_halfcycles(data, "Discharge")
         short_all = set(short_c + short_d)
         plot_cycles = [c for c in all_cycles if c not in short_all]
 
@@ -2009,10 +2009,10 @@ def plot_tracked_trends(tracked, user_parameters, save_location=None, file_forma
                     pk_good = pk
                     pk_bad = pk.iloc[0:0]
 
-                for ax, col, ylabel in [
-                    (ax1, "centre", "Centre voltage / V"),
-                    (ax2, "amplitude_area", "Peak area (∝ capacity)"),
-                    (ax3, "fwhm", "FWHM / mV"),
+                for ax, col in [
+                    (ax1, "centre"),
+                    (ax2, "amplitude_area"),
+                    (ax3, "fwhm"),
                 ]:
                     scale = 1000 if col == "fwhm" else 1
                     ax.plot(
@@ -2368,7 +2368,7 @@ def plot_capacity_attribution(
             )
 
             # Panel 1: Absolute areas
-            for i, (pid, pid_str, ref_str, frac_col) in enumerate(peak_info):
+            for i, (pid, pid_str, ref_str, _) in enumerate(peak_info):
                 area_col = f"{pid_str}_area"
                 if area_col in adf.columns:
                     valid = adf[adf[area_col].notna()]
@@ -2434,7 +2434,7 @@ def plot_capacity_attribution(
             _cells = int(len(_plotted) * len(peak_info))
             _cells_withheld = 0
             bottoms = np.zeros(len(_plotted))
-            for i, (pid, pid_str, ref_str, frac_col) in enumerate(peak_info):
+            for i, (pid, _, ref_str, frac_col) in enumerate(peak_info):
                 _miss = int(_plotted[frac_col].isna().sum())
                 _cells_withheld += _miss
                 fracs = _plotted[frac_col].fillna(0).values * 100

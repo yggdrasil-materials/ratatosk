@@ -287,7 +287,6 @@ def _facts(
     detection,
     tracking,
     attribution,
-    closure,
     profile,
     in_progress=None,
     coherence=None,
@@ -784,7 +783,7 @@ def _facts(
     withheld = 0
     total = 0
     widths = []
-    for step, A in (attribution or {}).items():
+    for A in (attribution or {}).values():
         if A is None or A.empty:
             continue
         withheld += int(A["attribution_withheld"].sum())
@@ -798,7 +797,7 @@ def _facts(
     # so the closure interval is zero by construction and THIS is the number
     # a reader should be looking at.
     _un, _un_with = [], 0
-    for step, A in (attribution or {}).items():
+    for A in (attribution or {}).values():
         if A is None or A.empty or "unattributed_fraction" not in A:
             continue
         _u = pd.to_numeric(A["unattributed_fraction"], errors="coerce").dropna()
@@ -2717,7 +2716,6 @@ def _rate_caveat(f):
 
 def _stats(f):
     """The results tiles: what the cell delivered."""
-    p = f["params"]
     out = []
     # Discharge capacity leads, because that is what a paper reports.
     _var = _rate_variable(f)
@@ -2754,7 +2752,6 @@ def _stats(f):
 def build_report(
     name,
     *,
-    dataset=None,
     params=None,
     integrity=None,
     detection=None,
@@ -2788,7 +2785,6 @@ def build_report(
         detection,
         tracking,
         attribution,
-        None,
         profile,
         in_progress=in_progress,
         coherence=coherence,
@@ -2910,7 +2906,7 @@ def build_report(
             )
 
     h.append("<h2>Four figures, in this order</h2>")
-    for i, (title, blurb, path, rel) in enumerate(figs, 1):
+    for i, (title, blurb, path, _) in enumerate(figs, 1):
         h.append(
             f"<div class='fig'><h3>{i}. {_esc(title)}</h3>"
             f"<p class='cap'>{_esc(blurb)}</p>"
@@ -3014,7 +3010,7 @@ def build_report(
             ]
         m += [""]
     m += ["## Four figures, in this order", ""]
-    for i, (title, blurb, path, rel) in enumerate(figs, 1):
+    for i, (title, blurb, _, rel) in enumerate(figs, 1):
         m += [f"### {i}. {title}", "", blurb, ""]
         # ANGLE BRACKETS ROUND THE DESTINATION. Every dataset name in this
         # project contains spaces and parentheses —
