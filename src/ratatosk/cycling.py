@@ -1081,8 +1081,12 @@ def voltage_profiles(
         # --- Save ---
         if save_location:
             extension = image_format(params, file_format)
-            filename = f"{name}_full_voltage_profile.{extension}"
-            filepath = Path(save_location) / filename
+            filepath = _plots.output_path(
+                save_location,
+                f"full_voltage_profile.{extension}",
+                name,
+                electrochemical_data,
+            )
             fig.savefig(filepath, dpi=300, bbox_inches="tight")
             saved(filepath)
 
@@ -2284,8 +2288,12 @@ def voltage_profiles_key(
         # --- Save ---
         if save_location:
             extension = image_format(params, file_format)
-            filename = f"{name}_key_cycles_voltage_profile.{extension}"
-            filepath = Path(save_location) / filename
+            filepath = _plots.output_path(
+                save_location,
+                f"key_cycles_voltage_profile.{extension}",
+                name,
+                electrochemical_data,
+            )
             fig.savefig(filepath, dpi=300, bbox_inches="tight")
             saved(filepath)
 
@@ -2562,8 +2570,9 @@ def cycle_life(
         # --- Save ---
         if save_location:
             extension = image_format(params, file_format)
-            filename = f"{name}_cycle_life.{extension}"
-            filepath = Path(save_location) / filename
+            filepath = _plots.output_path(
+                save_location, f"cycle_life.{extension}", name, electrochemical_data
+            )
             fig.savefig(filepath, dpi=300, bbox_inches="tight")
             saved(filepath)
 
@@ -4420,7 +4429,12 @@ def power_and_energy(
             # --- Export ---
             for name, pe_df in all_pe_data.items():
                 if save_location:
-                    fpath = Path(save_location) / f"{name}_power_energy_data.csv"
+                    fpath = _plots.output_path(
+                        save_location,
+                        "power_energy_data.csv",
+                        name,
+                        electrochemical_data,
+                    )
                     pe_df.to_csv(fpath, index=False)
                     saved(fpath)
 
@@ -4714,7 +4728,12 @@ def average_discharge_voltage(
         # Export
         if save_location:
             for name, avdf in all_avg_voltage.items():
-                fpath = Path(save_location) / f"{name}_avg_{_avg_v_word}_voltage.csv"
+                fpath = _plots.output_path(
+                    save_location,
+                    f"avg_{_avg_v_word}_voltage.csv",
+                    name,
+                    electrochemical_data,
+                )
                 avdf.to_csv(fpath, index=False)
                 saved(fpath)
     else:
@@ -5167,9 +5186,11 @@ def energy_efficiency(
 
             # Save
             if save_location:
-                filepath = (
-                    Path(save_location)
-                    / f"{name}_energy_efficiency.{image_format(params)}"
+                filepath = _plots.output_path(
+                    save_location,
+                    f"energy_efficiency.{image_format(params)}",
+                    name,
+                    electrochemical_data,
                 )
                 fig.savefig(filepath, dpi=300, bbox_inches="tight")
                 saved(filepath)
@@ -5274,7 +5295,9 @@ def energy_efficiency(
         # --- Export ---
         if save_location:
             for name, ee_df in all_ee_data.items():
-                fpath = Path(save_location) / f"{name}_energy_efficiency.csv"
+                fpath = _plots.output_path(
+                    save_location, "energy_efficiency.csv", name, electrochemical_data
+                )
                 ee_df.to_csv(fpath, index=False)
                 saved(fpath)
 
@@ -6372,8 +6395,11 @@ def rate_capability(
         logger.info(bullet(caption, indent=2, label_width=2))
 
         if save_location:
-            fpath = (
-                Path(save_location) / f"{name}_rate_capability.{image_format(params)}"
+            fpath = _plots.output_path(
+                save_location,
+                f"rate_capability.{image_format(params)}",
+                name,
+                electrochemical_data,
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -6438,9 +6464,11 @@ def rate_capability(
         logger.info(bullet(caption, indent=2, label_width=2))
 
         if save_location:
-            fpath = (
-                Path(save_location)
-                / f"{name}_rate_capability_cycling.{image_format(params)}"
+            fpath = _plots.output_path(
+                save_location,
+                f"rate_capability_cycling.{image_format(params)}",
+                name,
+                electrochemical_data,
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -6482,7 +6510,9 @@ def rate_capability(
                     *_extra,
                 ]
             ]
-            fpath = Path(save_location) / f"{name}_rate_capability_summary.csv"
+            fpath = _plots.output_path(
+                save_location, "rate_capability_summary.csv", name, electrochemical_data
+            )
             export_df.to_csv(fpath, index=False)
             saved(fpath)
 

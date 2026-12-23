@@ -84,6 +84,8 @@ from .style import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from matplotlib.figure import Figure
 
 __all__ = [
@@ -149,6 +151,39 @@ def finish_figure(fig: Figure) -> None:
     if plt.isinteractive():
         plt.show()
     plt.close(fig)
+
+
+def output_path(
+    save_location: str | Path, file_name: str, name: str, datasets: Collection[str]
+) -> Path:
+    """
+    Find where to save something that belongs to one dataset.
+
+    The directory says which dataset a file came from, so its name is not repeated in the name of the file. A run
+    analyses one dataset at a time and gives each its own directory. When several are drawn together, each has a
+    directory within the one given, because their files have the same names.
+
+    Parameters
+    ----------
+    save_location : str | Path
+        The directory to save in.
+    file_name : str
+        The name of the file.
+    name : str
+        The dataset the file belongs to.
+    datasets : Collection[str]
+        The names of every dataset being drawn.
+
+    Returns
+    -------
+    Path
+        The path to save to, whose directory exists.
+    """
+    directory = Path(save_location)
+    if len(datasets) > 1:
+        directory /= name
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory / file_name
 
 
 def set_figure_size(width_inches=None, height_inches=None):
@@ -802,9 +837,11 @@ def plot_dqdv_all_cycles(
         _caption(caption)
 
         if save_location:
-            fpath = (
-                Path(save_location)
-                / f"{name}_dQdV_all_cycles.{image_format(params, file_format)}"
+            fpath = output_path(
+                save_location,
+                f"dQdV_all_cycles.{image_format(params, file_format)}",
+                name,
+                processed_dqdv,
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -946,9 +983,11 @@ def plot_dqdv_key_cycles_combined(
         _caption(caption)
 
         if save_location:
-            fpath = (
-                Path(save_location)
-                / f"{name}_dQdV_key_cycles.{image_format(params, file_format)}"
+            fpath = output_path(
+                save_location,
+                f"dQdV_key_cycles.{image_format(params, file_format)}",
+                name,
+                processed_dqdv,
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -1053,9 +1092,11 @@ def plot_dqdv_key_cycles_split(
         plt.tight_layout()
 
         if save_location:
-            fpath = (
-                Path(save_location)
-                / f"{name}_dQdV_key_cycles_split.{image_format(params, file_format)}"
+            fpath = output_path(
+                save_location,
+                f"dQdV_key_cycles_split.{image_format(params, file_format)}",
+                name,
+                processed_dqdv,
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -1295,9 +1336,11 @@ def plot_dqdv_waterfall(
         plt.tight_layout()
 
         if save_location:
-            fpath = (
-                Path(save_location)
-                / f"{name}_dQdV_waterfall_{step}.{image_format(params, file_format)}"
+            fpath = output_path(
+                save_location,
+                f"dQdV_waterfall_{step}.{image_format(params, file_format)}",
+                name,
+                processed_dqdv,
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -1474,7 +1517,7 @@ def plot_dqdv_heatmap(
             and _spread / _panel > HEATMAP_ENVELOPE_MIN_FRACTION
         )
 
-        _cmap = plt.get_cmap("inferno").copy()
+        _cmap = plt.get_cmap("inferno")
         # `envelope=False` IS "as it was before", not "as it is now, minus the
         # line". The point of the second file is a panel with nothing on it to
         # explain — so the unvisited cells take the colormap's own zero colour
@@ -1483,7 +1526,9 @@ def plot_dqdv_heatmap(
         # filled with a repeat of the nearest measured value: the appearance is
         # the old one, but nothing per-cycle is invented to get it, so the two
         # files differ in what they SAY and never in what was measured.
-        _cmap.set_bad(HEATMAP_UNVISITED_COLOUR if _worth else _cmap(0.0))
+        _cmap = _cmap.with_extremes(
+            bad=HEATMAP_UNVISITED_COLOUR if _worth else _cmap(0.0)
+        )
         im = ax.pcolormesh(
             v_centres,
             cycles,
@@ -1556,9 +1601,11 @@ def plot_dqdv_heatmap(
         fig.tight_layout(rect=(0, _note_room, 1, 1))
 
         if save_location:
-            fpath = Path(save_location) / (
-                f"{name}_dQdV_heatmap_{step}{suffix}"
-                f".{image_format(params, file_format)}"
+            fpath = output_path(
+                save_location,
+                f"dQdV_heatmap_{step}{suffix}.{image_format(params, file_format)}",
+                name,
+                processed_dqdv,
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -1642,9 +1689,11 @@ def plot_preprocessing_qc(
 
         plt.tight_layout()
         if save_location:
-            fpath = (
-                Path(save_location)
-                / f"{name}_preprocessing_qc.{image_format(params, file_format)}"
+            fpath = output_path(
+                save_location,
+                f"preprocessing_qc.{image_format(params, file_format)}",
+                name,
+                processed_dqdv,
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -1889,9 +1938,11 @@ def plot_detected_peaks(
 
         plt.tight_layout()
         if save_location:
-            fpath = (
-                Path(save_location)
-                / f"{name}_detected_peaks.{image_format(params, file_format)}"
+            fpath = output_path(
+                save_location,
+                f"detected_peaks.{image_format(params, file_format)}",
+                name,
+                processed_dqdv,
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -2294,9 +2345,11 @@ def plot_fit_quality(
         )
 
         if save_location:
-            fpath = (
-                Path(save_location)
-                / f"{name}_peak_fits.{image_format(params, file_format)}"
+            fpath = output_path(
+                save_location,
+                f"peak_fits.{image_format(params, file_format)}",
+                name,
+                processed_dqdv,
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -2314,11 +2367,11 @@ def plot_fit_quality(
                 "the curve shown is charge attributed to a named component "
                 "or reported as unattributed"
             )
-            + f". Each panel is annotated with its "
-            f"coefficient of determination; the lower trace of each pair is "
-            f"the residual, on the same voltage axis. Fitted parameters for "
-            f"every cycle are tabulated in "
-            f"{name}_fitted_parameters.csv."
+            + ". Each panel is annotated with its "
+            "coefficient of determination; the lower trace of each pair is "
+            "the residual, on the same voltage axis. Fitted parameters for "
+            "every cycle are tabulated in "
+            "fitted_parameters.csv."
         )
 
         finish_figure(fig)
@@ -2615,9 +2668,11 @@ def plot_tracked_trends(tracked, user_parameters, save_location=None, file_forma
 
             plt.tight_layout()
             if save_location:
-                fpath = (
-                    Path(save_location)
-                    / f"{name}_peak_trends_{step}.{image_format(params, file_format)}"
+                fpath = output_path(
+                    save_location,
+                    f"peak_trends_{step}.{image_format(params, file_format)}",
+                    name,
+                    tracked,
                 )
                 fig.savefig(fpath, dpi=300, bbox_inches="tight")
                 saved(fpath)
@@ -2783,9 +2838,11 @@ def plot_delta_v(
 
         plt.tight_layout()
         if save_location:
-            fpath = (
-                Path(save_location)
-                / f"{name}_delta_v.{image_format(params, file_format)}"
+            fpath = output_path(
+                save_location,
+                f"delta_v.{image_format(params, file_format)}",
+                name,
+                delta_v_results,
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -3006,9 +3063,11 @@ def plot_capacity_attribution(
 
             plt.tight_layout()
             if save_location:
-                fpath = (
-                    Path(save_location)
-                    / f"{name}_capacity_attribution_{step}.{image_format(params, file_format)}"
+                fpath = output_path(
+                    save_location,
+                    f"capacity_attribution_{step}.{image_format(params, file_format)}",
+                    name,
+                    attribution,
                 )
                 fig.savefig(fpath, dpi=300, bbox_inches="tight")
                 saved(fpath)
@@ -3023,7 +3082,7 @@ def plot_capacity_attribution(
                 f"capacity onto the survivors. Cycles for which the "
                 f"attribution is not determined by the data are withheld "
                 f"rather than plotted; see the closure interval recorded in "
-                f"{name}_fitted_parameters.csv."
+                "fitted_parameters.csv."
                 + (
                     f" A withheld share for an individual peak in a cycle that "
                     f"is otherwise plotted cannot be left out of a stacked bar, "
@@ -3103,7 +3162,7 @@ def as_processed_dqdv(dataset, signals, params=None, *, window=None, profile=Non
             profile.get("class") if isinstance(profile, dict) else profile,
         )
     return {
-        dataset.name: {
+        str(dataset.name): {
             "data": data,
             "voltage_range": tuple(window),
             "parameters_used": used,
@@ -3342,7 +3401,8 @@ def as_user_parameters(
         The parameters, by dataset name.
     """
     p = {
-        "composition": composition or dataset.meta.get("composition", dataset.name),
+        "composition": composition
+        or dataset.meta.get("composition", str(dataset.name)),
         "cell_id": cell_id or dataset.meta.get("cell_id", ""),
         "key_cycles": list(key_cycles) if key_cycles else list(DEFAULT_KEY_CYCLES),
         "colour_palette": colour_palette,
@@ -3356,4 +3416,4 @@ def as_user_parameters(
         "electrode_type": getattr(dataset, "electrode_type", "Positive"),
     }
     p.update(extra)
-    return {dataset.name: p}
+    return {str(dataset.name): p}

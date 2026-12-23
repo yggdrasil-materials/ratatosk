@@ -93,6 +93,7 @@ def test_run_ratatosk_process_all(capsys, unfitted_config: Path) -> None:
     assert directories == {
         path.stem for path in Path("./tests/resources/xls/").glob("*.xlsx")
     }
+    assert all(list(output_dir.glob(f"{name}/*.png")) for name in directories)
     assert len(files) == 1
     assert files[0].startswith("config")
 
@@ -236,6 +237,7 @@ def test_analysis(
     output_dir = tmp_path / "output"
     assert [path.name for path in output_dir.iterdir()] == [filename.stem]
     assert (output_dir / filename.stem / "cycle_integrity.csv").exists()
+    assert (output_dir / filename.stem / "cycle_life.png").exists()
 
 
 @pytest.mark.e2e
@@ -261,9 +263,10 @@ def test_analysis_fitted(
     ]
     assert results["fitted_parameters"]["closure_interval_measured"].any()
     written = sorted(path.name for path in (tmp_path / name).glob("*.csv"))
-    assert written == [
-        f"{suffix}.csv" for suffix in sorted(results) if suffix != "early_terminations"
-    ]
+    assert {f"{suffix}.csv" for suffix in results} - set(written) == {
+        "early_terminations.csv"
+    }
+    assert (tmp_path / name / "peak_fits.png").exists()
 
 
 def test_parse_configuration_without_arguments(tmp_path: Path, monkeypatch) -> None:

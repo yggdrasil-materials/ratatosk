@@ -85,11 +85,18 @@ output/
 ├── cell_a/
 │   ├── cycle_integrity.csv
 │   ├── fitted_parameters.csv
+│   ├── dQdV_all_cycles.png
+│   ├── peak_fits.png
 │   └── ...
 └── cell_b/
     ├── cycle_integrity.csv
+    ├── dQdV_all_cycles.png
     └── ...
 ```
+
+The figures are drawn once every calculation on the file has finished. The `figure` section of the configuration sets
+their size, colours and format (`file_format`, which may be `png`, `svg` or `pdf`). The fitted peaks are drawn only when
+`run_peak_fitting` is `true`.
 
 Give each data file a different name. Files that share a name share a directory, even if they come from different
 directories, and `ratatosk` warns that they will overwrite each other's results.
