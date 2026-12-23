@@ -846,14 +846,14 @@ def band_ceiling_volts(spec: FitSpec, voltage: npt.ArrayLike) -> float:
         The ceiling in volts; 0.0 where the mechanism permits no band, or where the half-cycle carries too little
         voltage to define a span — in both cases every component stays a bare pseudo-Voigt.
     """
-    f = float(getattr(spec, "band_ceiling", 0.0) or 0.0)
-    if f <= 0.0:
+    band_ceiling = float(getattr(spec, "band_ceiling", 0.0) or 0.0)
+    if band_ceiling <= 0.0:
         return 0.0
-    v = np.asarray(voltage, float)
-    v = v[np.isfinite(v)]
-    if v.size < 2:
+    voltage = np.asarray(voltage, float)
+    voltage = voltage[np.isfinite(voltage)]
+    if voltage.size < 2:
         return 0.0
-    return float(f * (v.max() - v.min()))
+    return float(band_ceiling * (voltage.max() - voltage.min()))
 
 
 def _band_ceilings(spec: FitSpec) -> npt.NDArray[np.float64]:
@@ -872,10 +872,10 @@ def _band_ceilings(spec: FitSpec) -> npt.NDArray[np.float64]:
         (a peak) to the number of centres.
     """
     n = len(spec.centres)
-    bw = getattr(spec, "band_width_max", 0.0)
-    if np.ndim(bw) == 0:
-        return np.full(n, float(bw or 0.0))
-    widths = np.asarray(bw, float)
+    band_width_max = getattr(spec, "band_width_max", 0.0)
+    if np.ndim(band_width_max) == 0:
+        return np.full(n, float(band_width_max or 0.0))
+    widths = np.asarray(band_width_max, float)
     if widths.size == n:
         return widths
     out = np.zeros(n)
@@ -1187,11 +1187,11 @@ class FitSpec:
         str
             The number of components, baseline degree, sigma bounds, coupled shoulders and held shape.
         """
-        n_sh = sum(1 for x in self.shoulder_of if x is not None)
+        n_shoulders = sum(1 for x in self.shoulder_of if x is not None)
         return (
             f"FitSpec(n={len(self.centres)}, deg={self.baseline_degree}, "
             f"sigma={self.sigma_min}-{self.sigma_max}"
-            + (f", {n_sh} shoulder(s) coupled" if n_sh else "")
+            + (f", {n_shoulders} shoulder(s) coupled" if n_shoulders else "")
             + (
                 f", eta={self.fraction:.2f}"
                 if self.fraction is not None
@@ -1590,7 +1590,8 @@ def rect_pseudo_voigt(
     Evaluate a pseudo-Voigt smeared over a rectangle of width ``width``: a band.
 
     The argument names are lmfit's parameter names for the model built on this function, so they are not
-    snake-case-tidied.
+    snake-case-tidied.``x`` in particular must keep its name: lmfit takes the voltage by that keyword, and a band is
+    summed with lmfit's own models, which call it ``x``.
 
     THE GAUSSIAN'S OWN WIDTH. A pseudo-Voigt is a Lorentzian and a Gaussian of the SAME full width at half maximum,
     which for the Gaussian means sigma_g = sigma / sqrt(2 ln 2) — that is what lmfit's PseudoVoigtModel uses and what
@@ -1950,19 +1951,21 @@ def shoulder_parents(
         half-cycle of shoulders has no parent to tie to, and tying them to each other would be arbitrary — or if the
         two inputs differ in length.
     """
-    c = np.asarray(centres, float)
-    sh = np.asarray(is_shoulder, bool)
-    if sh.size != c.size:
-        return (None,) * c.size
-    primaries = np.flatnonzero(~sh)
+    centres = np.asarray(centres, float)
+    is_shoulder = np.asarray(is_shoulder, bool)
+    if is_shoulder.size != centres.size:
+        return (None,) * centres.size
+    primaries = np.flatnonzero(~is_shoulder)
     if primaries.size == 0:
-        return (None,) * c.size
+        return (None,) * centres.size
     out: list[int | None] = []
-    for i in range(c.size):
-        if not sh[i]:
+    for i in range(centres.size):
+        if not is_shoulder[i]:
             out.append(None)
         else:
-            out.append(int(primaries[np.argmin(np.abs(c[primaries] - c[i]))]))
+            out.append(
+                int(primaries[np.argmin(np.abs(centres[primaries] - centres[i]))])
+            )
     return tuple(out)
 
 
@@ -2252,12 +2255,12 @@ def _median_and_spread(values: Sequence[float]) -> tuple[float | None, float]:
 
 
 def _log_shape(
-    eta: float | None,
-    eta_spread: float,
-    n_eta: int,
-    k: float | None,
-    k_spread: float,
-    n_k: int,
+    median_mixing_fraction: float | None,
+    median_mixing_spread: float,
+    median_mixing_half_cycles: int,
+    median_shoulder_ratio: float | None,
+    median_shoulder_spread: float,
+    median_shoulder_half_cycles: int,
 ) -> None:
     """
     Report the calibrated peak shape and what will be done with it.
@@ -2268,37 +2271,41 @@ def _log_shape(
 
     Parameters
     ----------
-    eta : float | None
+    median_mixing_fraction : float | None
         Median mixing fraction; None if not measurable.
-    eta_spread : float
+    median_mixing_spread : float
         Its 10-90 range.
-    n_eta : int
+    median_mixing_half_cycles : int
         Half-cycles it was measured on.
-    k : float | None
+    median_shoulder_ratio : float | None
         Median shoulder ratio; None if not measurable.
-    k_spread : float
+    median_shoulder_spread : float
         Its 10-90 range.
-    n_k : int
+    median_shoulder_half_cycles : int
         Half-cycles it was measured on.
     """
-    if eta is None:
+    if median_mixing_fraction is None:
         logger.warning(verdict("caution", "mixing fraction not measurable"))
     else:
-        pin = "  (pinned at a bound)" if eta <= 0.02 or eta >= 0.98 else ""
+        pin = (
+            "  (pinned at a bound)"
+            if median_mixing_fraction <= 0.02 or median_mixing_fraction >= 0.98
+            else ""
+        )
         logger.info(
             entry(
                 "mixing fraction eta",
-                f"{eta:.3f}",
-                f"10-90 spread {eta_spread:.3f} over {n_eta} half-cycles{pin}",
+                f"{median_mixing_fraction:.3f}",
+                f"10-90 spread {median_mixing_spread:.3f} over {median_mixing_half_cycles} half-cycles{pin}",
             )
         )
-        if eta_spread <= FRACTION_SPREAD_MAX:
+        if median_mixing_spread <= FRACTION_SPREAD_MAX:
             logger.info(verdict("ok", "held fixed for every fit in this dataset"))
-        elif eta_spread >= FRACTION_UNDETERMINED:
+        elif median_mixing_spread >= FRACTION_UNDETERMINED:
             logger.warning(
                 verdict(
                     "bad",
-                    f"spread {eta_spread:.2f} spans the whole allowed range — the peak shape is not determined by "
+                    f"spread {median_mixing_spread:.2f} spans the whole allowed range — the peak shape is not determined by "
                     "this data",
                 )
                 + "\n"
@@ -2312,7 +2319,7 @@ def _log_shape(
             logger.warning(
                 verdict(
                     "caution",
-                    f"spread {eta_spread:.2f} > {FRACTION_SPREAD_MAX} — refined per half-cycle",
+                    f"spread {median_mixing_spread:.2f} > {FRACTION_SPREAD_MAX} — refined per half-cycle",
                 )
                 + "\n"
                 + bullet(
@@ -2320,16 +2327,16 @@ def _log_shape(
                     "this dataset carry that free parameter."
                 )
             )
-    if k is not None:
-        pin = "  (pinned at a bound)" if k >= 0.98 else ""
+    if median_shoulder_ratio is not None:
+        pin = "  (pinned at a bound)" if median_shoulder_ratio >= 0.98 else ""
         logger.info(
             entry(
                 "shoulder ratio k",
-                f"{k:.3f}",
-                f"10-90 spread {k_spread:.3f} over {n_k} half-cycles{pin}",
+                f"{median_shoulder_ratio:.3f}",
+                f"10-90 spread {median_shoulder_spread:.3f} over {median_shoulder_half_cycles} half-cycles{pin}",
             )
         )
-        if k_spread <= SIGMA_RATIO_SPREAD_MAX:
+        if median_shoulder_spread <= SIGMA_RATIO_SPREAD_MAX:
             logger.info(verdict("ok", "held fixed"))
         else:
             logger.warning(
@@ -2404,7 +2411,7 @@ def calibrate_shape(
         )
     res = fit_many(free, n_jobs=n_jobs, verbose=False, label="calibration")
 
-    etas, ks = [], []
+    median_mixing, median_shoulder = [], []
     for r in res:
         if not r.get("success"):
             continue
@@ -2414,24 +2421,45 @@ def calibrate_shape(
             comps = r.get("components", [])
             e = comps[0]["fraction"] if len(comps) == 1 else np.nan
         if np.isfinite(e):
-            etas.append(float(e))
+            median_mixing.append(float(e))
         kk = r.get("sigma_ratio_k", np.nan)
         if np.isfinite(kk):
-            ks.append(float(kk))
+            median_shoulder.append(float(kk))
 
-    eta, eta_sp = _median_and_spread(etas)
-    k, k_sp = _median_and_spread(ks)
-    eta_ok = eta is not None and eta_sp <= FRACTION_SPREAD_MAX
-    k_ok = k is not None and k_sp <= SIGMA_RATIO_SPREAD_MAX
+    median_mixing_fraction, median_mixing_spread = _median_and_spread(median_mixing)
+    median_shoulder_ratio, median_shoulder_spread = _median_and_spread(median_shoulder)
+    eta_ok = (
+        median_mixing_fraction is not None
+        and median_mixing_spread <= FRACTION_SPREAD_MAX
+    )
+    k_ok = (
+        median_shoulder_ratio is not None
+        and median_shoulder_spread <= SIGMA_RATIO_SPREAD_MAX
+    )
     if verbose:
-        _log_shape(eta, eta_sp, len(etas), k, k_sp, len(ks))
+        _log_shape(
+            median_mixing_fraction,
+            median_mixing_spread,
+            len(median_mixing),
+            median_shoulder_ratio,
+            median_shoulder_spread,
+            len(median_shoulder),
+        )
     return {
-        "fraction": (eta if eta_ok and not REFINE_FRACTION_PER_HALF_CYCLE else None),
-        "sigma_ratio": (k if k_ok and not REFINE_SIGMA_RATIO_PER_HALF_CYCLE else None),
-        "fraction_median": eta,
-        "sigma_ratio_median": k,
-        "fraction_spread": eta_sp,
-        "sigma_ratio_spread": k_sp,
+        "fraction": (
+            median_mixing_fraction
+            if eta_ok and not REFINE_FRACTION_PER_HALF_CYCLE
+            else None
+        ),
+        "sigma_ratio": (
+            median_shoulder_ratio
+            if k_ok and not REFINE_SIGMA_RATIO_PER_HALF_CYCLE
+            else None
+        ),
+        "fraction_median": median_mixing_fraction,
+        "sigma_ratio_median": median_shoulder_ratio,
+        "fraction_spread": median_mixing_spread,
+        "sigma_ratio_spread": median_shoulder_spread,
         "n": len(res),
     }
 
@@ -2482,8 +2510,8 @@ def build_model(
     for parity; every profile has had no baseline since 1.9.0.56, so this is any one-peak half-cycle of a mechanism
     without bands or asymmetry.
     """
-    v = np.asarray(voltage, float)
-    y = np.abs(np.asarray(dqdv, float))
+    voltage = np.asarray(voltage, float)
+    dqdv = np.abs(np.asarray(dqdv, float))
 
     _use_band = np.any(np.asarray(_band_ceilings(spec), float) > 0.0)
     _use_asym = bool(getattr(spec, "asymmetry", False))
@@ -2511,7 +2539,7 @@ def build_model(
 
     params = model.make_params()
 
-    amp0 = max(y.max() * 0.05, _TINY)
+    amp0 = max(dqdv.max() * 0.05, _TINY)
     sigma0 = min(0.02, max(spec.sigma_max / 2.0, spec.sigma_min))
     # A COMPONENT MAY MOVE, BUT NOT PAST ITS NEIGHBOUR.
     #
@@ -2556,7 +2584,7 @@ def build_model(
     # reintroduce it. A seed already outside the window is pulled to the edge
     # rather than dropped, because dropping a component silently changes the
     # model and this is a fitter, not a selector.
-    _wlo, _whi = float(v.min()), float(v.max())
+    _wlo, _whi = float(voltage.min()), float(voltage.max())
     for i, c in enumerate(spec.centres):
         pre = f"p{i}_"
         _c0 = float(np.clip(float(c), _wlo, _whi))
@@ -2672,8 +2700,8 @@ def build_model(
     if _use_asym and getattr(spec, "asymmetry_edge_only", False):
         _reach = float(spec.sigma_max)
         for i, c in enumerate(spec.centres):
-            _near_edge = (float(c) - v.min() <= _reach) or (
-                v.max() - float(c) <= _reach
+            _near_edge = (float(c) - voltage.min() <= _reach) or (
+                voltage.max() - float(c) <= _reach
             )
             if not _near_edge:
                 params[f"p{i}_sigma_r"].set(expr=f"p{i}_sigma")
@@ -2700,7 +2728,7 @@ def build_model(
             params[f"p{i}_fraction"].set(expr="eta")
 
     if baseline is not None:
-        params.update(baseline.guess(y, x=v))
+        params.update(baseline.guess(dqdv, x=voltage))
 
     if DROP_DERIVED:
         for i in range(len(spec.centres)):
@@ -2746,16 +2774,16 @@ def _derived(
     `rect_pseudo_voigt` alike) uses sigma / sqrt(2 ln 2), so it reports the Gaussian part of the height 15% low — the
     correction 1.9.0.51 made to the shape was not made here. Kept as the 1.9.0.75 notebook behaves, for parity.
     """
-    sig = max(sigma, _TINY)
+    sigma_max = max(sigma, _TINY)
     if sigma_r is None or not np.isfinite(sigma_r) or abs(sigma_r - sigma) <= _TINY:
         fwhm = _FWHM_FACTOR * sigma
-        height = (amplitude / max(sig * np.sqrt(2 * np.pi), _TINY)) * (1 - fraction) + (
-            amplitude / max(np.pi * sig, _TINY)
-        ) * fraction
+        height = (amplitude / max(sigma_max * np.sqrt(2 * np.pi), _TINY)) * (
+            1 - fraction
+        ) + (amplitude / max(np.pi * sigma_max, _TINY)) * fraction
         return float(fwhm), float(height)
     sgr = max(float(sigma_r), _TINY)
-    fwhm = sig + sgr
-    hl = float(_rpv_area1(0.0, 0.0, sig, fraction))
+    fwhm = sigma_max + sgr
+    hl = float(_rpv_area1(0.0, 0.0, sigma_max, fraction))
     hr = float(_rpv_area1(0.0, 0.0, sgr, fraction))
     if not (hl > 0 and hr > 0):
         return float(fwhm), float("nan")
@@ -2870,8 +2898,8 @@ def _stderr(params: Parameters, name: str) -> float:
     float
         Its standard error; NaN where lmfit could not estimate one.
     """
-    e = params[name].stderr
-    return float(e) if e is not None else np.nan
+    stderr = params[name].stderr
+    return float(stderr) if stderr is not None else np.nan
 
 
 def _value(params: Parameters, name: str) -> float:
@@ -2945,13 +2973,13 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
     seed_index = (
         list(range(len(spec.centres))) if _seed_index is None else list(_seed_index)
     )
-    v = np.asarray(voltage, float)
-    y = np.abs(np.asarray(dqdv, float))
+    voltage = np.asarray(voltage, float)
+    dqdv = np.abs(np.asarray(dqdv, float))
     out: FitResult = {
         "key": key,
         "success": False,
         "reason": "",
-        "n_points": int(v.size),
+        "n_points": int(voltage.size),
         "components": [],
         "r_squared": np.nan,
         "redchi": np.nan,
@@ -2970,7 +2998,9 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
         # 1 mV: three points across the full width at half maximum, and a
         # width read from three points is not a measurement.
         "sample_mV": (
-            float(np.median(np.diff(v)) * 1000.0) if v.size > 2 else float("nan")
+            float(np.median(np.diff(voltage)) * 1000.0)
+            if voltage.size > 2
+            else float("nan")
         ),
         "centre_tol": float(spec.centre_tol),
         "dropped_degenerate": 0,
@@ -2987,9 +3017,9 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
         # a fitted peak's centre +/- 2 sigma lies inside it, which is a
         # question about this fit and cannot be answered from the detected
         # peak list.
-        "v_min": float(np.min(v)) if v.size else np.nan,
-        "v_max": float(np.max(v)) if v.size else np.nan,
-        "curve_area": float(trapezoid(y, v)) if v.size > 1 else np.nan,
+        "v_min": float(np.min(voltage)) if voltage.size else np.nan,
+        "v_max": float(np.max(voltage)) if voltage.size else np.nan,
+        "curve_area": float(trapezoid(dqdv, voltage)) if voltage.size > 1 else np.nan,
         "baseline_coeffs": {},
         "component_area_sum": 0.0,
         "baseline_area": np.nan,
@@ -3000,13 +3030,13 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
         "seconds": 0.0,
     }
 
-    if v.size < 5 or len(spec.centres) == 0:
+    if voltage.size < 5 or len(spec.centres) == 0:
         out["reason"] = "too few points or no peaks proposed"
         return out
 
     t0 = time.perf_counter()
     try:
-        model, params = build_model(v, y, spec)
+        model, params = build_model(voltage, dqdv, spec)
         # STAGED REFINEMENT — POSITIONS FIRST, THEN SHAPE.
         #
         # The same discipline a Rietveld refinement uses, and for the same
@@ -3038,12 +3068,12 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
                     _frozen.append(_pn)
             if _frozen:
                 _stage1 = model.fit(
-                    y, params, x=v, max_nfev=spec.max_nfev, fit_kws=_kws
+                    dqdv, params, x=voltage, max_nfev=spec.max_nfev, fit_kws=_kws
                 )
                 params = _stage1.params.copy()
                 for _pn in _frozen:
                     params[_pn].set(vary=True)
-        res = model.fit(y, params, x=v, max_nfev=spec.max_nfev, fit_kws=_kws)
+        res = model.fit(dqdv, params, x=voltage, max_nfev=spec.max_nfev, fit_kws=_kws)
 
         # --- THE BOUND STALL (item 39) ---------------------------------
         # A least-squares minimiser reports convergence when it can no
@@ -3092,7 +3122,9 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
             if _moved:
                 out["bound_escape_tried"] = len(_moved)
                 try:
-                    _res2 = model.fit(y, _p2, x=v, max_nfev=spec.max_nfev, fit_kws=_kws)
+                    _res2 = model.fit(
+                        dqdv, _p2, x=voltage, max_nfev=spec.max_nfev, fit_kws=_kws
+                    )
                 except Exception:  # noqa: BLE001
                     _res2 = None  # the first answer stands
                 if _res2 is not None:
@@ -3125,9 +3157,9 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
     out["max_nfev"] = int(spec.max_nfev)
     out["hit_iteration_cap"] = bool(out["nfev"] >= int(spec.max_nfev))
 
-    comps = res.eval_components(x=v)
+    comps = res.eval_components(x=voltage)
     peak_total = sum(val for name, val in comps.items() if not name.startswith("bg_"))
-    baseline = comps.get("bg_", np.zeros_like(v))
+    baseline = comps.get("bg_", np.zeros_like(voltage))
 
     rows: list[dict[str, Any]] = []
     for i in range(len(spec.centres)):
@@ -3210,7 +3242,7 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
                 # Area actually inside the fitted window, which is what any
                 # capacity statement must use — the analytic amplitude includes
                 # tails that were never measured.
-                "area_in_window": float(trapezoid(comps[pre], v)),
+                "area_in_window": float(trapezoid(comps[pre], voltage)),
             }
         )
 
@@ -3250,10 +3282,10 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
         getattr(spec, "band_from_residual", False)
         and float(getattr(spec, "band_ceiling", 0.0) or 0.0) > 0
         and _bands_added == 0
-        and v.size > 8
+        and voltage.size > 8
     ):
-        _curve_area = float(trapezoid(y, v))
-        _named0 = float(trapezoid(peak_total, v))
+        _curve_area = float(trapezoid(dqdv, voltage))
+        _named0 = float(trapezoid(peak_total, voltage))
         _caps0: list[float] = []
         _seed: list[ExcessRegion] = []
         if _curve_area > 0:
@@ -3276,11 +3308,11 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
                 # exists to remove, not a way of removing it.
                 _existing = np.asarray(spec.centres, float)
                 _caps0 = list(_band_ceilings(spec))
-                _ceil_v = band_ceiling_volts(spec, v)
+                _ceil_v = band_ceiling_volts(spec, voltage)
                 _promoted = False
                 for c_seed, w in spec.band_seeds:
                     c = float(c_seed)
-                    if not v[0] <= c <= v[-1]:
+                    if not voltage[0] <= c <= voltage[-1]:
                         continue
                     _lo, _hi = c - float(w) / 2000.0, c + float(w) / 2000.0
                     _inside = np.nonzero((_existing >= _lo) & (_existing <= _hi))[0]
@@ -3335,8 +3367,8 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
                         return out2
             else:
                 _regs = residual_excess_regions(
-                    v,
-                    y - (peak_total + baseline),
+                    voltage,
+                    dqdv - (peak_total + baseline),
                     min_span_mV=spec.band_residual_min_span_mV,
                 )
                 _seed = [
@@ -3371,12 +3403,16 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
                     _s0.append(max(spec.sigma_min, g["span_mV"] / 2000.0))
                     _a = g.get("area", np.nan)
                     if not np.isfinite(_a):
-                        _m = (v >= g["lo"]) & (v <= g["hi"])
-                        _a = float(trapezoid(y[_m], v[_m])) if _m.sum() > 1 else 0.0
+                        _m = (voltage >= g["lo"]) & (voltage <= g["hi"])
+                        _a = (
+                            float(trapezoid(dqdv[_m], voltage[_m]))
+                            if _m.sum() > 1
+                            else 0.0
+                        )
                     _a0.append(max(float(_a), 0.0))
                 _si = list(_seed_index or range(len(spec.centres)))
                 _si = _si[: len(spec.centres)] + [
-                    int(np.searchsorted(v, g["centre"])) for g in _seed
+                    int(np.searchsorted(voltage, g["centre"])) for g in _seed
                 ]
                 # Detected peaks keep whatever ceiling they had (zero, so
                 # they stay peaks); each seeded component is allowed a band
@@ -3392,7 +3428,7 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
                 # only a residual-seeded component may be a band at all;
                 # every detected maximum stays a peak with a ceiling of zero.
                 _caps = list(_caps0) if spec.band_seeds else list(_band_ceilings(spec))
-                _caps.extend([band_ceiling_volts(spec, v)] * len(_seed))
+                _caps.extend([band_ceiling_volts(spec, voltage)] * len(_seed))
                 out2 = fit_half_cycle(
                     voltage,
                     dqdv,
@@ -3486,11 +3522,11 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
     )
 
     ss_res = float(np.sum(res.residual**2))
-    ss_tot = float(np.sum((y - y.mean()) ** 2))
+    ss_tot = float(np.sum((dqdv - dqdv.mean()) ** 2))
     # THE FOUR NUMBERS R2 HIDES. Computed here because this is the only place
     # the composite and the baseline both exist; costs one pass each.
     _q = (
-        fit_quality(y, peak_total + baseline, baseline)
+        fit_quality(dqdv, peak_total + baseline, baseline)
         if FIT_QUALITY
         else {
             "height_ratio": np.nan,
@@ -3511,18 +3547,21 @@ def fit_half_cycle(  # pylint: disable=broad-exception-caught
         # residual the fit minimised.
         bic=float(getattr(res, "bic", np.nan)),
         aic=float(getattr(res, "aic", np.nan)),
-        component_area_sum=float(trapezoid(peak_total, v)),
-        baseline_area=float(trapezoid(np.abs(baseline), v)),
+        component_area_sum=float(trapezoid(peak_total, voltage)),
+        baseline_area=float(trapezoid(np.abs(baseline), voltage)),
         # THE CHARGE THE MODEL CANNOT NAME. Every mAh in a dQ/dV passed
         # through the cell, so this is a number about the cell and not about
         # the fit: it is reported, never absorbed. Positive means components
         # fall short of the curve; negative means they sum to more than the
         # cell delivered, which is a decomposition fault however good the
         # residual looks.
-        unattributed_area=float(trapezoid(y - (peak_total + baseline), v)),
+        unattributed_area=float(trapezoid(dqdv - (peak_total + baseline), voltage)),
         unattributed_fraction=(
-            float(trapezoid(y - (peak_total + baseline), v) / trapezoid(y, v))
-            if v.size > 1 and trapezoid(y, v) > 0
+            float(
+                trapezoid(dqdv - (peak_total + baseline), voltage)
+                / trapezoid(dqdv, voltage)
+            )
+            if voltage.size > 1 and trapezoid(dqdv, voltage) > 0
             else np.nan
         ),
         bands_from_residual=int(_bands_added),
@@ -3589,15 +3628,15 @@ def _runs_z(resid: npt.ArrayLike) -> float:
         The Wald-Wolfowitz z-score of the number of runs; NaN for fewer than ten signed points or a residual of one
         sign.
     """
-    s = np.sign(np.asarray(resid, float))
-    s = s[s != 0]
-    if s.size < 10:
+    resid = np.sign(np.asarray(resid, float))
+    resid = resid[resid != 0]
+    if resid.size < 10:
         return np.nan
-    n1 = int((s > 0).sum())
-    n2 = int((s < 0).sum())
+    n1 = int((resid > 0).sum())
+    n2 = int((resid < 0).sum())
     if n1 == 0 or n2 == 0:
         return np.nan
-    runs = 1 + int((s[1:] != s[:-1]).sum())
+    runs = 1 + int((resid[1:] != resid[:-1]).sum())
     n = n1 + n2
     mu = 2.0 * n1 * n2 / n + 1.0
     var = (2.0 * n1 * n2 * (2.0 * n1 * n2 - n)) / (n**2 * (n - 1))
@@ -3648,32 +3687,34 @@ def fit_quality(
         The height ratio, overshoot, largest residual and residual runs score; all NaN for fewer than three points or
         a composite that does not match the data.
     """
-    y = np.asarray(dqdv, float)
-    t = np.asarray(total, float)
-    b = np.asarray(baseline, float)
+    dqdv = np.asarray(dqdv, float)
+    total = np.asarray(total, float)
+    baseline = np.asarray(baseline, float)
     out: FitQuality = {
         "height_ratio": np.nan,
         "overshoot": np.nan,
         "max_residual_frac": np.nan,
         "residual_runs_z": np.nan,
     }
-    if y.size < 3 or t.size != y.size:
+    if dqdv.size < 3 or total.size != dqdv.size:
         return out
-    amp = float(y.max() - y.min())
+    amp = float(dqdv.max() - dqdv.min())
     # HEIGHT, measured from the fitted baseline on both sides. The fit being
     # SHORT is what a width floor looks like (LTO); the fit being TALL is what
     # an undetermined peak/background split looks like, because the baseline
     # is drawn high and the peaks are deepened to reach the data (NMC).
-    _hd = float(np.max(np.abs(y - b)))
-    _hf = float(np.max(np.abs(t - b)))
+    _hd = float(np.max(np.abs(dqdv - baseline)))
+    _hf = float(np.max(np.abs(total - baseline)))
     if _hd > 0:
         out["height_ratio"] = _hf / _hd
     if amp > 0:
         # How far the composite goes OUTSIDE the data's own range. A fit has
         # no business being anywhere the curve never went.
-        out["overshoot"] = float(max(t.max() - y.max(), y.min() - t.min(), 0.0) / amp)
-        out["max_residual_frac"] = float(np.max(np.abs(y - t)) / amp)
-    out["residual_runs_z"] = _runs_z(y - t)
+        out["overshoot"] = float(
+            max(total.max() - dqdv.max(), dqdv.min() - total.min(), 0.0) / amp
+        )
+        out["max_residual_frac"] = float(np.max(np.abs(dqdv - total)) / amp)
+    out["residual_runs_z"] = _runs_z(dqdv - total)
     return out
 
 
@@ -3702,9 +3743,9 @@ def evaluate(
         ``{"p0_": ..., "bg_": ..., "total": ...}``: what ``ModelResult.eval_components`` would have returned, plus the
         sum. ``bg_`` only where there is a baseline.
     """
-    v = np.asarray(voltage, float)
+    voltage = np.asarray(voltage, float)
     out: dict[str, npt.NDArray[np.float64]] = {}
-    total = np.zeros_like(v)
+    total = np.zeros_like(voltage)
     for comp in fit_result.get("components", []):
         pre = f"p{comp['peak_index']}_"
         # THE SHAPE THAT WAS FITTED, NOT A BARE PSEUDO-VOIGT.
@@ -3744,7 +3785,7 @@ def evaluate(
         ):
             if pre + suffix in par:
                 par[pre + suffix].set(value=float(val))
-        y = m.eval(par, x=v)
+        y = m.eval(par, x=voltage)
         out[pre] = y
         total = total + y
     bkg = fit_result.get("baseline_coeffs") or {}
@@ -3755,7 +3796,7 @@ def evaluate(
         for k, val in bkg.items():
             if k in par:
                 par[k].set(value=float(val))
-        y = m.eval(par, x=v)
+        y = m.eval(par, x=voltage)
         out["bg_"] = y
         total = total + y
     out["total"] = total

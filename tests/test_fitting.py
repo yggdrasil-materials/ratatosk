@@ -422,6 +422,21 @@ def test_asym_rect_pseudo_voigt_symmetric() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "shape", [fitting.rect_pseudo_voigt, fitting.asym_rect_pseudo_voigt]
+)
+def test_lineshape_takes_voltage_as_x(
+    shape: Callable[..., np.ndarray],
+) -> None:
+    """
+    The voltage argument is called ``x``, as in lmfit's own models.
+
+    Every fit passes the voltage by that name. Under any other name lmfit raises, and ``fit_half_cycle`` quietly keeps
+    the fit without the band.
+    """
+    assert fitting._LMModel(shape).independent_vars == ["x"]
+
+
 @pytest.mark.parametrize("width", [0.0, 0.1])
 def test_asym_rect_pseudo_voigt(width: float) -> None:
     """Unequal flanks: the area is kept, the halves meet at the centre, and the wide side reaches further."""
