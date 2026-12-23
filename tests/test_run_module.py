@@ -6,11 +6,39 @@ from pathlib import Path
 
 import pytest
 from loguru import logger
+from ruamel.yaml import YAML
 
 from ratatosk import RATATOSK_BASE_VERSION, classes, run_module
 from ratatosk.entry_point import entry_point
 
 BASE_DIR = Path.cwd()
+DEFAULT_CONFIG = BASE_DIR / "src" / "ratatosk" / "default_config.yaml"
+
+
+@pytest.fixture(name="unfitted_config")
+def fixture_unfitted_config(tmp_path: Path) -> Path:
+    """
+    Write the default configuration with peak fitting switched off and output under ``tmp_path``.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest's temporary directory.
+
+    Returns
+    -------
+    Path
+        The configuration file.
+    """
+    yaml = YAML(typ="safe")
+    with DEFAULT_CONFIG.open(encoding="utf-8") as handle:
+        configuration = yaml.load(handle)
+    configuration["run_peak_fitting"] = False
+    configuration["output_dir"] = str(tmp_path / "output")
+    path = tmp_path / "config.yaml"
+    with path.open("w", encoding="utf-8") as handle:
+        yaml.dump(configuration, handle)
+    return path
 
 
 @pytest.mark.skip(
@@ -39,15 +67,15 @@ def test_run_ratatosk_main_help(capsys, option) -> None:
     assert "Run Ratatosk analysis." in capsys.readouterr().out
 
 
-def test_run_ratatosk_process_all(capsys) -> None:
-    """Test run_ratatosk completes without error when no arguments are given."""
+def test_run_ratatosk_process_all(capsys, unfitted_config: Path) -> None:
+    """Test run_ratatosk completes without error, peak fitting off."""
     # Explicitly force loading of ratatosk/default_config.yaml as I couldn't work out how to invoke process_all()
     # without any arguments as it defaults to 'sys.argv' as this is wrapped within pytest it picks up the arguments
     # pytest was invoked with (see thread on StackOverflow at https://stackoverflow.com/a/55260580/1444043)
     entry_point(
         manually_provided_args=[
             "--config",
-            f"{BASE_DIR / 'src' / 'ratatosk' / 'default_config.yaml'}",
+            f"{unfitted_config}",
             "--base-dir",
             "./tests/resources/xls/",
             "--file-ext",
@@ -60,12 +88,12 @@ def test_run_ratatosk_process_all(capsys) -> None:
     assert "Files Processed             : 2 (100.0%)" in output
 
 
-def test_run_ratatosk_process_debug(capsys) -> None:
+def test_run_ratatosk_process_debug(capsys, unfitted_config: Path) -> None:
     """Test run_ratatosk with debugging and check DEBUG messages are logged."""
     entry_point(
         manually_provided_args=[
             "--config",
-            f"{BASE_DIR / 'src' / 'ratatosk' / 'default_config.yaml'}",
+            f"{unfitted_config}",
             "-l",
             "debug",
             "--base-dir",
@@ -79,6 +107,28 @@ def test_run_ratatosk_process_debug(capsys) -> None:
     assert "File Extension              : xlsx" in output
     assert "Files Processed             : 2 (100.0%)" in output
     assert "~~~~~~~~~~~~~~~~~~~~ COMPLETE ~~~~~~~~~~~~~~~~~~~~" in output
+
+
+@pytest.mark.e2e
+def test_run_ratatosk_process_fitted(capsys, tmp_path: Path) -> None:
+    """Test run_ratatosk completes every stage, peak fitting included, with the default configuration."""
+    entry_point(
+        manually_provided_args=[
+            "--config",
+            f"{DEFAULT_CONFIG}",
+            "--output-dir",
+            f"{tmp_path}",
+            "--base-dir",
+            "./tests/resources/xls/",
+            "--file-ext",
+            "xlsx",
+            "process",
+        ]
+    )
+    output = capsys.readouterr().err
+    assert "Files Processed             : 2 (100.0%)" in output
+    # Each file is processed in a worker, whose log is not captured here: what it wrote is the evidence.
+    assert len(list(tmp_path.glob("*_fit_coherence.csv"))) == 2
 
 
 @pytest.mark.parametrize(
@@ -142,15 +192,59 @@ def test_analysis(
     log_cycle1_charge: str,
     log_cycle1_discharge: str,
     log_half_cycles: str,
+    tmp_path: Path,
     request,
     snapshot,
     caplog,
 ) -> None:
-    """Test for `analysis()` function."""
+    """Test for `analysis()` function, peak fitting off."""
     filename = request.getfixturevalue(file_path_fixture)
+    default_parameters.run_peak_fitting = False
+    default_parameters.output_dir = tmp_path / "output"
     _, results = run_module.analysis(filename=filename, parameters=default_parameters)
+    assert sorted(results) == ["cycle_integrity", "early_terminations"]
+    assert "peak fitting is switched off" in caplog.text
     assert results["cycle_integrity"].to_string() == snapshot
     assert results["early_terminations"].to_string() == snapshot
     assert log_cycle1_charge in caplog.text
     assert log_cycle1_discharge in caplog.text
     assert log_half_cycles in caplog.text
+    assert (tmp_path / "output" / f"{filename.stem}_cycle_integrity.csv").exists()
+
+
+@pytest.mark.e2e
+def test_analysis_fitted(
+    file_path_mnc111_xlsx: Path, default_parameters: classes.Parameters, tmp_path: Path
+) -> None:
+    """Every stage runs in turn and the fitted tables are written last."""
+    default_parameters.theoretical_capacity.mah_g = 278.0
+    default_parameters.output_dir = tmp_path
+    name, results = run_module.analysis(
+        filename=file_path_mnc111_xlsx, parameters=default_parameters
+    )
+    assert sorted(results) == [
+        "capacity_attribution_Charge",
+        "capacity_attribution_Discharge",
+        "cycle_integrity",
+        "delta_v",
+        "early_terminations",
+        "fit_coherence",
+        "fitted_parameters",
+        "tracked_peaks",
+        "tracked_peaks_summary",
+    ]
+    assert results["fitted_parameters"]["closure_interval_measured"].any()
+    written = sorted(
+        path.name.removeprefix(f"{name}_") for path in tmp_path.glob("*.csv")
+    )
+    assert written == [
+        f"{suffix}.csv" for suffix in sorted(results) if suffix != "early_terminations"
+    ]
+
+
+def test_parse_configuration_without_arguments(tmp_path: Path, monkeypatch) -> None:
+    """With no arguments at all the packaged defaults are loaded."""
+    monkeypatch.chdir(tmp_path)
+    parameters = run_module._parse_configuration()  # pylint: disable=protected-access
+    assert parameters.run_peak_fitting
+    assert (tmp_path / "output").is_dir()

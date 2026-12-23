@@ -27,6 +27,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pandas as pd
 from loguru import logger
 
@@ -45,6 +46,7 @@ __all__ = [
     "cycle_table",
     "rate_protocol",
     "run",
+    "tables",
     "tolerance_mv",
 ]
 
@@ -242,3 +244,55 @@ def run(  # pylint: disable=too-many-arguments
         rate_protocol=result.rate_protocol,
     )
     return result
+
+
+def tables(
+    result: TrackingResult, assessed: AssessmentResult
+) -> dict[str, pd.DataFrame]:
+    """
+    Build the tables the notebook's Cell 13 exports: everything that exists only because the peaks were fitted.
+
+    ``closure_interval_width`` is NaN wherever the closure interval was NOT MEASURED — the quality stage samples
+    half-cycles rather than measuring all of them — and ``closure_interval_measured`` beside it says which, so a blank
+    reads as "not sampled", not "the fit failed".
+
+    Parameters
+    ----------
+    result : TrackingResult
+        The tracking stage's result.
+    assessed : AssessmentResult
+        The quality stage's result, for the closure intervals and integral fidelity of each half-cycle.
+
+    Returns
+    -------
+    dict[str, pd.DataFrame]
+        By file suffix: ``fitted_parameters``, ``tracked_peaks``, ``tracked_peaks_summary`` (one row per peak, its key
+        in ``peak``), ``delta_v`` where there are couples, ``capacity_attribution_{step}`` per step, and
+        ``fit_coherence``. Empty when nothing was fitted.
+    """
+    if result.parameters.empty:
+        return {}
+    keys = list(zip(result.parameters["cycle"], result.parameters["step"], strict=True))
+    intervals = assessed.intervals
+    parameters = result.parameters.copy()
+    parameters["closure_interval_width"] = [
+        (intervals[key][1] - intervals[key][0]) if key in intervals else np.nan
+        for key in keys
+    ]
+    parameters["closure_interval_measured"] = [key in intervals for key in keys]
+    parameters["integral_fidelity"] = [
+        assessed.fidelity.get(key, np.nan) for key in keys
+    ]
+    summary = pd.DataFrame(result.tracking.summary).T
+    summary.index.name = "peak"
+    out = {
+        "fitted_parameters": parameters,
+        "tracked_peaks": result.tracking.tracked_df,
+        "tracked_peaks_summary": summary.reset_index(),
+    }
+    if not result.delta_v.df.empty:
+        out["delta_v"] = result.delta_v.df
+    for step, attribution in result.attribution.items():
+        out[f"capacity_attribution_{step}"] = attribution
+    out["fit_coherence"] = result.coherence
+    return out

@@ -245,3 +245,73 @@ def test_run_not_fitted(
     assert not result.attribution
     assert result.coherence.empty
     assert "no fitted components" in caplog.text
+
+
+def test_tables(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """The fitted parameters with closure and fidelity per half-cycle, and every tracking table."""
+    preprocessed, checked, found, fitted = _stages()
+    assessed = assessment.AssessmentResult(
+        intervals={(2, "Charge"): (0.9, 1.0)},
+        fidelity={(c, "Charge"): 0.95 for c in CYCLES},
+    )
+    result = tracking.run(
+        make_dataset(_records()),
+        preprocessed,
+        checked,
+        found,
+        fitted,
+        assessed,
+        verbose=False,
+    )
+    written = tracking.tables(result, assessed)
+    assert list(written) == [
+        "fitted_parameters",
+        "tracked_peaks",
+        "tracked_peaks_summary",
+        "capacity_attribution_Charge",
+        "fit_coherence",
+    ]
+    parameters = written["fitted_parameters"]
+    measured = parameters["closure_interval_measured"]
+    assert measured.sum() == 2
+    assert parameters.loc[measured, "closure_interval_width"].tolist() == pytest.approx(
+        [0.1, 0.1]
+    )
+    assert parameters.loc[~measured, "closure_interval_width"].isna().all()
+    assert (parameters["integral_fidelity"] == 0.95).all()
+    assert "closure_interval_width" not in result.parameters
+    assert written["tracked_peaks_summary"]["peak"].tolist() == [
+        "Charge_peak1",
+        "Charge_peak2",
+    ]
+
+
+def test_tables_with_pairs(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """The redox-pair table is written when there are couples."""
+    preprocessed, checked, found, fitted = _stages()
+    result = tracking.run(
+        make_dataset(_records()),
+        preprocessed,
+        checked,
+        found,
+        fitted,
+        assessment.AssessmentResult(),
+        verbose=False,
+    )
+    result.delta_v.df = pd.DataFrame({"cycle": [2]})
+    assert "delta_v" in tracking.tables(result, assessment.AssessmentResult())
+
+
+def test_tables_not_fitted(make_dataset: Callable[..., classes.Dataset]) -> None:
+    """Nothing fitted gives no tables, as the notebook writes none."""
+    preprocessed, checked, found, fitted = _stages(fitted=False)
+    result = tracking.run(
+        make_dataset(_records()),
+        preprocessed,
+        checked,
+        found,
+        fitted,
+        assessment.AssessmentResult(),
+        verbose=False,
+    )
+    assert not tracking.tables(result, assessment.AssessmentResult())

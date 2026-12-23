@@ -1,5 +1,7 @@
 """Process multiple files parallel."""
 
+from __future__ import annotations
+
 import sys
 from datetime import UTC, datetime
 from functools import partial
@@ -11,8 +13,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import argparse
 
-import numpy as np
-import pandas as pd
+    import pandas as pd
+
 from art import tprint
 from loguru import logger
 from ruamel.yaml import YAML
@@ -21,13 +23,15 @@ from tqdm import tqdm
 from ratatosk import (
     RATATOSK_BASE_VERSION,
     RATATOSK_COMMIT,
-    analyse,
+    assessment,
     classes,
     config,
-    cycling,
+    detection,
+    integrity,
     io,
-    quality,
-    signal,
+    peak_fitting,
+    preprocess,
+    tracking,
 )
 
 
@@ -60,7 +64,7 @@ def _set_logging(log_level: str = "info") -> None:
     logger.add(sys.stderr, level=log_level.upper())
 
 
-def _parse_configuration(  # pylint: disable=used-before-assignment
+def _parse_configuration(
     args: argparse.Namespace | None = None,
 ) -> classes.Parameters:
     """
@@ -73,24 +77,26 @@ def _parse_configuration(  # pylint: disable=used-before-assignment
 
     Returns
     -------
-    dict[str, Any]
-        Returns the dictionary of configuration options, updated with missing values from default and command line
-        options taking precedence.
+    classes.Parameters
+        The configuration, the defaults updated with the configuration file and command line options taking
+        precedence.
     """
     # Parse command line options, load config (or default) and update with command line options
-    if args.config_file is None:  # type: ignore[union-attr]
-        default_config = get_data(package="ratatosk", resource="default_config.yaml")
-        yaml = YAML(typ="safe")
-        default_config = yaml.load(default_config)
+    config_file = args.config_file if args is not None else None
+    yaml = YAML(typ="safe")
+    if config_file is None:
+        default_config = yaml.load(
+            get_data(package="ratatosk", resource="default_config.yaml")
+        )
     else:
-        logger.info(f"Loading configuration from : {args.config_file!s}")  # type: ignore[union-attr]
-        with args.config_file.open(encoding="utf-8") as conf:  # type: ignore[union-attr]
-            yaml = YAML(typ="safe")
+        logger.info(f"Loading configuration from : {config_file!s}")
+        with config_file.open(encoding="utf-8") as conf:
             default_config = yaml.load(conf)
     _config = config.reconcile_config_args(args=args, default_config=default_config)
     # Set logging level
     _set_logging(log_level=_config["log_level"].upper())
     # Create base output directory
+    _config["output_dir"] = Path(_config["output_dir"])
     _config["output_dir"].mkdir(parents=True, exist_ok=True)
     _log_setup(_config=_config)
     return classes.Parameters(**_config)
@@ -101,7 +107,12 @@ def analysis(
     parameters: classes.Parameters,
     file_structures: classes.FileStructures | None = None,
 ) -> tuple[str, dict[str, pd.DataFrame]]:
-    """Analyse a single file.
+    """
+    Analyse a single file.
+
+    The stages act on the `Dataset` in turn, each taking the results of those before it: preprocessing, cycle
+    integrity, peak detection, peak fitting (when ``run_peak_fitting`` is set), the quality of the fit, and peak
+    tracking. Tables are written last; figures are deferred.
 
     Parameters
     ----------
@@ -114,8 +125,13 @@ def analysis(
 
     Returns
     -------
-    tuple[str, int]
-        Tuple of `filename` and the value `1` (for now, will be returning actual data for aggregation in due course).
+    tuple[str, dict[str, pd.DataFrame]]
+        The file's stem, and every table written for it keyed by its file suffix.
+
+    Raises
+    ------
+    ValueError
+        When the file holds no Neware record worksheet.
     """
     ###############################################################################
     ## Load file structures if not provided                                      ##
@@ -133,279 +149,50 @@ def analysis(
     filename_stem = dataset.name
     # Now we have a Dataset object we add the configuration parameters to it.
     dataset.parameters = parameters
-    profile = signal.classify_dqdv_profile(df=dataset.df, filename=filename_stem)
-    logger.info(f"[{filename_stem}] : dq/dv profile classified.")
-    ###############################################################################
-    ## Pre-Process Parameters                                                    ##
-    ###############################################################################
-    auto_params = signal.auto_preprocess_params(profile)
-    logger.info(
-        f"[{filename_stem}] : pre-processing parameters automatically determined."
-    )
-    # | Notebook  | Here       | Comment
-    # | name      | -          | Not looping over files here, we are processing ONE file.
-    # | ds        | dataset    |
-    # | _rec      | voltage_recondstruction |
-    # | _bw       | bin_width  |
-    # | _empty    | empty_bins | Just a counter
-    # | _bins     | voltage_bins | The number of voltage bins
-    # ns-rse 2026-10-20 : Notebook overrides auto generated parameters with user input, not doing that in batch
-    # processing (yet!). What parameters should be over-written from configuration file though?
-    # ns-rse 2026-10-20 : This is messy having extracted and split dataframe into dictionary indexed by (cycle, step) we
-    # now have to pass the whole dataset in, which contains the original dataframe _and_ the dictionary of subsets just
-    # to extract the desired cycle/step. There are better ways of doing this!
-    ###############################################################################
-    ## Voltage Window                                                            ##
-    ###############################################################################
-    signal_reports = {}
-    window = signal.voltage_window(dataset)
-    for cycle_step in dataset.half_cycle_keys():
-        signal_reports[cycle_step] = signal.half_cycle_report(
-            dataset=dataset,
-            cycle=cycle_step[0],
-            step=cycle_step[1],
-            params=auto_params,
-            window=window,
-        )
-    logger.info(f"[{filename_stem}] : Initial half-cycle report complete.")
-    # Extract data from the dictionary of signal reports
-    # ns-rse 2026-10-20 : I wonder if its better to add these as attributes to the dataset in the previous step?
-    # ns-rse 2026-10-27 : This should be a function of its own
-    voltage_reconstruction, bin_width, empty_bins, voltage_bins = [], [], 0, 0
-    for cycle_step, _signal in signal_reports.items():
-        # There is no voltage for this charge/cycle move on to the next
-        if not _signal.voltage.size:
-            continue
-        if np.isfinite(_signal.bin_width_mV):
-            bin_width.append(_signal.bin_width_mV)
-        empty_bins += _signal.n_empty_bins
-        voltage_bins += _signal.voltage.size
-        capacity = (
-            "Charge_Capacity"
-            if cycle_step[1].lower().startswith("c")
-            else "Discharce_Capacity"
-        )
-        half_cycle_df = dataset.half_cycle(cycle=cycle_step[0], step=cycle_step[1])
-        if capacity not in half_cycle_df.columns:
-            continue
-        voltage_reconstruction.append(
-            quality.voltage_reconstruction(
-                voltage=_signal.voltage,
-                dqdv=_signal.dqdv,
-                q_measured=half_cycle_df[capacity].to_numpy(),
-                v_measured=half_cycle_df["Voltage"].to_numpy(),
-            )
-        )
-    logger.info(
-        f"[{filename_stem}] : Extracted and recontsructed voltages from half-cycles."
-    )
-    ###############################################################################
-    ## Terminal Trim (Optional)                                                  ##
-    ###############################################################################
-    if dataset.terminal_trim.run:
-        signal.trim_terminals(
-            signal_reports,
-            terminal_trim_fixed_mv=dataset.terminal_trim.fixed_mv,
-            factor=dataset.terminal_trim.factor,
-            max_fraction=dataset.terminal_trim.max_fraction,
-            band_mV=dataset.terminal_trim.band_mv,
-        )
-        logger.info(f"[{filename}] : Voltages trimmed.")
-    if dataset.dqdv.computation == "derivative":
-        # ns-rse 2026-10-27 : Needs work, crashes if items in the dictionary (which are all `Dataset`) are all missing
-        # the `n.orientated` attribute, may be due to not running with 'derivative' in previous steps.
-        n_orientated = {
-            key: signal.n_orientated
-            for key, signal in signal_reports.items()
-            if signal.n_orientated
-        }
-        if n_orientated:
-            max_location = max(n_orientated, key=n_orientated.get)
-            logger.info(
-                f"[{filename}] Plateau sign corrected {sum(n_orientated.values())} record(s) across {len(n_orientated)} half-cycle(s)"
-            )
-            logger.info(
-                f"[{filename}] Most in cycle : {max_location[0]} {max_location[1]} ({n_orientated[max_location]})"
-            )
-    # CYCLE INTEGRITY (Cell 5 actually 21!)
-    # | Notebook         | Here                     | Comment                                           |
-    # | integrity        | integrity_report         | but not a dictionary as not looping               |
-    # | integrity_band   | integrity_band           | but not a dictionary as not looping               |
-    # | fit_limit        | fit_limit                | but not a dictionary as not looping               |
-    # | _caps            | capacities                 |
-    # | _last            | assigned to fit_limit        |
-    # | _why             | last_cycle_reason
-    # | _e               | row                      | its a row of a table so call it a row!            |
-    # | _d               | duration                 | its the duration for that row!                    |
-    ###############################################################################
-    ## Integrity Report                                                          ##
-    ###############################################################################
-    integrity_report, _integrity_band = analyse.integrity_report(
-        signals=signal_reports,
-        window=window,
-        filename=filename_stem,
-        verbose=True,
-        theoretical_mAh_g=dataset.theoretical_capacity.mah_g,
-    )
-    integrity_report.to_csv(
-        # ns-rse 2026-10-27 - Why is this have `output/tests/resources/xls` checking its just ``
-        parameters.output_dir / f"{filename_stem}_cycle_integrity.csv",
-        index=False,
-    )
 
     ###############################################################################
-    ## Last Useful Cycle                                                         ##
+    ## Processing, one stage at a time                                           ##
     ###############################################################################
-    capacities = {key: signal.capacity for key, signal in signal_reports.items()}
-    # If there is no capacity set everything to empty
-    if not capacity:
-        logger.warning(f"[{filename_stem}] No half-cycles with capacity.")
-        fit_limit = None
-        in_progress = ()
-        _early_stops = pd.DataFrame()
-        not_measurements = ()
-    last_cycle, last_cycle_reason = analyse.last_useful_cycle(
-        capacities=capacities,
-        fraction=dataset.dead_cell.capacity_fraction,
-        run=dataset.dead_cell.run,
-    )
-    fit_limit = last_cycle if dataset.stop_fitting_at_death else None
-    max_charge_cycle = max(key for key, _ in capacities)
-    if fit_limit:
-        logger.warning(
-            f"[{filename_stem}] : Fitting stops at cycle {fit_limit} of {max_charge_cycle} "
-            f"({(1 - fit_limit / max_charge_cycle):.0%} of the record skipped)"
-        )
-    elif last_cycle:
-        logger.warning(
-            f"[{filename_stem}] : The cell died but the whole record will be fitted anyway. Reason for failure "
-            f" ({dataset.stop_fitting_at_death=})...\n"
-            f"[{filename_stem}] :    {last_cycle_reason}"
-        )
+    preprocessed = preprocess.run(dataset)
+    checked = integrity.run(dataset, preprocessed.signals, preprocessed.window)
+    found = detection.run(dataset, preprocessed, checked).detection
+    if parameters.run_peak_fitting:
+        fitted = peak_fitting.run(dataset, preprocessed, checked, found)
     else:
-        logger.info(f"[{filename_stem}] : The cell never stopped delivering.")
-        logger.info(f"[{filename_stem}] : {last_cycle_reason}.")
+        logger.info(f"[{filename_stem}] : peak fitting is switched off.")
+        fitted = peak_fitting.FittingResult(fitted=False)
+    assessed = assessment.run(dataset, preprocessed.signals, fitted)
+    tracked = tracking.run(dataset, preprocessed, checked, found, fitted, assessed)
 
     ###############################################################################
-    ## Termination Check                                                         ##
+    ## Tables                                                                    ##
     ###############################################################################
-    # ns-rse 2026-10-27 - do we need _another_ dataframe, should we not update the dataset.df attribute?
-    termination_check = analyse.termination_check(
-        dataset=dataset, tol_mv=dataset.parameters.termination.tol_mv
-    )
-    # Check and print output
-    # ns-rse 2026-10-27 - do we need to do this? Writing to disk is a heavy overhead and should only be done _after_ all
-    # analyses have been completed.
-    in_progress, in_progress_why = analyse.half_cycles_in_progress(
-        dataset, tol_mv=dataset.parameters.termination.tol_mv, checked=termination_check
-    )
-    if in_progress:
-        logger.warning(
-            f"[{filename_stem}] : The export caught a half-cycle mid-flight..."
+    tables = {"cycle_integrity": checked.report}
+    if not checked.early_terminations.empty:
+        tables["early_terminations"] = checked.early_terminations
+    tables |= tracking.tables(tracked, assessed)
+    parameters.output_dir.mkdir(parents=True, exist_ok=True)
+    for suffix, table in tables.items():
+        table.to_csv(
+            parameters.output_dir / f"{filename_stem}_{suffix}.csv", index=False
         )
-        logger.warning(f"[{filename_stem}] :  {in_progress_why}")
-    else:
-        logger.info(
-            f"[{filename_stem}] : Every half-cycle finished on its cut-off voltage."
-        )
-        logger.info(f"  {in_progress_why}")
-
-    ###############################################################################
-    # Early Terminations                                                         ##
-    ###############################################################################
-    early_terminations = analyse.early_terminations(
-        dataset=dataset,
-        tol_mv=dataset.parameters.termination.tol_mv,
-        checked=termination_check,
-    )
-    if not early_terminations.empty:
-        early_terminations.to_csv(
-            parameters.output_dir / f"{filename_stem}_early_terminations.csv",
-            index=False,
-        )
-        logger.warning(
-            f"[{filename_stem}] : {len(early_terminations)} half-cycle(s) ended short of the cut-off WITHOUT being"
-            "caught mid-export"
-        )
-        for _, row in early_terminations.iterrows():
-            duration = (
-                ""
-                if not np.isfinite(row["duration_frac"])
-                else f", after {100 * row['duration_frac']:.0f}% of a normal duration"
-            )
-            logger.warning(
-                f"[{filename}] :   Cycle {int(row['cycle'])} {row['step']}: {row['v_end']:.4f} V, {row['short_mV']:.0f}"
-                f" mV short {duration} — {row['termination_class']}"
-            )
+    if not checked.early_terminations.empty:
         logger.warning(
             "These are excluded from the fit and capacity tables but kept in every figure and listed in "
             f"{parameters.output_dir / filename_stem!s}_early_terminations.csv"
         )
-    # Save the cycle and state of skipped stages
-    not_measurements = set(in_progress) | {
-        (int(row.cycle), str(row.step)) for row in early_terminations.itertuples()
-    }
+    # The early terminations are returned whether or not any were found, so a caller can always read them.
+    tables.setdefault("early_terminations", checked.early_terminations)
 
     ###############################################################################
-    ## Cycling Performance - Tables                                              ##
+    ## Figures                                                                   ##
     ###############################################################################
-    # ns-rse 2026-10-27 : Notebook passes a dictionary (electrochemical_data) with key of filename and value the
-    # dataframe attribute from the dataset object. Builds this twice(?) in "Cell 3a" and "Cell 3b"
-    # with the following comment...
-    #
-    # Cell 3a # `electrochemical_data` was a second dict holding exactly `ds.frame` for every
-    # Cell 3a # dataset, updated by hand in Cell 3b and read in three places. One of those
-    # Cell 3a # updates was missed in 1.9.0.9 and the two disagreed for a whole release. It
-    # Cell 3a # is now a VIEW built from the datasets, so it cannot fall behind them.
-    #
-    # Cell 3b # Rebuilt from the datasets, not patched alongside them. See Cell 3a.
-    #
-    # Requires user_parameters which is another dictionary in the Notebook, but @ns-rse has migrated to a dataclass for
-    # settings. For now we construct the necessary dictionaries but should update this to work with dataclasses (and
-    # ultimately have the configuration parameters as an attribute to the Dataclass itself so the configuration is
-    # linked to the data)
-    cycling.annotate_rate_protocol(
-        electrochemical_data={filename_stem: dataset.df},
-        user_parameters=dataset.parameters,
-    )
-    # @ns-rse 2026-11-18 : We are fundamentally changing the way in which processing is undertaken so that it can be
-    # done in parallel. This means that the image being processed is _not_ aware of the other batteries/cells that are
-    # being processed and so `plots._get_display_name()` is in essence redundant, it seems to have a lot of functions to
-    # pullout sub sections of battery/cell etc. to make a unique name. For now we skip this step and defer to the end of
-    # processing
+    # Deferred: plotting comes after every stage above, and across files once all have been processed.
 
-    # For now we skip producing figures and tables and complete the processing.
-    # all_cycle_tables = cycling.cycling_summary(
-    #     electrochemical_data={filename_stem: dataset.df},
-    #     user_parameters=dataset.parameters,
-    #     in_progress=not_measurements,
-    #     save_location=dataset.parameters.output_dir,
-    #     verbose=dataset.parameters.cycling_verbose,
-    # )
-
-    ###############################################################################
-    ## Cycling Performance - Figures                                             ##
-    ###############################################################################
-    # Deferred
-
-    ###############################################################################
-    ## Cycling Performance - Supplementary Figures                               ##
-    ###############################################################################
-    # Deferred
-
-    ###############################################################################
-    ## dQ/dV Calculations                                                        ##
-    ###############################################################################
-
-    # assert isinstance(config_parameters, classes.Parameters)
-    # assert isinstance(dataset.df, pd.DataFrame)
-    return (
-        str(Path(filename).stem),
-        {"cycle_integrity": integrity_report, "early_terminations": early_terminations},
-    )
+    return str(Path(filename).stem), tables
 
 
-def process(args: argparse.Namespace | None = None) -> None:  # pylint: disable=used-before-assignment
+def process(args: argparse.Namespace | None = None) -> None:
     """
     Process all files in a given directory in parallel.
 
