@@ -585,26 +585,31 @@ FARADAY_mAh_PER_MOL = 96485.33212 / 3.6
 # is deliberately not aliased to this one. The 0.67 spelling is the one used
 # here because it is the one written on the samples.)
 SPECIFIC_CAPACITY_LIBRARY = {
-    "LiCoO2": dict(
-        n=1.0,
-        M=97.871,
-        ion="Li",
-        note="1 Li per formula unit (full extraction to CoO2)",
-        aliases=("lco", "licoo2", "lithiumcobaltoxide", "lithiumcobaltate"),
-    ),
-    "LiMn2O4": dict(
-        n=1.0,
-        M=180.812,
-        ion="Li",
-        note="1 Li per formula unit (spinel, 4 V plateau)",
-        aliases=("lmo", "limn2o4", "lithiummanganeseoxide", "lithiummanganatespinel"),
-    ),
-    "LiNi1/3Mn1/3Co1/3O2": dict(
-        n=1.0,
-        M=96.460,
-        ion="Li",
-        note="1 Li per formula unit (full delithiation)",
-        aliases=(
+    "LiCoO2": {
+        "n": 1.0,
+        "M": 97.871,
+        "ion": "Li",
+        "note": "1 Li per formula unit (full extraction to CoO2)",
+        "aliases": ("lco", "licoo2", "lithiumcobaltoxide", "lithiumcobaltate"),
+    },
+    "LiMn2O4": {
+        "n": 1.0,
+        "M": 180.812,
+        "ion": "Li",
+        "note": "1 Li per formula unit (spinel, 4 V plateau)",
+        "aliases": (
+            "lmo",
+            "limn2o4",
+            "lithiummanganeseoxide",
+            "lithiummanganatespinel",
+        ),
+    },
+    "LiNi1/3Mn1/3Co1/3O2": {
+        "n": 1.0,
+        "M": 96.460,
+        "ion": "Li",
+        "note": "1 Li per formula unit (full delithiation)",
+        "aliases": (
             "nmc111",
             "ncm111",
             "mnc111",
@@ -612,41 +617,41 @@ SPECIFIC_CAPACITY_LIBRARY = {
             "lini033mn033co033o2",
             "lini0333mn0333co0333o2",
         ),
-    ),
-    "LiNi0.8Mn0.1Co0.1O2": dict(
-        n=1.0,
-        M=97.280,
-        ion="Li",
-        note="1 Li per formula unit (full delithiation)",
-        aliases=("nmc811", "ncm811", "mnc811", "lini08mn01co01o2"),
-    ),
-    "LiCoMnO4": dict(
-        n=1.0,
-        M=184.807,
-        ion="Li",
-        note="1 Li per formula unit (5 V spinel)",
-        aliases=("licomno4", "lcmo", "limncoo4"),
-    ),
-    "Li4Ti5O12": dict(
-        n=3.0,
-        M=459.083,
-        ion="Li",
-        note="3 Li per formula unit (8a -> 16c, Ti4+/Ti3+)",
-        aliases=("lto", "li4ti5o12", "lithiumtitanate", "lithiumtitaniumoxide"),
-    ),
-    "Na0.67Ni0.33Mn0.67O2": dict(
-        n=0.67,
-        M=103.578,
-        ion="Na",
-        note="0.67 Na per formula unit, UNDOPED parent P3 composition — "
+    },
+    "LiNi0.8Mn0.1Co0.1O2": {
+        "n": 1.0,
+        "M": 97.280,
+        "ion": "Li",
+        "note": "1 Li per formula unit (full delithiation)",
+        "aliases": ("nmc811", "ncm811", "mnc811", "lini08mn01co01o2"),
+    },
+    "LiCoMnO4": {
+        "n": 1.0,
+        "M": 184.807,
+        "ion": "Li",
+        "note": "1 Li per formula unit (5 V spinel)",
+        "aliases": ("licomno4", "lcmo", "limncoo4"),
+    },
+    "Li4Ti5O12": {
+        "n": 3.0,
+        "M": 459.083,
+        "ion": "Li",
+        "note": "3 Li per formula unit (8a -> 16c, Ti4+/Ti3+)",
+        "aliases": ("lto", "li4ti5o12", "lithiumtitanate", "lithiumtitaniumoxide"),
+    },
+    "Na0.67Ni0.33Mn0.67O2": {
+        "n": 0.67,
+        "M": 103.578,
+        "ion": "Na",
+        "note": "0.67 Na per formula unit, UNDOPED parent P3 composition — "
         "a doped sample is not this number",
         # NOT `Na2/3Ni1/3Mn2/3O2`: that stoichiometry is M = 103.514 and
         # 172.6 mAh/g, and answering it with 173.4 under a formula the
         # operator did not write is exactly the near-match this library
         # refuses everywhere else. It gets no default until it is entered
         # here with its own arithmetic.
-        aliases=("nnm", "na067ni033mn067o2"),
-    ),
+        "aliases": ("nnm", "na067ni033mn067o2"),
+    },
 }
 
 
@@ -1232,10 +1237,10 @@ def collect_parameters(
             # between the two would otherwise still be quoting the header.
             _proto = rate_protocol(
                 df,
-                dict(
-                    active_material_mass_mg=active_material_mass_mg,
-                    theoretical_capacity_mAh_g=theoretical_capacity_mAh_g,
-                ),
+                {
+                    "active_material_mass_mg": active_material_mass_mg,
+                    "theoretical_capacity_mAh_g": theoretical_capacity_mAh_g,
+                },
             )
             _rate_meas = None
             if _proto.get("available") and _proto.get("blocks"):
@@ -1791,12 +1796,12 @@ def collect_parameters(
             # says what to do about it.
             if str(electrode_type).lower().startswith("neg"):
                 _ci, _co = half_cycle_labels(
-                    dict(
-                        anode_labels_swapped=True,
-                        counter_electrode_metal=_ce_metal,
-                        counter_electrode_metal_source=_ce_metal_src,
-                        battery_chemistry=battery_chemistry,
-                    )
+                    {
+                        "anode_labels_swapped": True,
+                        "counter_electrode_metal": _ce_metal,
+                        "counter_electrode_metal_source": _ce_metal_src,
+                        "battery_chemistry": battery_chemistry,
+                    }
                 )
                 if _ci == "Charge":
                     print(
@@ -2804,19 +2809,19 @@ def validate_run_settings(
             f"RUN_PEAK_FITTING is {run_peak_fitting!r}; it must be True or False."
         )
 
-    settings = dict(
-        data_dir=data_dir,
-        output_base=output_base,
-        files=files,
-        pattern=pattern,
-        parameter_mode=mode,
-        parameter_count=len(parameters or {}),
-        max_cycle=max_cycle,
-        dqdv_computation=method,
-        dqdv_bin_mV=dqdv_bin_mV,
-        closure_sample=closure_sample,
-        run_peak_fitting=bool(run_peak_fitting),
-    )
+    settings = {
+        "data_dir": data_dir,
+        "output_base": output_base,
+        "files": files,
+        "pattern": pattern,
+        "parameter_mode": mode,
+        "parameter_count": len(parameters or {}),
+        "max_cycle": max_cycle,
+        "dqdv_computation": method,
+        "dqdv_bin_mV": dqdv_bin_mV,
+        "closure_sample": closure_sample,
+        "run_peak_fitting": bool(run_peak_fitting),
+    }
 
     if verbose:
         print(

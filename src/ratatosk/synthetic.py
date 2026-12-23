@@ -169,14 +169,14 @@ def make_case(
         true_fractions=fracs,
         background_area=bg_area,
         case=case,
-        meta=dict(
-            lsb_mV=lsb_mV,
-            noise_frac=noise_frac,
-            seed=seed,
-            n_points=n_points,
-            background=spec["background"],
-            note=spec["note"],
-        ),
+        meta={
+            "lsb_mV": lsb_mV,
+            "noise_frac": noise_frac,
+            "seed": seed,
+            "n_points": n_points,
+            "background": spec["background"],
+            "note": spec["note"],
+        },
     )
 
 
@@ -186,49 +186,49 @@ def make_case(
 # ---------------------------------------------------------------------------
 
 CASES = {
-    "two_phase": dict(
-        v_range=(1.35, 1.75),
-        centres=[1.529],
-        sigmas=[0.008],
-        fractions=[0.5],
-        areas=[120.0],
-        background="flat",
-        background_scale=6.0,
-        note="LTO analogue: one sharp two-phase peak. Closure should be high "
+    "two_phase": {
+        "v_range": (1.35, 1.75),
+        "centres": [1.529],
+        "sigmas": [0.008],
+        "fractions": [0.5],
+        "areas": [120.0],
+        "background": "flat",
+        "background_scale": 6.0,
+        "note": "LTO analogue: one sharp two-phase peak. Closure should be high "
         "and insensitive to baseline degree.",
-    ),
-    "solid_solution": dict(
-        v_range=(3.0, 4.5),
-        centres=[3.80],
-        sigmas=[0.22],
-        fractions=[0.3],
-        areas=[60.0],
-        background="sigmoid",
-        background_scale=70.0,
-        note="NMC111 analogue: a broad envelope on a smooth rising "
+    },
+    "solid_solution": {
+        "v_range": (3.0, 4.5),
+        "centres": [3.80],
+        "sigmas": [0.22],
+        "fractions": [0.3],
+        "areas": [60.0],
+        "background": "sigmoid",
+        "background_scale": 70.0,
+        "note": "NMC111 analogue: a broad envelope on a smooth rising "
         "background. Closure should be LOW and, because the two are "
         "nearly the same function, poorly determined.",
-    ),
-    "mixed": dict(
-        v_range=(2.0, 4.2),
-        centres=[3.22, 3.30, 3.64, 3.70],
-        sigmas=[0.030, 0.028, 0.035, 0.040],
-        fractions=[0.4, 0.4, 0.5, 0.5],
-        areas=[18.0, 26.0, 22.0, 14.0],
-        background="linear",
-        background_scale=22.0,
-        note="P3 analogue: several discrete peaks over a continuum. Closure "
+    },
+    "mixed": {
+        "v_range": (2.0, 4.2),
+        "centres": [3.22, 3.30, 3.64, 3.70],
+        "sigmas": [0.030, 0.028, 0.035, 0.040],
+        "fractions": [0.4, 0.4, 0.5, 0.5],
+        "areas": [18.0, 26.0, 22.0, 14.0],
+        "background": "linear",
+        "background_scale": 22.0,
+        "note": "P3 analogue: several discrete peaks over a continuum. Closure "
         "should be intermediate and reasonably well determined.",
-    ),
-    "tracking": dict(
-        v_range=(3.05, 4.00),
-        centres=[3.20, 3.42, 3.44, 3.85],
-        sigmas=[0.030, 0.035, 0.012, 0.030],
-        fractions=[0.4, 0.4, 0.4, 0.4],
-        areas=[30.0, 34.0, 9.0, 22.0],
-        background="linear",
-        background_scale=14.0,
-        note="The TRACKING ground truth: three well-separated peaks plus one "
+    },
+    "tracking": {
+        "v_range": (3.05, 4.00),
+        "centres": [3.20, 3.42, 3.44, 3.85],
+        "sigmas": [0.030, 0.035, 0.012, 0.030],
+        "fractions": [0.4, 0.4, 0.4, 0.4],
+        "areas": [30.0, 34.0, 9.0, 22.0],
+        "background": "linear",
+        "background_scale": 14.0,
+        "note": "The TRACKING ground truth: three well-separated peaks plus one "
         "genuine shoulder 20 mV from its parent and a third its width. "
         "Deliberately RESOLVABLE, unlike `mixed`, whose 3.64/3.70 pair "
         "sit 60 mV apart with sigma 35-40 mV and therefore form one "
@@ -240,19 +240,19 @@ CASES = {
         "and every spurious component it seeds there costs four "
         "correlated parameters and seconds of optimiser time without "
         "telling anyone anything.",
-    ),
-    "degenerate": dict(
-        v_range=(3.0, 4.5),
-        centres=[3.75],
-        sigmas=[0.30],
-        fractions=[0.0],
-        areas=[100.0],
-        background="dome",
-        background_scale=40.0,
-        note="A broad Gaussian on a dome. A polynomial can absorb either. Any "
+    },
+    "degenerate": {
+        "v_range": (3.0, 4.5),
+        "centres": [3.75],
+        "sigmas": [0.30],
+        "fractions": [0.0],
+        "areas": [100.0],
+        "background": "dome",
+        "background_scale": 40.0,
+        "note": "A broad Gaussian on a dome. A polynomial can absorb either. Any "
         "honest metric MUST report this as indeterminate rather than "
         "quoting a closure.",
-    ),
+    },
 }
 
 
@@ -332,13 +332,13 @@ def make_series(
         cycles[n] = hc
         for i in range(len(c)):
             rows.append(
-                dict(
-                    cycle=n,
-                    component=i,
-                    centre=float(c[i]),
-                    sigma=float(sg_[i]),
-                    area=float(hc.true_areas[i]),
-                )
+                {
+                    "cycle": n,
+                    "component": i,
+                    "centre": float(c[i]),
+                    "sigma": float(sg_[i]),
+                    "area": float(hc.true_areas[i]),
+                }
             )
     truth = {k: [r[k] for r in rows] for k in rows[0]}
     return cycles, truth

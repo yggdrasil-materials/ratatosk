@@ -367,19 +367,19 @@ def _facts(
                 # the other way and the median states a direction the data
                 # does not hold. Count how many agree with the median's sign.
                 _same = int(((_k > 1.0) == (_k.median() > 1.0)).sum())
-                f["lineshape"][str(_st)] = dict(
-                    n=len(_g),
-                    k=float(_k.median()),
-                    k_lo=float(_k.min()),
-                    k_hi=float(_k.max()),
-                    same_sign=_same,
-                    n_k=len(_k),
-                    at_bound=int(_g["asymmetry_at_bound"].sum()),
-                    clipped=int(_g["asymmetry_k_clipped"].sum())
+                f["lineshape"][str(_st)] = {
+                    "n": len(_g),
+                    "k": float(_k.median()),
+                    "k_lo": float(_k.min()),
+                    "k_hi": float(_k.max()),
+                    "same_sign": _same,
+                    "n_k": len(_k),
+                    "at_bound": int(_g["asymmetry_at_bound"].sum()),
+                    "clipped": int(_g["asymmetry_k_clipped"].sum())
                     if "asymmetry_k_clipped" in _g
                     else 0,
-                    split=bool((_k - 1.0).abs().median() > 0.02),
-                )
+                    "split": bool((_k - 1.0).abs().median() > 0.02),
+                }
             # ...and how often the NARROW side of the LARGEST component in a
             # half-cycle sits on the width floor. A split lineshape can put
             # one flank below what the histogram samples, and on LTO
@@ -445,16 +445,16 @@ def _facts(
             for _st, _g in _n.groupby("step"):
                 _med = float(_g["n"].median())
                 _refrow = _g[_g["cycle"] == _ref] if _ref is not None else _g.iloc[0:0]
-                f["component_census"][str(_st)] = dict(
-                    n_half_cycles=len(_g),
-                    lo=int(_g["n"].min()),
-                    hi=int(_g["n"].max()),
-                    median=_med,
-                    reference_cycle=(int(_ref) if _ref is not None else None),
-                    reference_n=(
+                f["component_census"][str(_st)] = {
+                    "n_half_cycles": len(_g),
+                    "lo": int(_g["n"].min()),
+                    "hi": int(_g["n"].max()),
+                    "median": _med,
+                    "reference_cycle": (int(_ref) if _ref is not None else None),
+                    "reference_n": (
                         int(_refrow.iloc[0]["n"]) if not _refrow.empty else None
                     ),
-                )
+                }
     # ITEM 37. A HALF-CYCLE WITH NO PRIMARY PEAK AT ALL. `primaries_only`
     # drops shoulders, but guards with "keep them if there are no primaries" —
     # so when the picker finds no resolved maximum the whole half-cycle is
@@ -473,12 +473,12 @@ def _facts(
             for _st, _g in _so.groupby("step"):
                 _bad = _g[_g["all_shoulder"]]
                 if len(_bad):
-                    f["shoulder_only"][str(_st)] = dict(
-                        n=len(_bad),
-                        total=len(_g),
-                        first=int(_bad["cycle"].min()),
-                        last=int(_bad["cycle"].max()),
-                    )
+                    f["shoulder_only"][str(_st)] = {
+                        "n": len(_bad),
+                        "total": len(_g),
+                        "first": int(_bad["cycle"].min()),
+                        "last": int(_bad["cycle"].max()),
+                    }
     # HOW MUCH DATA EACH FIT HAD. Reduced to a handful of numbers here rather
     # than carrying the whole parameter table into the facts dict, which both
     # renderers copy.
@@ -496,15 +496,19 @@ def _facts(
                 _cpl = pd.to_numeric(
                     _H.get("n_shoulders_coupled"), errors="coerce"
                 ).dropna()
-                f["identifiability"] = dict(
-                    n_half_cycles=len(_H),
-                    median=float(_ppp.median()),
-                    worst=float(_ppp.min()),
-                    n_thin=int((_ppp < IDENTIFIABILITY_POINTS_PER_PARAM).sum()),
-                    median_points=(float(_npt.median()) if len(_npt) else float("nan")),
-                    median_varied=(float(_nvy.median()) if len(_nvy) else float("nan")),
-                    coupled=(int(_cpl.sum()) if len(_cpl) else 0),
-                )
+                f["identifiability"] = {
+                    "n_half_cycles": len(_H),
+                    "median": float(_ppp.median()),
+                    "worst": float(_ppp.min()),
+                    "n_thin": int((_ppp < IDENTIFIABILITY_POINTS_PER_PARAM).sum()),
+                    "median_points": (
+                        float(_npt.median()) if len(_npt) else float("nan")
+                    ),
+                    "median_varied": (
+                        float(_nvy.median()) if len(_nvy) else float("nan")
+                    ),
+                    "coupled": (int(_cpl.sum()) if len(_cpl) else 0),
+                }
 
     # WHAT `reliable` MEANS ON THIS CELL, broken out. One boolean was
     # carrying four different statements — see the note in
@@ -526,7 +530,7 @@ def _facts(
         _pp = parameters
         if "reliable" in getattr(_pp, "columns", []):
             _rel = _pp["reliable"].fillna(False).astype(bool)
-            _r = dict(n=len(_pp), ok=int(_rel.sum()))
+            _r = {"n": len(_pp), "ok": int(_rel.sum())}
             if "reliability_reason" in _pp.columns:
                 _r["reasons"] = {
                     str(k): int(v)
@@ -844,12 +848,12 @@ def _facts(
     if coherence is not None and getattr(coherence, "empty", True) is False:
         for _r in coherence.itertuples():
             f["coherence"].append(
-                dict(
-                    step=str(_r.step),
-                    reference_voltage=float(_r.reference_voltage),
-                    verdict=str(_r.verdict),
-                    pairs=int(_r.pairs),
-                )
+                {
+                    "step": str(_r.step),
+                    "reference_voltage": float(_r.reference_voltage),
+                    "verdict": str(_r.verdict),
+                    "pairs": int(_r.pairs),
+                }
             )
     # Does the dQ/dV curve account for the cell's charge? Set by
     # `analyse.flag_low_fidelity`. This belongs in START_HERE and not only in
@@ -3151,15 +3155,15 @@ def _group_drift(points):
         # and gets its own mark.
         _unaudited = all(len(_pt) < 4 or not _pt[3] for _pt in grp)
         out.append(
-            dict(
-                voltage=float(np.mean([p[0] for p in grp])),
-                mean=mean,
-                sd=sd,
-                n=n,
-                n_peaks=len(grp),
-                unaudited=bool(_unaudited),
-                questionable_only=bool(_verds) and _verds <= {"questionable"},
-            )
+            {
+                "voltage": float(np.mean([p[0] for p in grp])),
+                "mean": mean,
+                "sd": sd,
+                "n": n,
+                "n_peaks": len(grp),
+                "unaudited": bool(_unaudited),
+                "questionable_only": bool(_verds) and _verds <= {"questionable"},
+            }
         )
     return out
 
@@ -3240,37 +3244,37 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
         anom = f.get("anomalous")
         over = f.get("over_theoretical")
         rows.append(
-            dict(
-                name=n,
-                composition=str(p.get("composition", n)),
-                label=(
+            {
+                "name": n,
+                "composition": str(p.get("composition", n)),
+                "label": (
                     f"{p.get('composition', n)}"
                     + (f" {p['cell_id']}" if p.get("cell_id") else "")
                 ),
-                mass=p.get("active_material_mass_mg", np.nan),
-                cycles=f.get("n_cycles", np.nan),
-                first=dl[0],
-                last=dl[1],
-                last_cycle=f.get("last_good_cycle", np.nan),
-                retention=f.get("retention", np.nan),
-                unusable="; ".join(f.get("unusable") or []) or None,
+                "mass": p.get("active_material_mass_mg", np.nan),
+                "cycles": f.get("n_cycles", np.nan),
+                "first": dl[0],
+                "last": dl[1],
+                "last_cycle": f.get("last_good_cycle", np.nan),
+                "retention": f.get("retention", np.nan),
+                "unusable": "; ".join(f.get("unusable") or []) or None,
                 # The arithmetic that was barred from being called retention on a
                 # variable-rate run. Kept under its own name so it is not LOST —
                 # which it was, because nothing read it.
-                retention_uncorrected=f.get("retention_uncorrected", np.nan),
-                rate_is_variable=bool(f.get("rate_is_variable")),
-                rate_label=(
+                "retention_uncorrected": f.get("retention_uncorrected", np.nan),
+                "rate_is_variable": bool(f.get("rate_is_variable")),
+                "rate_label": (
                     ((f.get("params") or {}).get("rate_protocol") or {}).get("label")
                 ),
-                ce=f.get("median_ce", np.nan),
-                died=f.get("fit_limit") or f.get("death_cycle"),
-                n_anom=(len(anom) if anom is not None else 0),
-                n_over=(len(over) if over is not None else 0),
-                withheld=f.get("withheld", (0, 0))[0],
-                unattributed=f.get("unattributed"),
-                unattributed_withheld=f.get("unattributed_withheld", 0),
-                no_baseline=f.get("no_baseline", False),
-                mechanism_own=str(
+                "ce": f.get("median_ce", np.nan),
+                "died": f.get("fit_limit") or f.get("death_cycle"),
+                "n_anom": (len(anom) if anom is not None else 0),
+                "n_over": (len(over) if over is not None else 0),
+                "withheld": f.get("withheld", (0, 0))[0],
+                "unattributed": f.get("unattributed"),
+                "unattributed_withheld": f.get("unattributed_withheld", 0),
+                "no_baseline": f.get("no_baseline", False),
+                "mechanism_own": str(
                     (f.get("resolvability") or {}).get("mechanism_own") or ""
                 )
                 or None,
@@ -3280,7 +3284,7 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
                 # being compared like with like. That is a difference this page
                 # must show, not one a reader should have to open three folders
                 # to find.
-                mechanism=str((f.get("resolvability") or {}).get("mechanism") or ""),
+                "mechanism": str((f.get("resolvability") or {}).get("mechanism") or ""),
                 # The WORST step fidelity for this cell, so the run summary can
                 # say which ground the withholding rested on and can carry the
                 # caveat itself. A reader who opens only this page must not be
@@ -3289,7 +3293,7 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
                 # band is two-sided (0.80-1.20); `min` recorded 0.95 for a cell
                 # whose charge step carried 1.45, so the run page saw a healthy
                 # number and the excess never appeared on it.
-                fidelity=max(
+                "fidelity": max(
                     [
                         v
                         for v in (f.get("integral_fidelity") or {}).values()
@@ -3298,8 +3302,8 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
                     key=lambda v: abs(v - 1.0),
                     default=np.nan,
                 ),
-                partial=bool(f.get("partial_final")),
-            )
+                "partial": bool(f.get("partial_final")),
+            }
         )
     _COLS = [
         "name",
@@ -3418,9 +3422,12 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
             continue
         s_ret = _spread(g["retention"])
         s_first = _spread(g["first"])
-        entry = dict(
-            composition=comp, n=len(g), spread_retention=s_ret, spread_first=s_first
-        )
+        entry = {
+            "composition": comp,
+            "n": len(g),
+            "spread_retention": s_ret,
+            "spread_first": s_first,
+        }
         # THE HEADLINE. Computed for every group whatever the spread, because
         # a wide spread is a reason to report the SD loudly, not a reason to
         # stop reporting it.

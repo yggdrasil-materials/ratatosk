@@ -494,7 +494,7 @@ def plot_dqdv_all_cycles(
         colour_palette = params.get("colour_palette", "viridis_r")
         data = result["data"]
 
-        all_cycles = sorted(set(c for c, s in data.keys()))
+        all_cycles = sorted({c for c, s in data.keys()})
 
         complete_c, short_c = _detect_short_halfcycles(data, "Charge")
         complete_d, short_d = _detect_short_halfcycles(data, "Discharge")
@@ -637,7 +637,7 @@ def plot_dqdv_key_cycles_combined(
         colour_palette = params.get("colour_palette", "viridis_r")
         data = result["data"]
 
-        available_cycles = sorted(set(c for c, s in data.keys()))
+        available_cycles = sorted({c for c, s in data.keys()})
         key_cycles = [c for c in key_cycles if c in available_cycles]
 
         if not key_cycles:
@@ -728,7 +728,7 @@ def plot_dqdv_key_cycles_combined(
         _inc = sorted(
             int(c)
             for c in (params.get("incomplete_cycles") or ())
-            if int(c) in set(int(x) for x in key_cycles)
+            if int(c) in {int(x) for x in key_cycles}
         )
         if _inc:
             caption += (
@@ -765,7 +765,7 @@ def plot_dqdv_key_cycles_split(
         composition = _get_display_name(name, params, user_parameters)
         data = result["data"]
 
-        available_cycles = sorted(set(c for c, s in data.keys()))
+        available_cycles = sorted({c for c, s in data.keys()})
         key_cycles = [c for c in key_cycles if c in available_cycles]
 
         if not key_cycles:
@@ -1403,7 +1403,7 @@ def plot_detected_peaks(
         ref_cycle = det["reference_cycle"]
         data = result["data"]
 
-        available = sorted(set(c for c, s in data.keys()))
+        available = sorted({c for c, s in data.keys()})
         # Which cycles have BOTH half-cycles present (a complete cycle).
         _steps_by_cycle = {}
         for c, s in data.keys():
@@ -1555,7 +1555,11 @@ def plot_detected_peaks(
                     fontsize=9,
                     va="top",
                     ha="left",
-                    bbox=dict(boxstyle="round,pad=0.3", facecolor="white", alpha=0.8),
+                    bbox={
+                        "boxstyle": "round,pad=0.3",
+                        "facecolor": "white",
+                        "alpha": 0.8,
+                    },
                 )
 
         plt.tight_layout()
@@ -1648,7 +1652,7 @@ def plot_fit_quality(
         ref_cycle = det["reference_cycle"]
 
         if cycles_to_show is None:
-            available = sorted(set(c for c, s in data.keys()))
+            available = sorted({c for c, s in data.keys()})
             cycles_to_show_actual = sorted(
                 set([c for c in key_cycles if c in available][:5])
             )
@@ -1798,9 +1802,11 @@ def plot_fit_quality(
                         fontsize=9,
                         va="top",
                         ha="left",
-                        bbox=dict(
-                            boxstyle="round,pad=0.3", facecolor="white", alpha=0.8
-                        ),
+                        bbox={
+                            "boxstyle": "round,pad=0.3",
+                            "facecolor": "white",
+                            "alpha": 0.8,
+                        },
                     )
 
                     # Difference plot
@@ -2468,12 +2474,12 @@ def plot_capacity_attribution(
                     va="center" if not len(_plotted) else "top",
                     fontsize=10 if not len(_plotted) else 8,
                     color="#666666",
-                    bbox=dict(
-                        boxstyle="round,pad=0.4",
-                        facecolor="white",
-                        alpha=0.85,
-                        edgecolor="#999999",
-                    ),
+                    bbox={
+                        "boxstyle": "round,pad=0.4",
+                        "facecolor": "white",
+                        "alpha": 0.85,
+                        "edgecolor": "#999999",
+                    },
                 )
 
             ax2.set_ylabel("Capacity fraction vs reference total / %", fontsize=12)
@@ -2655,19 +2661,19 @@ def as_fit_results(fit_results, signals, params_df=None, name=""):
             "residuals": (resid if view is not None else None),
         }
         summary.append(
-            dict(
-                dataset=name,
-                cycle=cycle,
-                step=step,
+            {
+                "dataset": name,
+                "cycle": cycle,
+                "step": step,
                 # `success`, not `fit_success`: plot_fit_quality
                 # selects its worst converged and its failed
                 # half-cycles from this column by that name.
-                success=bool(fr.get("success")),
-                r_squared=fr.get("r_squared", np.nan),
-                reduced_chi_sq=fr.get("redchi", np.nan),
-                n_peaks=len(fr.get("components", [])),
-                seconds=fr.get("seconds", np.nan),
-            )
+                "success": bool(fr.get("success")),
+                "r_squared": fr.get("r_squared", np.nan),
+                "reduced_chi_sq": fr.get("redchi", np.nan),
+                "n_peaks": len(fr.get("components", [])),
+                "seconds": fr.get("seconds", np.nan),
+            }
         )
     return {
         name: {
@@ -2712,19 +2718,19 @@ def as_user_parameters(
     `anode_labels_swapped` is taken from the Dataset rather than asked for —
     it is a fact about how the file was read, not a preference.
     """
-    p = dict(
-        composition=composition or dataset.meta.get("composition", dataset.name),
-        cell_id=cell_id or dataset.meta.get("cell_id", ""),
-        key_cycles=list(key_cycles) if key_cycles else list(DEFAULT_KEY_CYCLES),
-        colour_palette=colour_palette,
-        battery_chemistry=battery_chemistry,
-        charge_rate_c=(
+    p = {
+        "composition": composition or dataset.meta.get("composition", dataset.name),
+        "cell_id": cell_id or dataset.meta.get("cell_id", ""),
+        "key_cycles": list(key_cycles) if key_cycles else list(DEFAULT_KEY_CYCLES),
+        "colour_palette": colour_palette,
+        "battery_chemistry": battery_chemistry,
+        "charge_rate_c": (
             charge_rate_c
             if charge_rate_c is not None
             else dataset.meta.get("charge_rate_c", "the specified")
         ),
-        anode_labels_swapped=bool(getattr(dataset, "labels_swapped", False)),
-        electrode_type=getattr(dataset, "electrode_type", "Positive"),
-    )
+        "anode_labels_swapped": bool(getattr(dataset, "labels_swapped", False)),
+        "electrode_type": getattr(dataset, "electrode_type", "Positive"),
+    }
     p.update(extra)
     return {dataset.name: p}

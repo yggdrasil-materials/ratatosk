@@ -102,13 +102,13 @@ def numerical_backend():
     it ran on. The manifest recorded Python and package versions, which are
     identical across those two machines and therefore explain nothing.
     """
-    out = dict(
-        system=platform.system(),
-        release=platform.release(),
-        machine=platform.machine(),
-        processor=platform.processor() or "",
-        python_implementation=platform.python_implementation(),
-    )
+    out = {
+        "system": platform.system(),
+        "release": platform.release(),
+        "machine": platform.machine(),
+        "processor": platform.processor() or "",
+        "python_implementation": platform.python_implementation(),
+    }
     # The BLAS numpy is linked against. `__config__` has changed shape more
     # than once, so every access is guarded and a failure records that it
     # could not be read rather than dropping the field.
@@ -168,21 +168,21 @@ def check_environment(verbose=True):
     ]
     py = tuple(sys.version_info[:2])
 
-    state = dict(
-        python=".".join(str(x) for x in sys.version_info[:3]),
-        packages=found,
-        below_tested=old,
-        missing=missing,
-        python_below_minimum=py < PYTHON_MINIMUM,
+    state = {
+        "python": ".".join(str(x) for x in sys.version_info[:3]),
+        "packages": found,
+        "below_tested": old,
+        "missing": missing,
+        "python_below_minimum": py < PYTHON_MINIMUM,
         # See `numerical_backend`. Package versions are identical
         # across two machines that disagree in the sixth figure;
         # this is the field that says why.
-        numerical_backend=numerical_backend(),
+        "numerical_backend": numerical_backend(),
         # Recorded so a run says whether warnings were being hidden
         # while it ran. A suppressed FutureWarning is exactly the
         # kind that changes a number between pandas releases.
-        future_warnings_suppressed=True,
-    )
+        "future_warnings_suppressed": True,
+    }
 
     if verbose:
         print(

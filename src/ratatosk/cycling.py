@@ -3490,10 +3490,10 @@ def power_and_energy(
             markers = _plots.categorical_markers(len(all_pe_data))
 
             # v1.8: determine electrode type word for captions
-            _etypes = set(
+            _etypes = {
                 user_parameters.get(n, {}).get("electrode_type", "Positive")
                 for n in all_pe_data
-            )
+            }
             if _etypes == {"Negative"}:
                 _mat_word = "anode"
             elif _etypes == {"Positive"}:
@@ -3860,10 +3860,10 @@ def power_and_energy(
                         )
 
                     # Chemistry-aware benchmark lines (v1.7.2)
-                    _chemistries = set(
+                    _chemistries = {
                         user_parameters.get(n, {}).get("battery_chemistry", "Unknown")
                         for n in all_areal_cap
-                    )
+                    }
                     _chem = _chemistries.pop() if len(_chemistries) == 1 else "Unknown"
                     _bench_vals, _bench_label = _AREAL_BENCHMARKS.get(
                         _chem, _AREAL_BENCHMARK_DEFAULT
@@ -4099,9 +4099,9 @@ def average_discharge_voltage(
         base["Discharge_mAh_g"] = base["Cycle"].map(deliv)
         return base.reset_index(drop=True)
 
-    _avg_v_labels = set(
+    _avg_v_labels = {
         _discharge_label(user_parameters.get(n, {})) for n in electrochemical_data
-    )
+    }
 
     _avg_v_word = (
         _avg_v_labels.pop().lower() if len(_avg_v_labels) == 1 else "discharge"
@@ -4902,12 +4902,16 @@ def group_cycles_by_rate(current_per_cycle, tolerance=None):
             cur.append(row["Avg_Current_A"])
         else:
             groups.append(
-                dict(cycles=cyc, mean_current_A=float(np.mean(cur)), n_cycles=len(cyc))
+                {
+                    "cycles": cyc,
+                    "mean_current_A": float(np.mean(cur)),
+                    "n_cycles": len(cyc),
+                }
             )
             cyc = [row["Cycle"]]
             cur = [row["Avg_Current_A"]]
     groups.append(
-        dict(cycles=cyc, mean_current_A=float(np.mean(cur)), n_cycles=len(cyc))
+        {"cycles": cyc, "mean_current_A": float(np.mean(cur)), "n_cycles": len(cyc)}
     )
     return groups
 
@@ -4988,15 +4992,15 @@ def rate_protocol(df, params, *, tolerance=None):
       `label`       'C/20' for a single rate, 'C/20 to 5C' for a ramp
       `returns_to_start`  the last block is at the first block's rate
     """
-    out = dict(
-        available=False,
-        blocks=[],
-        n_blocks=0,
-        is_variable=False,
-        transition_cycles=[],
-        label=None,
-        returns_to_start=False,
-    )
+    out = {
+        "available": False,
+        "blocks": [],
+        "n_blocks": 0,
+        "is_variable": False,
+        "transition_cycles": [],
+        "label": None,
+        "returns_to_start": False,
+    }
     if df is None or not hasattr(df, "columns"):
         return out
     cpc = discharge_current_per_cycle(df)
@@ -5011,15 +5015,15 @@ def rate_protocol(df, params, *, tolerance=None):
     blocks, short = [], []
     for g in groups:
         cr = current_to_crate(g["mean_current_A"], mass, theo)
-        rec = dict(
-            cycles=[int(c) for c in g["cycles"]],
-            first_cycle=int(min(g["cycles"])),
-            last_cycle=int(max(g["cycles"])),
-            n_cycles=int(g["n_cycles"]),
-            mean_current_A=float(g["mean_current_A"]),
-            c_rate=cr,
-            label=format_crate(cr),
-        )
+        rec = {
+            "cycles": [int(c) for c in g["cycles"]],
+            "first_cycle": int(min(g["cycles"])),
+            "last_cycle": int(max(g["cycles"])),
+            "n_cycles": int(g["n_cycles"]),
+            "mean_current_A": float(g["mean_current_A"]),
+            "c_rate": cr,
+            "label": format_crate(cr),
+        }
         if g["n_cycles"] >= MIN_CYCLES_PER_RATE:
             blocks.append(rec)
         else:
@@ -5212,7 +5216,7 @@ def rate_recovery(
     f_end = (
         int(formation_end_cycle) if formation_end_cycle else int(first["last_cycle"])
     )
-    ramp = [b for b in blocks[1:-1]]
+    ramp = list(blocks[1:-1])
     if not ramp:
         return None
     lo = max(f_end + 1, ramp[0]["first_cycle"])
@@ -5290,13 +5294,13 @@ def rate_recovery(
         seen.add(round(x0, 3))
         pred = c0 * np.exp(b_share * (xt - x0))
         anchors.append(
-            dict(
-                name=nm,
-                cycle=x0,
-                capacity=c0,
-                predicted=float(pred),
-                ratio_pct=float(100.0 * obs / pred),
-            )
+            {
+                "name": nm,
+                "cycle": x0,
+                "capacity": c0,
+                "predicted": float(pred),
+                "ratio_pct": float(100.0 * obs / pred),
+            }
         )
     if not anchors:
         return None
