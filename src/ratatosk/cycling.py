@@ -32,8 +32,8 @@ Passing None reproduces the not-yet-run branch exactly, including its notice.
 
 Two constants are NOT hoisted
 -----------------------------
-`MARKER_SIZE` is 7 in Cells 7-9 and 6 in Cells 9b, 11 and 12; `YAXIS_MIN` is 0
-in Cell 9 and 40 in Cell 12; `YAXIS_MAX` and `VISUAL_OUTLIER_THRESHOLD` differ
+`marker_size` is 7 in Cells 7-9 and 6 in Cells 9b, 11 and 12; `yaxis_min` is 0
+in Cell 9 and 40 in Cell 12; `yaxis_max` and `outlier_threshold` differ
 similarly. They stay local to the functions that define them. Hoisting any of
 them would have quietly changed a figure — which is the failure mode this
 whole port exists to avoid.
@@ -83,12 +83,6 @@ from .plots import (
     _force_integer_cycles,
     _get_display_name,
 )
-
-# Imported as a MODULE, not as values. `from .plots import
-# figure_width_inches` binds the number at import time, so
-# `plots.set_figure_size()` moved the dQ/dV figures and left every cycling
-# figure at the old size — and the flattened notebook, having one namespace,
-# did the opposite. Two builds, two different sets of figures.
 from .style import (
     bullet,
     entry,
@@ -1183,11 +1177,11 @@ def cycling_summary(
         # Start from cycle 4 to avoid formation-period false positives.
         # Cycles 1-3 typically show CE evolution from SEI/CEI formation
         # that looks like a declining trend but is normal stabilisation.
-        _DIAG_START_CYCLE = 4
+        _first_judged_cycle = 4
         _diag_df = cycle_df[
             (~cycle_df["Incomplete"])
             & (~cycle_df["Partial_Final"])
-            & (cycle_df["Cycle"] >= _DIAG_START_CYCLE)
+            & (cycle_df["Cycle"] >= _first_judged_cycle)
         ].copy()
 
         _cell_flags = []  # list of (severity, message) tuples
@@ -2022,7 +2016,7 @@ def cycle_life(
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
     """
-    MARKER_SIZE = 7
+    marker_size = 7
 
     def _calculate_cycle_capacities(df):
         """The canonical per-cycle capacity, under this function's old
@@ -2141,7 +2135,7 @@ def cycle_life(
             plot_df["Charge_Capacity"],
             color=COLOUR_CHARGE,
             marker=MARKER_CHARGE,
-            markersize=MARKER_SIZE,
+            markersize=marker_size,
             linestyle="",
             label=chg_label,
             zorder=3,
@@ -2152,7 +2146,7 @@ def cycle_life(
             plot_df["Discharge_Capacity"],
             color=COLOUR_DISCHARGE,
             marker=MARKER_DISCHARGE,
-            markersize=MARKER_SIZE,
+            markersize=marker_size,
             linestyle="",
             label=dch_label,
             zorder=3,
@@ -2165,7 +2159,7 @@ def cycle_life(
                 ce_df["CE"],
                 color=COLOUR_EFFICIENCY,
                 marker=MARKER_EFFICIENCY,
-                markersize=MARKER_SIZE - 1,
+                markersize=marker_size - 1,
                 linestyle="",
                 label="CE",
                 zorder=2,
@@ -2271,7 +2265,7 @@ def comparative_capacity(
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
     """
-    MARKER_SIZE = 7
+    marker_size = 7
 
     # The filter default, read from the one definition rather than
 
@@ -2281,7 +2275,7 @@ def comparative_capacity(
 
     # one changed the sentence and not the data.
 
-    VISUAL_OUTLIER_THRESHOLD = VISUAL_OUTLIER_FRACTION
+    outlier_threshold = VISUAL_OUTLIER_FRACTION
 
     def _comparative_capacity_label():
         """Return the best y-axis label for a multi-dataset capacity plot."""
@@ -2308,7 +2302,7 @@ def comparative_capacity(
     palette = MULTI_DATASET_PALETTE
 
     fig, ax = plt.subplots(
-        figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
+        figsize=(_plots.FIGURE_SIZE.width, _plots.FIGURE_SIZE.height)
     )
 
     caption_compositions = []
@@ -2380,7 +2374,7 @@ def comparative_capacity(
         if VISUAL_OUTLIER_FILTER and not plot_data.empty:
             outlier_flags = _flag_visual_outliers(
                 plot_data["Discharge_Capacity"].tolist(),
-                threshold=VISUAL_OUTLIER_THRESHOLD,
+                threshold=outlier_threshold,
                 groups=rate_block_labels(plot_data["Cycle"], params),
             )
             n_outliers = sum(outlier_flags)
@@ -2389,7 +2383,7 @@ def comparative_capacity(
                 removed = plot_data.loc[plot_data["_visual_outlier"], "Cycle"].tolist()
                 print(
                     f"  {composition}: excluded {n_outliers} visual "
-                    f"outlier(s) (<{VISUAL_OUTLIER_THRESHOLD * 100:.0f}% "
+                    f"outlier(s) (<{outlier_threshold * 100:.0f}% "
                     f"of running median): "
                     f"{', '.join(str(int(c)) for c in removed)}"
                 )
@@ -2409,7 +2403,7 @@ def comparative_capacity(
             plot_data["Discharge_Capacity"],
             color=colour,
             marker=marker,
-            markersize=MARKER_SIZE,
+            markersize=marker_size,
             linestyle="",
             label=composition,
             zorder=3,
@@ -2546,11 +2540,11 @@ def capacity_retention(
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
     """
-    MARKER_SIZE = 7
+    marker_size = 7
 
-    YAXIS_MIN = 0
+    yaxis_min = 0
 
-    YAXIS_MAX = 105  # auto-scales higher if any retention >105%
+    yaxis_max = 105  # auto-scales higher if any retention >105%
 
     # The filter default, read from the one definition rather than
 
@@ -2560,7 +2554,7 @@ def capacity_retention(
 
     # one changed the sentence and not the data.
 
-    VISUAL_OUTLIER_THRESHOLD = VISUAL_OUTLIER_FRACTION
+    outlier_threshold = VISUAL_OUTLIER_FRACTION
 
     def _retention_ylabel():
         """Return the y-axis label for the retention plot."""
@@ -2590,7 +2584,7 @@ def capacity_retention(
     palette = MULTI_DATASET_PALETTE
 
     fig, ax = plt.subplots(
-        figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
+        figsize=(_plots.FIGURE_SIZE.width, _plots.FIGURE_SIZE.height)
     )
 
     caption_compositions = []
@@ -2663,7 +2657,7 @@ def capacity_retention(
         if VISUAL_OUTLIER_FILTER and not plot_data.empty:
             outlier_flags = _flag_visual_outliers(
                 plot_data["Discharge_Capacity"].tolist(),
-                threshold=VISUAL_OUTLIER_THRESHOLD,
+                threshold=outlier_threshold,
                 groups=rate_block_labels(plot_data["Cycle"], params),
             )
             n_outliers = sum(outlier_flags)
@@ -2672,7 +2666,7 @@ def capacity_retention(
                 removed = plot_data.loc[plot_data["_visual_outlier"], "Cycle"].tolist()
                 print(
                     f"  {composition}: excluded {n_outliers} visual "
-                    f"outlier(s) (<{VISUAL_OUTLIER_THRESHOLD * 100:.0f}% "
+                    f"outlier(s) (<{outlier_threshold * 100:.0f}% "
                     f"of running median): "
                     f"{', '.join(str(int(c)) for c in removed)}"
                 )
@@ -2714,7 +2708,7 @@ def capacity_retention(
             plot_data["Retention"],
             color=colour,
             marker=marker,
-            markersize=MARKER_SIZE,
+            markersize=marker_size,
             linestyle="",
             label=composition,
             zorder=3,
@@ -2745,12 +2739,12 @@ def capacity_retention(
     ax.set_xlim(left=0)
 
     y_top = (
-        max(YAXIS_MAX, max_retention_seen * 1.03)
-        if max_retention_seen > YAXIS_MAX
-        else YAXIS_MAX
+        max(yaxis_max, max_retention_seen * 1.03)
+        if max_retention_seen > yaxis_max
+        else yaxis_max
     )
 
-    ax.set_ylim(bottom=YAXIS_MIN, top=y_top)
+    ax.set_ylim(bottom=yaxis_min, top=y_top)
 
     ax.axhline(y=100, color="grey", linestyle=":", linewidth=0.8, alpha=0.5)
 
@@ -2814,9 +2808,9 @@ def fade_rate(
     # reproduces the figure and closes the latent bug.
     palette = MULTI_DATASET_PALETTE
 
-    MARKER_SIZE = 6
+    marker_size = 6
 
-    VISUAL_OUTLIER_THRESHOLD = 0.30  # cap < 30% of running median → outlier
+    outlier_threshold = 0.30  # cap < 30% of running median → outlier
 
     print(rule("CAPACITY FADE RATE"))
 
@@ -2884,7 +2878,7 @@ def fade_rate(
         if VISUAL_OUTLIER_FILTER and not cap_df.empty:
             outlier_flags = _flag_visual_outliers(
                 cap_df["Discharge_mAh_g"].tolist(),
-                threshold=VISUAL_OUTLIER_THRESHOLD,
+                threshold=outlier_threshold,
                 groups=rate_block_labels(cap_df["Cycle"], params),
             )
             n_outliers = sum(outlier_flags)
@@ -2893,7 +2887,7 @@ def fade_rate(
                 removed = cap_df.loc[cap_df["_visual_outlier"], "Cycle"].tolist()
                 print(
                     f"  {composition}: excluded {n_outliers} visual "
-                    f"outlier(s) (<{VISUAL_OUTLIER_THRESHOLD * 100:.0f}% "
+                    f"outlier(s) (<{outlier_threshold * 100:.0f}% "
                     f"of running median): "
                     f"{', '.join(str(int(c)) for c in removed)}"
                 )
@@ -2954,7 +2948,7 @@ def fade_rate(
 
     if fade_data:
         fig, ax = plt.subplots(
-            figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
+            figsize=(_plots.FIGURE_SIZE.width, _plots.FIGURE_SIZE.height)
         )
 
         caption_compositions = []
@@ -2969,7 +2963,7 @@ def fade_rate(
                 fdf["Capacity_Loss_%"],
                 color=colour,
                 marker=marker,
-                markersize=MARKER_SIZE,
+                markersize=marker_size,
                 linestyle="",
                 label=composition,
                 zorder=3,
@@ -3020,7 +3014,7 @@ def fade_rate(
         # =================================================================
 
         fig, ax = plt.subplots(
-            figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
+            figsize=(_plots.FIGURE_SIZE.width, _plots.FIGURE_SIZE.height)
         )
 
         for i, fdf in enumerate(fade_data.values()):
@@ -3036,7 +3030,7 @@ def fade_rate(
                 valid["Per_Cycle_Change_%"],
                 color=colour,
                 marker=marker,
-                markersize=MARKER_SIZE - 1,
+                markersize=marker_size - 1,
                 linestyle="",
                 label=composition,
                 zorder=3,
@@ -3082,7 +3076,7 @@ def fade_rate(
 
         if has_rolling_data:
             fig, ax = plt.subplots(
-                figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
+                figsize=(_plots.FIGURE_SIZE.width, _plots.FIGURE_SIZE.height)
             )
 
             plotted_any = False
@@ -3105,7 +3099,7 @@ def fade_rate(
                     valid["Per_N_Cycle_Loss_%"],
                     color=colour,
                     marker=marker,
-                    markersize=MARKER_SIZE,
+                    markersize=marker_size,
                     linestyle="",
                     label=composition,
                     zorder=3,
@@ -3193,41 +3187,37 @@ def power_and_energy(
         # =====================================================================
         # USER-ADJUSTABLE DEFAULTS
         # =====================================================================
-        DEFAULT_ELECTRODE_DIAMETER_MM = 12.0
-        PLOT_PER_ACTIVE_MASS = True
-        PLOT_PER_ELECTRODE_MASS = True
-        PLOT_PER_AREA = True
-        PLOT_RAGONE = True
-        RAGONE_BASIS = "active"  # 'active', 'electrode', or 'area'
+        default_diameter_mm = 12.0
+        plot_per_active_mass = True
+        plot_per_electrode_mass = True
+        plot_per_area = True
+        plot_ragone = True
+        ragone_basis = "active"  # 'active', 'electrode', or 'area'
 
         # Areal capacity plot (v1.7.2) — discharge capacity normalised to
         # electrode area. Exposes whether thick electrodes actually deliver
         # proportionally more capacity. Benchmark lines at commercial
         # cathode loadings (2-4 mAh/cm2). Ref: Cao et al., Nat. Nanotechnol.
         # 14, 200-207 (2019).
-        PLOT_AREAL_CAPACITY = True
+        plot_areal_capacity = True
 
         # Areal capacity benchmarks — set per chemistry.
         # Li-ion NMC commercial: 3-5 mAh/cm2 at 15-25 mg/cm2
         #   (Xie et al., Electrochim. Acta 2023; QuantumScape 2023)
         # Na-ion layered oxide target: 2-3 mAh/cm2 at 20-25 mg/cm2
         #   (Liu et al., Nat. Energy 2025; Zheng et al., ScienceDirect 2023)
-        _AREAL_BENCHMARKS = {
+        _areal_benchmarks = {
             "Li-ion": ([3.0, 5.0], "Li-ion commercial"),
             "Na-ion": ([2.0, 3.0], "Na-ion target"),
         }
-        _AREAL_BENCHMARK_DEFAULT = ([2.0, 4.0], "commercial target")
+        _default_benchmark = ([2.0, 4.0], "commercial target")
 
-        # Exclude protocol-incomplete cycles (from Cell 5b)
-        EXCLUDE_INCOMPLETE = True
-
-        # Visual outlier filter — see Cell 9b for full rationale
-        VISUAL_OUTLIER_FILTER = True
+        # Visual outlier filter — see Cell 9b for full rationale.
         # The filter default, read from the one definition rather than
         # restated: six local copies were quoted in the console message
         # while `_flag_visual_outliers` used its own default, so editing
         # one changed the sentence and not the data.
-        VISUAL_OUTLIER_THRESHOLD = VISUAL_OUTLIER_FRACTION
+        outlier_threshold = VISUAL_OUTLIER_FRACTION
         _have_cycle_tables = _has_tables(all_cycle_tables)
         if EXCLUDE_INCOMPLETE and not _have_cycle_tables:
             print(
@@ -3248,9 +3238,7 @@ def power_and_energy(
         def _get_electrode_area(params):
             if "electrode_area_cm2" in params:
                 return params["electrode_area_cm2"]
-            diameter_mm = params.get(
-                "electrode_diameter_mm", DEFAULT_ELECTRODE_DIAMETER_MM
-            )
+            diameter_mm = params.get("electrode_diameter_mm", default_diameter_mm)
             radius_cm = diameter_mm / 2 / 10
             return np.pi * radius_cm**2
 
@@ -3406,7 +3394,7 @@ def power_and_energy(
                 if proxy_col is not None:
                     outlier_flags = _flag_visual_outliers(
                         pe_df[proxy_col].tolist(),
-                        threshold=VISUAL_OUTLIER_THRESHOLD,
+                        threshold=outlier_threshold,
                         groups=rate_block_labels(pe_df["Cycle"], params),
                     )
                     n_outliers = sum(outlier_flags)
@@ -3419,7 +3407,7 @@ def power_and_energy(
                         print(
                             f"  {composition}: excluded {n_outliers} "
                             f"visual outlier(s) "
-                            f"(<{VISUAL_OUTLIER_THRESHOLD * 100:.0f}% of "
+                            f"(<{outlier_threshold * 100:.0f}% of "
                             f"running median on {proxy_col}): "
                             f"{', '.join(str(c) for c in removed)}"
                         )
@@ -3488,9 +3476,9 @@ def power_and_energy(
                 _mat_word = "electrode"
 
             # --- Energy density vs cycle ---
-            if PLOT_PER_ACTIVE_MASS:
+            if plot_per_active_mass:
                 fig, ax = plt.subplots(
-                    figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
+                    figsize=(_plots.FIGURE_SIZE.width, _plots.FIGURE_SIZE.height)
                 )
                 for i, (name, pe_df) in enumerate(all_pe_data.items()):
                     comp = _get_display_name(
@@ -3528,9 +3516,9 @@ def power_and_energy(
                 plt.show()
                 plt.close(fig)
 
-            if PLOT_PER_ELECTRODE_MASS:
+            if plot_per_electrode_mass:
                 fig, ax = plt.subplots(
-                    figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
+                    figsize=(_plots.FIGURE_SIZE.width, _plots.FIGURE_SIZE.height)
                 )
                 for i, (name, pe_df) in enumerate(all_pe_data.items()):
                     comp = _get_display_name(
@@ -3568,9 +3556,9 @@ def power_and_energy(
                 plt.show()
                 plt.close(fig)
 
-            if PLOT_PER_AREA:
+            if plot_per_area:
                 fig, ax = plt.subplots(
-                    figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
+                    figsize=(_plots.FIGURE_SIZE.width, _plots.FIGURE_SIZE.height)
                 )
                 for i, (name, pe_df) in enumerate(all_pe_data.items()):
                     comp = _get_display_name(
@@ -3620,9 +3608,9 @@ def power_and_energy(
             }
 
             for basis, plot_flag in [
-                ("active", PLOT_PER_ACTIVE_MASS),
-                ("electrode", PLOT_PER_ELECTRODE_MASS),
-                ("area", PLOT_PER_AREA),
+                ("active", plot_per_active_mass),
+                ("electrode", plot_per_electrode_mass),
+                ("area", plot_per_area),
             ]:
                 if not plot_flag:
                     continue
@@ -3630,7 +3618,7 @@ def power_and_energy(
                 col, ylabel, fname = power_col_map[basis]
 
                 fig, ax = plt.subplots(
-                    figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
+                    figsize=(_plots.FIGURE_SIZE.width, _plots.FIGURE_SIZE.height)
                 )
                 for i, (name, pe_df) in enumerate(all_pe_data.items()):
                     comp = _get_display_name(
@@ -3673,7 +3661,7 @@ def power_and_energy(
                 plt.close(fig)
 
             # --- Ragone plot ---
-            if PLOT_RAGONE:
+            if plot_ragone:
                 energy_cols = {
                     "active": "energy_Wh_kg_active",
                     "electrode": "energy_Wh_kg_electrode",
@@ -3695,11 +3683,11 @@ def power_and_energy(
                     "area": "Power / mW cm$^{-2}$",
                 }
 
-                e_col = energy_cols[RAGONE_BASIS]
-                p_col = power_cols[RAGONE_BASIS]
+                e_col = energy_cols[ragone_basis]
+                p_col = power_cols[ragone_basis]
 
                 fig, ax = plt.subplots(
-                    figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
+                    figsize=(_plots.FIGURE_SIZE.width, _plots.FIGURE_SIZE.height)
                 )
                 for i, (name, pe_df) in enumerate(all_pe_data.items()):
                     comp = _get_display_name(
@@ -3746,13 +3734,13 @@ def power_and_energy(
                                 alpha=0.8,
                             )
 
-                ax.set_xlabel(energy_labels[RAGONE_BASIS], fontsize=13)
-                ax.set_ylabel(power_labels[RAGONE_BASIS], fontsize=13)
+                ax.set_xlabel(energy_labels[ragone_basis], fontsize=13)
+                ax.set_ylabel(power_labels[ragone_basis], fontsize=13)
                 basis_note = {
                     "active": "active material",
                     "electrode": "electrode coating",
                     "area": "electrode area",
-                }[RAGONE_BASIS]
+                }[ragone_basis]
                 ax.set_title(
                     f"Ragone plot -- half-cell ({basis_note} basis)", fontsize=13
                 )
@@ -3764,7 +3752,7 @@ def power_and_energy(
                 if save_location:
                     fpath = (
                         Path(save_location)
-                        / f"ragone_{RAGONE_BASIS}_basis.{_run_image_format(user_parameters, file_format)}"
+                        / f"ragone_{ragone_basis}_basis.{_run_image_format(user_parameters, file_format)}"
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
@@ -3772,7 +3760,7 @@ def power_and_energy(
                 plt.close(fig)
 
             # --- Areal capacity vs cycle (v1.7.2) ---
-            if PLOT_AREAL_CAPACITY:
+            if plot_areal_capacity:
                 # Calculate areal discharge capacity for each dataset
                 all_areal_cap = {}
                 for name in all_pe_data:
@@ -3793,7 +3781,7 @@ def power_and_energy(
                         if VISUAL_OUTLIER_FILTER and not areal_df.empty:
                             _outlier_flags = _flag_visual_outliers(
                                 areal_df["Discharge_mAh_g"].tolist(),
-                                threshold=VISUAL_OUTLIER_THRESHOLD,
+                                threshold=outlier_threshold,
                                 groups=rate_block_labels(areal_df["Cycle"], params),
                             )
                             areal_df = areal_df[
@@ -3823,8 +3811,8 @@ def power_and_energy(
                 if all_areal_cap:
                     fig, ax = plt.subplots(
                         figsize=(
-                            _plots.figure_width_inches,
-                            _plots.figure_height_inches,
+                            _plots.FIGURE_SIZE.width,
+                            _plots.FIGURE_SIZE.height,
                         )
                     )
                     for i, (name, areal_df) in enumerate(all_areal_cap.items()):
@@ -3851,8 +3839,8 @@ def power_and_energy(
                         for n in all_areal_cap
                     }
                     _chem = _chemistries.pop() if len(_chemistries) == 1 else "Unknown"
-                    _bench_vals, _bench_label = _AREAL_BENCHMARKS.get(
-                        _chem, _AREAL_BENCHMARK_DEFAULT
+                    _bench_vals, _bench_label = _areal_benchmarks.get(
+                        _chem, _default_benchmark
                     )
                     _bench_annotations = []
                     for bench in _bench_vals:
@@ -3981,7 +3969,7 @@ def power_and_energy(
                 # Areal capacity from final cycle
                 q_areal = "--"
                 if (
-                    PLOT_AREAL_CAPACITY
+                    plot_areal_capacity
                     and "all_areal_cap" in dir()
                     and name in all_areal_cap
                 ):
@@ -4027,7 +4015,7 @@ def average_discharge_voltage(
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
     """
-    MARKER_SIZE = 6
+    marker_size = 6
 
     # The filter default, read from the one definition rather than
 
@@ -4037,7 +4025,7 @@ def average_discharge_voltage(
 
     # one changed the sentence and not the data.
 
-    VISUAL_OUTLIER_THRESHOLD = VISUAL_OUTLIER_FRACTION
+    outlier_threshold = VISUAL_OUTLIER_FRACTION
 
     def _calculate_avg_voltage_per_cycle(df):
         """
@@ -4136,7 +4124,7 @@ def average_discharge_voltage(
         if VISUAL_OUTLIER_FILTER and not avg_v_df.empty:
             outlier_flags = _flag_visual_outliers(
                 avg_v_df["Discharge_mAh_g"].tolist(),
-                threshold=VISUAL_OUTLIER_THRESHOLD,
+                threshold=outlier_threshold,
                 groups=rate_block_labels(avg_v_df["Cycle"], params),
             )
             n_outliers = sum(outlier_flags)
@@ -4148,7 +4136,7 @@ def average_discharge_voltage(
                 ]
                 print(
                     f"  {composition}: excluded {n_outliers} visual "
-                    f"outlier(s) (<{VISUAL_OUTLIER_THRESHOLD * 100:.0f}% "
+                    f"outlier(s) (<{outlier_threshold * 100:.0f}% "
                     f"of running median on Discharge_mAh_g): "
                     f"{', '.join(str(c) for c in removed)}"
                 )
@@ -4167,9 +4155,9 @@ def average_discharge_voltage(
             ref_v = ref_row["Avg_Discharge_Voltage_V"].iloc[0]
             last_v = avg_v_df["Avg_Discharge_Voltage_V"].iloc[-1]
             last_cycle = int(avg_v_df["Cycle"].iloc[-1])
-            drift_mV = (last_v - ref_v) * 1000
+            drift_millivolts = (last_v - ref_v) * 1000
             n_cycles = last_cycle - DRIFT_REFERENCE_CYCLE
-            drift_rate = drift_mV / n_cycles if n_cycles > 0 else 0
+            drift_rate = drift_millivolts / n_cycles if n_cycles > 0 else 0
 
             print(
                 f"  {composition}: V_avg = {ref_v:.4f} V (cycle "
@@ -4177,7 +4165,7 @@ def average_discharge_voltage(
                 f"{last_cycle})"
             )
             print(
-                f"    Total drift: {drift_mV:+.1f} mV over {n_cycles} "
+                f"    Total drift: {drift_millivolts:+.1f} mV over {n_cycles} "
                 f"cycles ({drift_rate:+.2f} mV/cycle)"
             )
         else:
@@ -4189,7 +4177,7 @@ def average_discharge_voltage(
 
     if all_avg_voltage:
         fig, ax = plt.subplots(
-            figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
+            figsize=(_plots.FIGURE_SIZE.width, _plots.FIGURE_SIZE.height)
         )
 
         caption_compositions = []
@@ -4206,7 +4194,7 @@ def average_discharge_voltage(
                 avdf["Avg_Discharge_Voltage_V"],
                 color=colour,
                 marker=marker,
-                markersize=MARKER_SIZE,
+                markersize=marker_size,
                 linestyle="-",
                 linewidth=0.8,
                 label=composition,
@@ -4299,11 +4287,11 @@ def energy_efficiency(
     original read a notebook global; passing None reproduces the
     not-yet-run branch exactly.
     """
-    MARKER_SIZE = 6
+    marker_size = 6
 
-    YAXIS_MIN = 40
+    yaxis_min = 40
 
-    YAXIS_MAX = 105
+    yaxis_max = 105
 
     # The filter default, read from the one definition rather than
 
@@ -4313,7 +4301,7 @@ def energy_efficiency(
 
     # one changed the sentence and not the data.
 
-    VISUAL_OUTLIER_THRESHOLD = VISUAL_OUTLIER_FRACTION
+    outlier_threshold = VISUAL_OUTLIER_FRACTION
 
     def _calculate_energy_per_cycle(df):
         """
@@ -4349,10 +4337,12 @@ def energy_efficiency(
 
             if len(dc) >= 3:
                 dc_sorted = dc.sort_values("Discharge_Capacity")
-                Q_d = dc_sorted["Discharge_Capacity"].to_numpy()
-                V_d = dc_sorted["Voltage"].to_numpy()
+                discharge_capacity = dc_sorted["Discharge_Capacity"].to_numpy()
+                discharge_voltage = dc_sorted["Voltage"].to_numpy()
 
-                row["Discharge_Energy"] = abs(trapezoid(V_d, Q_d))
+                row["Discharge_Energy"] = abs(
+                    trapezoid(discharge_voltage, discharge_capacity)
+                )
             else:
                 row["Discharge_Energy"] = np.nan
 
@@ -4363,10 +4353,10 @@ def energy_efficiency(
 
             if len(cc) >= 3:
                 cc_sorted = cc.sort_values("Charge_Capacity")
-                Q_c = cc_sorted["Charge_Capacity"].to_numpy()
-                V_c = cc_sorted["Voltage"].to_numpy()
+                charge_capacity = cc_sorted["Charge_Capacity"].to_numpy()
+                charge_voltage = cc_sorted["Voltage"].to_numpy()
 
-                row["Charge_Energy"] = abs(trapezoid(V_c, Q_c))
+                row["Charge_Energy"] = abs(trapezoid(charge_voltage, charge_capacity))
             else:
                 row["Charge_Energy"] = np.nan
 
@@ -4465,7 +4455,7 @@ def energy_efficiency(
         if VISUAL_OUTLIER_FILTER and not ee_df.empty:
             outlier_flags = _flag_visual_outliers(
                 ee_df["Discharge_mAh_g"].tolist(),
-                threshold=VISUAL_OUTLIER_THRESHOLD,
+                threshold=outlier_threshold,
                 groups=rate_block_labels(ee_df["Cycle"], params),
             )
             n_outliers = sum(outlier_flags)
@@ -4477,7 +4467,7 @@ def energy_efficiency(
                 ]
                 print(
                     f"  {composition}: excluded {n_outliers} visual "
-                    f"outlier(s) (<{VISUAL_OUTLIER_THRESHOLD * 100:.0f}% "
+                    f"outlier(s) (<{outlier_threshold * 100:.0f}% "
                     f"of running median on Discharge_mAh_g): "
                     f"{', '.join(str(c) for c in removed)}"
                 )
@@ -4595,7 +4585,7 @@ def energy_efficiency(
                 continue
 
             fig, ax = plt.subplots(
-                figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
+                figsize=(_plots.FIGURE_SIZE.width, _plots.FIGURE_SIZE.height)
             )
 
             # CE
@@ -4604,7 +4594,7 @@ def energy_efficiency(
                 plot_df["CE_%"],
                 color=COLOUR_CE,
                 marker=MARKERS_CE,
-                markersize=MARKER_SIZE,
+                markersize=marker_size,
                 linestyle="-",
                 linewidth=0.8,
                 label="Coulombic efficiency",
@@ -4617,7 +4607,7 @@ def energy_efficiency(
                 plot_df["Energy_Efficiency_%"],
                 color=COLOUR_EE,
                 marker=MARKERS_EE,
-                markersize=MARKER_SIZE,
+                markersize=marker_size,
                 linestyle="-",
                 linewidth=0.8,
                 label="Energy efficiency",
@@ -4633,7 +4623,7 @@ def energy_efficiency(
                     plot_df["Voltage_Efficiency_%"],
                     color="#009E73",
                     marker="s",
-                    markersize=MARKER_SIZE - 1,
+                    markersize=marker_size - 1,
                     linestyle="-",
                     linewidth=0.8,
                     label=_ve_legend,
@@ -4664,8 +4654,8 @@ def energy_efficiency(
                 sp.set_linewidth(0.8)
 
             # Y-axis (v1.8: extend for anode VE > 100%)
-            y_lo = min(YAXIS_MIN, plot_df["Energy_Efficiency_%"].min() - 2)
-            y_hi = max(YAXIS_MAX, plot_df["CE_%"].max() + 2)
+            y_lo = min(yaxis_min, plot_df["Energy_Efficiency_%"].min() - 2)
+            y_hi = max(yaxis_max, plot_df["CE_%"].max() + 2)
             if (
                 "Voltage_Efficiency_%" in plot_df.columns
                 and plot_df["Voltage_Efficiency_%"].notna().any()
@@ -4713,7 +4703,7 @@ def energy_efficiency(
         # --- Comparative plot (if multiple datasets) ---
         if len(all_ee_data) > 1:
             fig, ax = plt.subplots(
-                figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
+                figsize=(_plots.FIGURE_SIZE.width, _plots.FIGURE_SIZE.height)
             )
 
             caption_compositions = []
@@ -4734,7 +4724,7 @@ def energy_efficiency(
                     stable["Energy_Efficiency_%"],
                     color=colour,
                     marker=marker,
-                    markersize=MARKER_SIZE,
+                    markersize=marker_size,
                     linestyle="-",
                     linewidth=0.8,
                     label=composition,
@@ -4761,11 +4751,11 @@ def energy_efficiency(
                 if not _s.empty:
                     _all_ee_vals.extend(_s["Energy_Efficiency_%"].dropna().tolist())
             if _all_ee_vals:
-                y_hi = max(YAXIS_MAX, max(_all_ee_vals) + 5)
-                y_lo = min(YAXIS_MIN, min(_all_ee_vals) - 2)
+                y_hi = max(yaxis_max, max(_all_ee_vals) + 5)
+                y_lo = min(yaxis_min, min(_all_ee_vals) - 2)
             else:
-                y_hi = YAXIS_MAX
-                y_lo = YAXIS_MIN
+                y_hi = yaxis_max
+                y_lo = yaxis_min
             ax.set_ylim(bottom=y_lo, top=y_hi)
             ax.legend(fontsize=10, framealpha=0.7)
             plt.tight_layout()
@@ -4904,7 +4894,7 @@ def group_cycles_by_rate(current_per_cycle, tolerance=None):
     return groups
 
 
-def current_to_crate(current_A, active_mass_mg, theoretical_cap):
+def current_to_crate(current, active_mass_mg, theoretical_cap):
     """C-rate from current, active mass and theoretical capacity."""
     if (
         active_mass_mg is None
@@ -4913,8 +4903,8 @@ def current_to_crate(current_A, active_mass_mg, theoretical_cap):
         or theoretical_cap <= 0
     ):
         return None
-    theo_A = (active_mass_mg / 1000.0) * theoretical_cap / 1000.0
-    return (current_A / theo_A) if theo_A > 0 else None
+    theoretical_current = (active_mass_mg / 1000.0) * theoretical_cap / 1000.0
+    return (current / theoretical_current) if theoretical_current > 0 else None
 
 
 def snap_crate(crate):
@@ -5221,17 +5211,17 @@ def rate_recovery(
         return None
 
     y = np.log(fit["Discharge_mAh_g"].to_numpy(float))
-    X = np.zeros((len(fit), len(keys) + 1))
+    design = np.zeros((len(fit), len(keys) + 1))
     for i, k in enumerate(keys):
-        X[:, i] = (fit["block"] == k).to_numpy(float)
-    X[:, -1] = fit["Cycle"].to_numpy(float)
-    coef, *_ = np.linalg.lstsq(X, y, rcond=None)
+        design[:, i] = (fit["block"] == k).to_numpy(float)
+    design[:, -1] = fit["Cycle"].to_numpy(float)
+    coef, *_ = np.linalg.lstsq(design, y, rcond=None)
     b_share = float(coef[-1])
-    resid = y - X @ coef
+    resid = y - design @ coef
     dof = max(len(fit) - (len(keys) + 1), 1)
     s = float(np.sqrt((resid**2).sum() / dof))
     try:
-        se_b = float(s * np.sqrt(np.linalg.inv(X.T @ X)[-1, -1]))
+        se_b = float(s * np.sqrt(np.linalg.inv(design.T @ design)[-1, -1]))
     except np.linalg.LinAlgError:
         se_b = float("nan")
 
@@ -5692,7 +5682,7 @@ def rate_capability(
                 bar_colours.append(BAR_COLOUR)
 
         fig, ax = plt.subplots(
-            figsize=(_plots.figure_width_inches, _plots.figure_height_inches)
+            figsize=(_plots.FIGURE_SIZE.width, _plots.FIGURE_SIZE.height)
         )
 
         x_pos = np.arange(len(bar_labels))
@@ -5709,9 +5699,9 @@ def rate_capability(
         )
 
         # Add capacity labels on bars
-        for bar, height in zip(bars, bar_heights, strict=True):
+        for rectangle, height in zip(bars, bar_heights, strict=True):
             ax.text(
-                bar.get_x() + bar.get_width() / 2,
+                rectangle.get_x() + rectangle.get_width() / 2,
                 height + 1,
                 f"{height:.0f}",
                 ha="center",

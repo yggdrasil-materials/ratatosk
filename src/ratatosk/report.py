@@ -497,16 +497,18 @@ def _facts(
         _need = ("n_points", "nvarys", "points_per_parameter")
         _key = [c for c in ("cycle", "step") if c in getattr(_pp, "columns", [])]
         if _key and all(c in _pp.columns for c in _need):
-            _H = _pp.drop_duplicates(subset=_key)
-            _ppp = pd.to_numeric(_H["points_per_parameter"], errors="coerce").dropna()
+            _half_cycles = _pp.drop_duplicates(subset=_key)
+            _ppp = pd.to_numeric(
+                _half_cycles["points_per_parameter"], errors="coerce"
+            ).dropna()
             if not _ppp.empty:
-                _npt = pd.to_numeric(_H["n_points"], errors="coerce").dropna()
-                _nvy = pd.to_numeric(_H["nvarys"], errors="coerce").dropna()
+                _npt = pd.to_numeric(_half_cycles["n_points"], errors="coerce").dropna()
+                _nvy = pd.to_numeric(_half_cycles["nvarys"], errors="coerce").dropna()
                 _cpl = pd.to_numeric(
-                    _H.get("n_shoulders_coupled"), errors="coerce"
+                    _half_cycles.get("n_shoulders_coupled"), errors="coerce"
                 ).dropna()
                 f["identifiability"] = {
-                    "n_half_cycles": len(_H),
+                    "n_half_cycles": len(_half_cycles),
                     "median": float(_ppp.median()),
                     "worst": float(_ppp.min()),
                     "n_thin": int((_ppp < IDENTIFIABILITY_POINTS_PER_PARAM).sum()),
@@ -783,12 +785,14 @@ def _facts(
     withheld = 0
     total = 0
     widths = []
-    for A in (attribution or {}).values():
-        if A is None or A.empty:
+    for capacities in (attribution or {}).values():
+        if capacities is None or capacities.empty:
             continue
-        withheld += int(A["attribution_withheld"].sum())
-        total += len(A)
-        w = pd.to_numeric(A["closure_interval_width"], errors="coerce").dropna()
+        withheld += int(capacities["attribution_withheld"].sum())
+        total += len(capacities)
+        w = pd.to_numeric(
+            capacities["closure_interval_width"], errors="coerce"
+        ).dropna()
         widths.extend(w.tolist())
     f["withheld"] = (withheld, total)
     f["closure_widths"] = (min(widths), max(widths)) if widths else None
@@ -797,13 +801,19 @@ def _facts(
     # so the closure interval is zero by construction and THIS is the number
     # a reader should be looking at.
     _un, _un_with = [], 0
-    for A in (attribution or {}).values():
-        if A is None or A.empty or "unattributed_fraction" not in A:
+    for capacities in (attribution or {}).values():
+        if (
+            capacities is None
+            or capacities.empty
+            or "unattributed_fraction" not in capacities
+        ):
             continue
-        _u = pd.to_numeric(A["unattributed_fraction"], errors="coerce").dropna()
+        _u = pd.to_numeric(
+            capacities["unattributed_fraction"], errors="coerce"
+        ).dropna()
         _un.extend(_u.tolist())
-        if "unattributed_withheld" in A:
-            _un_with += int(A["unattributed_withheld"].sum())
+        if "unattributed_withheld" in capacities:
+            _un_with += int(capacities["unattributed_withheld"].sum())
     f["unattributed"] = float(np.median(_un)) if _un else None
     f["unattributed_range"] = (min(_un), max(_un)) if _un else None
     f["unattributed_withheld"] = _un_with
@@ -2797,9 +2807,9 @@ def build_report(
     # invalidates every area on the page was twelfth, under "Capacity
     # attribution is reportable", and a `warn` twelve lines above it
     # forward-referenced it.
-    _SEVERITY = {"bad": 0, "warn": 1, "ok": 2}
+    _severity = {"bad": 0, "warn": 1, "ok": 2}
     findings = sorted(
-        _sentences(f) + _peak_sentences(f), key=lambda t: _SEVERITY.get(t[0], 3)
+        _sentences(f) + _peak_sentences(f), key=lambda t: _severity.get(t[0], 3)
     )
     stats = _stats(f)
     experiment = _experiment(f)
@@ -2982,9 +2992,9 @@ def build_report(
             m += ["", _cav]
         m += [""]
     m += ["## What the run found", ""]
-    MARK = {"ok": "", "warn": "⚠ ", "bad": "✘ "}
+    marks = {"ok": "", "warn": "⚠ ", "bad": "✘ "}
     for lvl, head, text in findings:
-        m += [f"**{MARK.get(lvl, '')}{head}.** {text}", ""]
+        m += [f"**{marks.get(lvl, '')}{head}.** {text}", ""]
     if f["peaks"].get("Charge") or f["peaks"].get("Discharge"):
         _kinds = _kind_by_ref(f)
         m += [
@@ -3376,7 +3386,7 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
                 "partial": bool(f.get("partial_final")),
             }
         )
-    _COLS = [
+    _columns = [
         "name",
         "label",
         "composition",
@@ -3413,7 +3423,7 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
     ]
     # An explicit column list so a run where every dataset failed produces a
     # summary saying so, rather than a KeyError on the first coercion.
-    T = pd.DataFrame(rows, columns=_COLS)
+    cells = pd.DataFrame(rows, columns=_columns)
 
     # Every one of these is rendered with np.isfinite, and every one of them
     # can arrive as None or a string from a report that had nothing to put
@@ -3433,12 +3443,12 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
         "withheld",
         "fidelity",
     ):
-        T[_c] = pd.to_numeric(T[_c], errors="coerce")
+        cells[_c] = pd.to_numeric(cells[_c], errors="coerce")
     for _c in ("n_anom", "n_over", "withheld", "unattributed_withheld"):
-        T[_c] = pd.to_numeric(T[_c], errors="coerce").fillna(0)
-    T["unattributed"] = pd.to_numeric(T["unattributed"], errors="coerce")
-    T["no_baseline"] = T["no_baseline"].fillna(False).astype(bool)
-    T["rate_is_variable"] = T["rate_is_variable"].fillna(False).astype(bool)
+        cells[_c] = pd.to_numeric(cells[_c], errors="coerce").fillna(0)
+    cells["unattributed"] = pd.to_numeric(cells["unattributed"], errors="coerce")
+    cells["no_baseline"] = cells["no_baseline"].fillna(False).astype(bool)
+    cells["rate_is_variable"] = cells["rate_is_variable"].fillna(False).astype(bool)
 
     # THE TEXT COLUMNS NEED COERCING AT THE BOUNDARY TOO, and for a reason
     # the numeric ones do not have. pandas 3 infers a StringDtype whose
@@ -3463,14 +3473,14 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
     # StringDtype column keeps the dtype and turns the Nones straight back
     # into nan, which is the bug this loop exists to remove.
     for _c in ("mechanism_own", "mechanism", "composition", "rate_label", "unusable"):
-        T[_c] = pd.Series(
+        cells[_c] = pd.Series(
             [
                 None
                 if (v is None or (isinstance(v, float) and not np.isfinite(v)))
                 else str(v)
-                for v in T[_c]
+                for v in cells[_c]
             ],
-            index=T.index,
+            index=cells.index,
             dtype=object,
         )
 
@@ -3485,9 +3495,13 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
     # not make the mean more robust; it makes it wrong, and hides the failure
     # inside a standard deviation. Excluded cells keep their own page and are
     # named on this one.
-    _unusable_cells = [r.label for r in T.itertuples() if getattr(r, "unusable", None)]
-    T_ok = T[[not bool(getattr(r, "unusable", None)) for r in T.itertuples()]]
-    grouped = T_ok.groupby("composition")
+    _unusable_cells = [
+        r.label for r in cells.itertuples() if getattr(r, "unusable", None)
+    ]
+    usable_cells = cells[
+        [not bool(getattr(r, "unusable", None)) for r in cells.itertuples()]
+    ]
+    grouped = usable_cells.groupby("composition")
     for comp, g in grouped:
         if len(g) < REPLICATE_MIN_N:
             continue
@@ -3614,16 +3628,16 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
     # one label, `len(_mechs)` was 1, and the page told a three-row table
     # "There is one dataset in this run, so there was nothing to reconcile it
     # against."
-    _label_of = {r.name: r.label for r in T.itertuples()}
-    _mechs = {r.name: r.mechanism for r in T.itertuples() if r.mechanism}
+    _label_of = {r.name: r.label for r in cells.itertuples()}
+    _mechs = {r.name: r.mechanism for r in cells.itertuples() if r.mechanism}
     # What each cell's OWN reference cycle said, before reconciliation.
     _own = (
         {
             r.name: getattr(r, "mechanism_own", None)
-            for r in T.itertuples()
+            for r in cells.itertuples()
             if r.mechanism
         }
-        if "mechanism_own" in T
+        if "mechanism_own" in cells
         else {}
     )
 
@@ -3642,7 +3656,7 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
     # the same day — once from a blank composition box, once from re-running
     # the cell on its own to check the first — and both runs read as normal.
     _group_of = {}
-    for r in T.itertuples():
+    for r in cells.itertuples():
         if not r.mechanism:
             continue
         _c = str(getattr(r, "composition", "") or "").strip()
@@ -3658,7 +3672,7 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
         """A cell with no composition has a label of just its cell id."""
         return str(label).strip() or str(name)
 
-    _CONSEQUENCE = (
+    _consequence = (
         "The same cell analysed alongside its replicates can be reconciled "
         "to a more permissive model and fitted differently, so a result from "
         "a group of one is not interchangeable with one from a group run."
@@ -3678,12 +3692,12 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
             return [
                 _lead + "There was no group to do that with here, so "
                 "this cell kept whatever its own reference cycle "
-                "said and was fitted with that model. " + _CONSEQUENCE,
+                "said and was fitted with that model. " + _consequence,
                 "",
             ]
         _bits = []
         for _nm0, named in _alone.items():
-            _row = next((r for r in T.itertuples() if r.name == _nm0), None)
+            _row = next((r for r in cells.itertuples() if r.name == _nm0), None)
             _shown = _display(_label_of.get(_nm0, _nm0), _nm0)
             if not named:
                 _bits.append(
@@ -3700,7 +3714,7 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
             else " — so it kept whatever its own reference cycle said, and "
             "was fitted with that model. "
         )
-        return [_lead + "; ".join(_bits) + _tail + _CONSEQUENCE, ""]
+        return [_lead + "; ".join(_bits) + _tail + _consequence, ""]
 
     if _mechs:
         _uniq = sorted(set(_mechs.values()))
@@ -3784,7 +3798,7 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
             m += _alone_sentence()
     if _unusable_cells:
         m += ["## Not every dataset here is a measurement", ""]
-        for r in T.itertuples():
+        for r in cells.itertuples():
             if getattr(r, "unusable", None):
                 m += [f"- **{r.label}** — {r.unusable}"]
         m += [
@@ -3797,13 +3811,15 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
             ),
             "",
         ]
-    _var = [r.label for r in T.itertuples() if getattr(r, "rate_is_variable", False)]
+    _var = [
+        r.label for r in cells.itertuples() if getattr(r, "rate_is_variable", False)
+    ]
     if _var:
         m += [
             "## These cells were cycled at more than one rate",
             "",
             "**Retention is withheld for "
-            + ("every cell" if len(_var) == len(T) else ", ".join(_var))
+            + ("every cell" if len(_var) == len(cells) else ", ".join(_var))
             + ".** Capacity against cycle number in a rate-capability run "
             "is mostly the rate schedule: it falls because the current "
             "rose and returns when the current falls again, so a "
@@ -3823,7 +3839,7 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
         ),
         "|---|---|---|---|---|---|---|---|",
     ]
-    for r in T.itertuples():
+    for r in cells.itertuples():
         flags = []
         # `died` goes through the same DataFrame as everything else, so a
         # None arrives as NaN, which is truthy.
@@ -3850,7 +3866,7 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
 
     # The replicate result as a table anyone can read back — the headline
     # number for the group, machine-readable, beside the per-cell CSV.
-    R = (
+    replicates = (
         pd.DataFrame(verdicts)
         if verdicts
         else pd.DataFrame(
@@ -4128,9 +4144,9 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
                 m += [line + _mixed_note, ""]
 
     # --- what the run withheld or flagged ---------------------------------
-    tot_over = int(T["n_over"].sum())
-    tot_anom = int(T["n_anom"].sum())
-    tot_with = int(T["withheld"].sum())
+    tot_over = int(cells["n_over"].sum())
+    tot_anom = int(cells["n_anom"].sum())
+    tot_with = int(cells["withheld"].sum())
     # A cell whose curve carries the wrong amount of charge has something to
     # declare even when nothing was withheld. `capacity_attribution` withheld
     # only below the floor until 1.9.0.36, so a run with fidelity 1.45 had
@@ -4139,11 +4155,11 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
     # saying the areas are not capacities.
     _n_outband = int(
         (
-            (T["fidelity"] < INTEGRAL_FIDELITY_FLOOR)
-            | (T["fidelity"] > INTEGRAL_FIDELITY_CEILING)
+            (cells["fidelity"] < INTEGRAL_FIDELITY_FLOOR)
+            | (cells["fidelity"] > INTEGRAL_FIDELITY_CEILING)
         ).sum()
     )
-    _un_col = T.get("unattributed")
+    _un_col = cells.get("unattributed")
     _un_vals = (
         [x for x in _un_col.tolist() if x is not None and np.isfinite(x)]
         if _un_col is not None
@@ -4151,10 +4167,12 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
     )
     _un_med = float(np.median(_un_vals)) if _un_vals else None
     _un_any = bool(
-        int(T["unattributed_withheld"].sum()) if "unattributed_withheld" in T else 0
+        int(cells["unattributed_withheld"].sum())
+        if "unattributed_withheld" in cells
+        else 0
     )
     _no_baseline = bool(
-        T["no_baseline"].all() if "no_baseline" in T and len(T) else False
+        cells["no_baseline"].all() if "no_baseline" in cells and len(cells) else False
     )
     m += ["## What the run would not tell you", ""]
     if not (tot_over or tot_anom or tot_with or _n_outband):
@@ -4198,9 +4216,9 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
             # Two-sided, like `_fidelity_outside_band` above and like every
             # other reading of this number. Testing only the floor meant an
             # over-ceiling cell was never named here.
-            _lowfid = T[
-                (T["fidelity"] < INTEGRAL_FIDELITY_FLOOR)
-                | (T["fidelity"] > INTEGRAL_FIDELITY_CEILING)
+            _lowfid = cells[
+                (cells["fidelity"] < INTEGRAL_FIDELITY_FLOOR)
+                | (cells["fidelity"] > INTEGRAL_FIDELITY_CEILING)
             ]
             if len(_lowfid):
                 _lo = 100 * float(_lowfid["fidelity"].min())
@@ -4211,7 +4229,7 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
                 m += [
                     f"- **{tot_with} half-cycle(s) had their capacity "
                     f"attribution withheld — and on "
-                    f"{len(_lowfid)} of {len(T)} cell(s) the reason is not "
+                    f"{len(_lowfid)} of {len(cells)} cell(s) the reason is not "
                     f"the fit.** The dQ/dV curve "
                     + (
                         "accounts for only "
@@ -4304,20 +4322,22 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
         ),
         "",
     ]
-    return "\n".join(m), T, R
+    return "\n".join(m), cells, replicates
 
 
 def write_run_summary(run_dir, facts_by_name, *, run_id="", n_files=0):
     """Write `RUN_SUMMARY.md` at the top of the run folder. Returns its path."""
-    md, T, R = build_run_summary(facts_by_name, run_id=run_id, n_files=n_files)
+    md, cells, replicates = build_run_summary(
+        facts_by_name, run_id=run_id, n_files=n_files
+    )
     run_dir = Path(run_dir)
     path = run_dir / "RUN_SUMMARY.md"
     path.write_text(md, encoding="utf-8")
-    T.to_csv(run_dir / "RUN_SUMMARY.csv", index=False)
-    if not R.empty:
+    cells.to_csv(run_dir / "RUN_SUMMARY.csv", index=False)
+    if not replicates.empty:
         # The REPORTED number for each material — mean, SD and n across its
         # replicates. Separate from RUN_SUMMARY.csv, which is per cell, so
         # that nobody has to re-derive a group statistic from the cells and
         # get ddof wrong.
-        R.to_csv(run_dir / "REPLICATE_SUMMARY.csv", index=False)
+        replicates.to_csv(run_dir / "REPLICATE_SUMMARY.csv", index=False)
     return str(path)

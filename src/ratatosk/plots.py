@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import re
 from contextlib import suppress
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
@@ -101,19 +102,34 @@ __all__ = [
 # =============================================================================
 # FIGURE GEOMETRY — Cell 3's globals, as module state
 # =============================================================================
-# 6.73 in is the RSC double-column width. The ported functions read these as
-# globals, exactly as they did in the notebook.
-figure_width_inches = 6.73
-figure_height_inches = 5.0
+# 6.73 in is the RSC double-column width. The figures of `cycling` read it too.
+@dataclass
+class FigureSize:
+    """
+    Width and height that the figures start from.
+
+    Attributes
+    ----------
+    width : float
+        Width in inches.
+    height : float
+        Height in inches.
+    """
+
+    width: float = 6.73
+    height: float = 5.0
+
+
+# One shared object, so that `set_figure_size` reaches a module that imported it.
+FIGURE_SIZE = FigureSize()
 
 
 def set_figure_size(width_inches=None, height_inches=None):
     """Set the figure geometry every plot in this module inherits."""
-    global figure_width_inches, figure_height_inches
     if width_inches is not None:
-        figure_width_inches = float(width_inches)
+        FIGURE_SIZE.width = float(width_inches)
     if height_inches is not None:
-        figure_height_inches = float(height_inches)
+        FIGURE_SIZE.height = float(height_inches)
 
 
 # =============================================================================
@@ -513,7 +529,7 @@ def plot_dqdv_all_cycles(
             print(f"  WARNING: No complete cycles for {name}")
             continue
 
-        fig, ax = plt.subplots(figsize=(figure_width_inches, figure_height_inches))
+        fig, ax = plt.subplots(figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height))
 
         cmap = plt.get_cmap(colour_palette)
         norm = Normalize(vmin=min(plot_cycles), vmax=max(plot_cycles))
@@ -646,7 +662,7 @@ def plot_dqdv_key_cycles_combined(
             print(f"  WARNING: No key cycles found for {name}")
             continue
 
-        fig, ax = plt.subplots(figsize=(figure_width_inches, figure_height_inches))
+        fig, ax = plt.subplots(figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height))
 
         cmap = plt.get_cmap(colour_palette)
         norm = Normalize(vmin=min(key_cycles), vmax=max(key_cycles))
@@ -777,7 +793,7 @@ def plot_dqdv_key_cycles_split(
         fig, (ax_charge, ax_discharge) = plt.subplots(
             1,
             2,
-            figsize=(figure_width_inches, figure_height_inches * 0.75),
+            figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height * 0.75),
             sharey=False,
         )
         fig.suptitle(f"{composition}", fontsize=14, fontweight=FIGURE_TITLE_WEIGHT)
@@ -915,7 +931,7 @@ def plot_dqdv_waterfall(
 
         # --- Figure height, bounded --------------------------------
         wanted_h = n_cycles * WATERFALL_HEIGHT_PER_CYCLE_IN
-        _lo = min(max(WATERFALL_MIN_HEIGHT_IN, figure_height_inches), max_height_in)
+        _lo = min(max(WATERFALL_MIN_HEIGHT_IN, FIGURE_SIZE.height), max_height_in)
         fig_h = float(np.clip(wanted_h, _lo, max_height_in))
         if wanted_h > max_height_in and n_cycles > WATERFALL_DENSE_NOTE_ABOVE:
             print(
@@ -925,7 +941,7 @@ def plot_dqdv_waterfall(
                 f"heatmap for a compact overview."
             )
 
-        fig, ax = plt.subplots(figsize=(figure_width_inches, fig_h))
+        fig, ax = plt.subplots(figsize=(FIGURE_SIZE.width, fig_h))
 
         cmap = plt.colormaps["viridis_r"]
         norm = Normalize(vmin=min(cycles_to_plot), vmax=max(cycles_to_plot))
@@ -1151,7 +1167,7 @@ def plot_dqdv_heatmap(
             _row[(v_centres < _v.min()) | (v_centres > _v.max())] = np.nan
             heatmap_data[i, :] = _row
 
-        fig, ax = plt.subplots(figsize=(figure_width_inches, figure_height_inches))
+        fig, ax = plt.subplots(figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height))
 
         plot_data = np.abs(heatmap_data) if step == "Discharge" else heatmap_data
         # An all-NaN panel is possible now that unvisited voltages are NaN
@@ -1329,7 +1345,7 @@ def plot_preprocessing_qc(
 
         # Two side-by-side panels: full journal width, shorter height
         fig, (ax_c, ax_d) = plt.subplots(
-            1, 2, figsize=(figure_width_inches, figure_height_inches * 0.75)
+            1, 2, figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height * 0.75)
         )
         fig.suptitle(f"{composition} — Cycle {cycle} preprocessing QC", fontsize=13)
 
@@ -2246,7 +2262,7 @@ def plot_delta_v(
         pair_labels = sorted(dv_df["pair_label"].unique())
         colours = categorical_colours(len(pair_labels))
 
-        fig, ax = plt.subplots(figsize=(figure_width_inches, figure_height_inches))
+        fig, ax = plt.subplots(figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height))
 
         _n_clipped = 0
         for i, label in enumerate(pair_labels):
@@ -2379,7 +2395,7 @@ def plot_capacity_attribution(
             fig, (ax1, ax2) = plt.subplots(
                 2,
                 1,
-                figsize=(figure_width_inches, figure_height_inches * 1.5),
+                figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height * 1.5),
                 sharex=True,
             )
             fig.suptitle(

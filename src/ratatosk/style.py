@@ -116,24 +116,31 @@ class _Palette:
     Looked up on each use rather than chosen once, so there is only ever one
     palette object. A module that does `from .style import _S` holds that same
     object, and `set_colour` reaches it.
+
+    Parameters
+    ----------
+    colour : bool
+        Whether colour is on to begin with.
     """
+
+    def __init__(self, colour):
+        """Remember whether colour is on."""
+        self.colour = colour
 
     def __getattr__(self, name):
         code = getattr(Style, name)
-        return code if _COLOUR else ""
+        return code if self.colour else ""
 
 
-_COLOUR = supports_colour()
-S = _Palette()
+S = _Palette(supports_colour())
 # 1.8.7's name, kept so the parameter review reads unchanged.
 _S = S
 
 
 def set_colour(on):
     """Force colour on or off for the rest of the run."""
-    global _COLOUR
-    _COLOUR = bool(on)
-    return _COLOUR
+    S.colour = bool(on)
+    return S.colour
 
 
 # ---------------------------------------------------------------------------
