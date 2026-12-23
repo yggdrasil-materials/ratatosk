@@ -2,6 +2,7 @@
 
 # pylint: disable=protected-access
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
@@ -16,6 +17,18 @@ def test_set_figure_size(monkeypatch: pytest.MonkeyPatch) -> None:
     plots.set_figure_size(height_inches=3)
     assert pytest.approx(6.73) == plots.FIGURE_SIZE.width
     assert pytest.approx(3.0) == plots.FIGURE_SIZE.height
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_finish_figure(interactive: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A figure is shown only in an interactive session, and is closed in either."""
+    shown = []
+    monkeypatch.setattr(plt, "isinteractive", lambda: interactive)
+    monkeypatch.setattr(plt, "show", lambda: shown.append(plt.get_fignums()))
+    figure = plt.figure()
+    plots.finish_figure(figure)
+    assert shown == ([[figure.number]] if interactive else [])
+    assert not plt.fignum_exists(figure.number)
 
 
 def test_height_on_curve() -> None:

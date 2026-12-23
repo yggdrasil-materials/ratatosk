@@ -1101,8 +1101,7 @@ def voltage_profiles(
         logger.info(section("  Suggested caption"))
         logger.info(bullet(caption, indent=2, label_width=2))
 
-        plt.show()
-        plt.close(fig)
+        _plots.finish_figure(fig)
 
     logger.info(rule())
 
@@ -2305,8 +2304,7 @@ def voltage_profiles_key(
         logger.info(section("  Suggested caption"))
         logger.info(bullet(caption, indent=2, label_width=2))
 
-        plt.show()
-        plt.close(fig)
+        _plots.finish_figure(fig)
 
         # --- Print which cycles were plotted ---
         logger.info(
@@ -2587,8 +2585,7 @@ def cycle_life(
         logger.info(section("  Suggested caption"))
         logger.info(bullet(caption, indent=2, label_width=2))
 
-        plt.show()
-        plt.close(fig)
+        _plots.finish_figure(fig)
 
         # --- Print summary ---
         if not ce_df.empty:
@@ -2863,9 +2860,7 @@ def comparative_capacity(
         fig.savefig(filepath, dpi=300, bbox_inches="tight")
         saved(filepath)
 
-    plt.show()
-
-    plt.close(fig)
+    _plots.finish_figure(fig)
 
     if len(electrochemical_data) > 1:
         loadings = {}
@@ -3187,9 +3182,7 @@ def capacity_retention(
         fig.savefig(filepath, dpi=300, bbox_inches="tight")
         saved(filepath)
 
-    plt.show()
-
-    plt.close(fig)
+    _plots.finish_figure(fig)
 
     logger.info(rule())
 
@@ -3432,8 +3425,7 @@ def fade_rate(
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
 
-        plt.show()
-        plt.close(fig)
+        _plots.finish_figure(fig)
 
         # =================================================================
         # PLOT 2: PER-CYCLE CAPACITY CHANGE
@@ -3493,8 +3485,7 @@ def fade_rate(
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
 
-        plt.show()
-        plt.close(fig)
+        _plots.finish_figure(fig)
 
         # =================================================================
         # PLOT 3: PER-ROLLING_WINDOW FADE (conditional)
@@ -3568,7 +3559,7 @@ def fade_rate(
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
 
-                plt.show()
+                _plots.finish_figure(fig)
             else:
                 plt.close(fig)
         else:
@@ -3956,8 +3947,7 @@ def power_and_energy(
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
-                plt.show()
-                plt.close(fig)
+                _plots.finish_figure(fig)
 
             if plot_per_electrode_mass:
                 fig, ax = plt.subplots(
@@ -3996,8 +3986,7 @@ def power_and_energy(
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
-                plt.show()
-                plt.close(fig)
+                _plots.finish_figure(fig)
 
             if plot_per_area:
                 fig, ax = plt.subplots(
@@ -4032,8 +4021,7 @@ def power_and_energy(
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
-                plt.show()
-                plt.close(fig)
+                _plots.finish_figure(fig)
 
             # --- Power density vs cycle ---
             power_col_map = {
@@ -4100,8 +4088,7 @@ def power_and_energy(
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
-                plt.show()
-                plt.close(fig)
+                _plots.finish_figure(fig)
 
             # --- Ragone plot ---
             if plot_ragone:
@@ -4199,8 +4186,7 @@ def power_and_energy(
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
-                plt.show()
-                plt.close(fig)
+                _plots.finish_figure(fig)
 
             # --- Areal capacity vs cycle (v1.7.2) ---
             if plot_areal_capacity:
@@ -4354,8 +4340,7 @@ def power_and_energy(
                         )
                         fig.savefig(fpath, dpi=300, bbox_inches="tight")
                         saved(fpath)
-                    plt.show()
-                    plt.close(fig)
+                    _plots.finish_figure(fig)
 
                     # Print areal capacity summary
                     logger.info("  Areal capacity summary (cycle 2):")
@@ -4724,8 +4709,7 @@ def average_discharge_voltage(
             fig.savefig(filepath, dpi=300, bbox_inches="tight")
             saved(filepath)
 
-        plt.show()
-        plt.close(fig)
+        _plots.finish_figure(fig)
 
         # Export
         if save_location:
@@ -5190,8 +5174,7 @@ def energy_efficiency(
                 fig.savefig(filepath, dpi=300, bbox_inches="tight")
                 saved(filepath)
 
-            plt.show()
-            plt.close(fig)
+            _plots.finish_figure(fig)
 
         # --- Comparative plot (if multiple datasets) ---
         if len(all_ee_data) > 1:
@@ -5286,8 +5269,7 @@ def energy_efficiency(
                 fig.savefig(filepath, dpi=300, bbox_inches="tight")
                 saved(filepath)
 
-            plt.show()
-            plt.close(fig)
+            _plots.finish_figure(fig)
 
         # --- Export ---
         if save_location:
@@ -6396,8 +6378,7 @@ def rate_capability(
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
 
-        plt.show()
-        plt.close(fig)
+        _plots.finish_figure(fig)
 
         # =================================================================
         # PLOT 2: Capacity vs cycle with rate annotations
@@ -6464,7 +6445,7 @@ def rate_capability(
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
 
-        plt.show()
+        _plots.finish_figure(fig)
 
         # --- Export ---
         if save_location:

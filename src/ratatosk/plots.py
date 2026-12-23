@@ -62,6 +62,7 @@ import re
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import matplotlib.patheffects as path_effects
 import matplotlib.pyplot as plt
@@ -82,12 +83,16 @@ from .style import (
     section,
 )
 
+if TYPE_CHECKING:
+    from matplotlib.figure import Figure
+
 __all__ = [
     "as_detected_peaks",
     "as_fit_results",
     "as_processed_dqdv",
     "as_tracked",
     "as_user_parameters",
+    "finish_figure",
     "plot_capacity_attribution",
     "plot_delta_v",
     "plot_detected_peaks",
@@ -126,6 +131,24 @@ class FigureSize:
 
 # One shared object, so that `set_figure_size` reaches a module that imported it.
 FIGURE_SIZE = FigureSize()
+
+
+def finish_figure(fig: Figure) -> None:
+    """
+    Show a figure if somebody is there to see it, then close it.
+
+    Every figure ends here. In a notebook, where matplotlib is interactive, it is displayed. In a script or a worker
+    process it is not: a window would hold up the run until it was closed, and without a display there is nothing to
+    open one on.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        The figure, which has been saved already if it was to be.
+    """
+    if plt.isinteractive():
+        plt.show()
+    plt.close(fig)
 
 
 def set_figure_size(width_inches=None, height_inches=None):
@@ -786,8 +809,7 @@ def plot_dqdv_all_cycles(
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
 
-        plt.show()
-        plt.close(fig)
+        finish_figure(fig)
 
 
 def plot_dqdv_key_cycles_combined(
@@ -931,8 +953,7 @@ def plot_dqdv_key_cycles_combined(
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
 
-        plt.show()
-        plt.close(fig)
+        finish_figure(fig)
 
 
 def plot_dqdv_key_cycles_split(
@@ -1039,8 +1060,7 @@ def plot_dqdv_key_cycles_split(
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
 
-        plt.show()
-        plt.close(fig)
+        finish_figure(fig)
 
 
 def plot_dqdv_waterfall(
@@ -1282,8 +1302,7 @@ def plot_dqdv_waterfall(
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
 
-        plt.show()
-        plt.close(fig)
+        finish_figure(fig)
 
 
 def plot_dqdv_heatmap(
@@ -1544,8 +1563,7 @@ def plot_dqdv_heatmap(
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
 
-        plt.show()
-        plt.close(fig)
+        finish_figure(fig)
 
 
 def plot_preprocessing_qc(
@@ -1630,8 +1648,7 @@ def plot_preprocessing_qc(
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
-        plt.show()
-        plt.close(fig)
+        finish_figure(fig)
 
 
 def _height_on_curve(voltage, dqdv, peaks):
@@ -1878,8 +1895,7 @@ def plot_detected_peaks(
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
-        plt.show()
-        plt.close(fig)
+        finish_figure(fig)
 
         # A shoulder is not a local maximum, so `find_peaks` never measured a
         # prominence or a width for it: `detect.py` fills the prominence with
@@ -2305,8 +2321,7 @@ def plot_fit_quality(
             f"{name}_fitted_parameters.csv."
         )
 
-        plt.show()
-        plt.close(fig)
+        finish_figure(fig)
 
 
 # --- is a peak AREA a capacity on this dataset? ----------------------------
@@ -2644,8 +2659,7 @@ def plot_tracked_trends(tracked, user_parameters, save_location=None, file_forma
                     else ""
                 )
             )
-            plt.show()
-            plt.close(fig)
+            finish_figure(fig)
 
 
 def _build_ref_voltage_lookup(tracked_peaks, name):
@@ -2794,8 +2808,7 @@ def plot_delta_v(
                 else ""
             )
         )
-        plt.show()
-        plt.close(fig)
+        finish_figure(fig)
 
 
 def plot_capacity_attribution(
@@ -3027,8 +3040,7 @@ def plot_capacity_attribution(
                     "dataset" + (f" — {_cap_why}" if _cap_why else "") + "."
                 )
             )
-            plt.show()
-            plt.close(fig)
+            finish_figure(fig)
 
 
 # =============================================================================
