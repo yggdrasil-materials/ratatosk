@@ -1,8 +1,10 @@
 """
-Does the answer mean anything?
+Measure whether a decomposition means anything: integral fidelity, closure, resolvability and mechanism.
 
-Two orthogonal measurements, kept separate on purpose
------------------------------------------------------
+Notes
+-----
+TWO ORTHOGONAL MEASUREMENTS, KEPT SEPARATE ON PURPOSE.
+
     integral fidelity  =  integral(dQ/dV) dV  /  capacity from the counter
                           "does the derivative account for the charge?"
 
@@ -13,8 +15,7 @@ Using the counter capacity as closure's denominator would hide a Module 1
 failure inside a Module 4 number. They validate different stages and must be
 read separately.
 
-Why closure is reported as an INTERVAL
---------------------------------------
+WHY CLOSURE IS REPORTED AS AN INTERVAL.
 A pseudo-Voigt of sigma ~ 100 mV and a cubic across a 1.4 V window are nearly
 the same function. Where that is true, the split between "peak" and
 "background" is not determined by the data, and any single closure value is an
@@ -40,13 +41,23 @@ envelope. That reading is consistent with operando XRD for the layered and
 spinel systems it was measured on — see the project notes.
 """
 
+# pylint: disable=too-many-lines
+
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any, NotRequired, SupportsFloat, TypedDict
+
 import numpy as np
+from loguru import logger
 
 from .compat import trapezoid
-from .fitting import FitSpec, fit_half_cycle, fit_many
+from .fitting import FitJob, FitResult, FitSpec, fit_half_cycle, fit_many
 from .style import bullet, entry, section, verdict
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping, Sequence
+
+    import numpy.typing as npt
 
 __all__ = [
     "CLOSURE_SAMPLE_DEFAULT",
@@ -66,6 +77,10 @@ __all__ = [
     "RESOLVABILITY_UNRESOLVED",
     "RESOLVED_CLOSURE_FLOOR",
     "UNATTRIBUTED_QUALIFIED_ABOVE",
+    "ClosureInterval",
+    "MechanismModel",
+    "Reconstruction",
+    "Resolvability",
     "assess_closure",
     "assess_resolvability",
     "classify_mechanism",
@@ -230,32 +245,45 @@ RECONSTRUCTION_RMSE_WINDOW_FRACTION = 0.05
 # ---------------------------------------------------------------------------
 
 
-def integral_fidelity(voltage, dqdv, measured_capacity):
+def integral_fidelity(
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    measured_capacity: SupportsFloat | str | None,
+) -> float:
     """
-    integral(|dQ/dV|) dV over the half-cycle, divided by the capacity the
-    cycler counted.
+    Measure how much of the charge the cycler counted the dQ/dV curve accounts for.
 
-    A closed physical constraint, not a heuristic: fabricated area shows up as
-    an excess, lost features as a deficit. On healthy half-cycles this sits at
-    0.998-1.002. The 4.199 V constant-voltage artefact would have failed it on
+    A closed physical constraint, not a heuristic: fabricated area shows up as an excess, lost features as a deficit.
+    On healthy half-cycles this sits at 0.998-1.002. The 4.199 V constant-voltage artefact would have failed it on
     sight.
 
-    Returns nan rather than raising when the capacity is unknown, because a
-    missing counter column is a reason to say nothing, not to stop.
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The voltage grid, in volts.
+    dqdv : npt.ArrayLike
+        The dQ/dV on that grid; its magnitude is integrated.
+    measured_capacity : SupportsFloat | str | None
+        The capacity the cycler counted, in the same charge units; anything that is not a positive number is unknown.
+
+    Returns
+    -------
+    float
+        The integral of |dQ/dV| dV over the capacity; NaN rather than an exception when the capacity is unknown, because a
+        missing counter column is a reason to say nothing, not to stop, and NaN for fewer than two points.
     """
     v = np.asarray(voltage, float)
     y = np.abs(np.asarray(dqdv, float))
-    # The docstring promises nan rather than an exception when the capacity
-    # is unknown, and `None` is exactly how "unknown" arrives — np.isfinite
-    # raises on it, so it has to be coerced first.
+    # `None` is exactly how "unknown" arrives, and np.isfinite raises on it, so it is caught first.
+    if measured_capacity is None:
+        return float("nan")
     try:
         cap = float(measured_capacity)
     except TypeError, ValueError:
         return float("nan")
     if v.size < 2 or not np.isfinite(cap) or cap <= 0:
         return float("nan")
-    measured_capacity = cap
-    return float(trapezoid(y, v) / measured_capacity)
+    return float(trapezoid(y, v) / cap)
 
 
 # ---------------------------------------------------------------------------
@@ -263,42 +291,80 @@ def integral_fidelity(voltage, dqdv, measured_capacity):
 # ---------------------------------------------------------------------------
 
 
-def voltage_reconstruction(voltage, dqdv, q_measured, v_measured):
+class Reconstruction(TypedDict):
     """
-    The objective test of a dQ/dV curve: can it give the voltage curve back?
+    How well a dQ/dV curve gives its voltage curve back. A perfect reconstruction is ``ape_pct = 0`` and ``rmse_V = 0``.
 
-    A derivative is reversible, so the cumulative integral of dQ/dV plotted
-    against V should reproduce the (Q, V) curve it came from. Many
-    combinations of smoothing and binning produce a dQ/dV that LOOKS right;
-    far fewer reconstruct the voltage. That is the criterion Flores and Clark
-    (J. Electrochem. Soc. 173, 120520, 2026) propose for choosing between IC
-    computation methods, and it is the one used here to choose Ratatosk's
-    default.
+    Attributes
+    ----------
+    ape_pct : float
+        Absolute percentage error in the maximum reconstructed capacity: `integral_fidelity` expressed as an error, the
+        capacity half of the test.
+    rmse_V : float
+        Root-mean-square difference between the original voltage curve and the reconstructed one, over the capacity
+        interval they share, in volts: the half `integral_fidelity` cannot see — a curve can recover the right TOTAL
+        charge and still put it at the wrong voltages.
+    q_reconstructed : float
+        The capacity the curve integrates to.
+    q_measured : float
+        The span of the measured capacity over the curve's voltage range.
+    n : int
+        Points the voltage difference was taken over.
+    """
 
-    Returns `{"ape_pct", "rmse_V", "q_reconstructed", "n"}`:
+    ape_pct: float
+    rmse_V: float  # pylint: disable=invalid-name
+    q_reconstructed: float
+    q_measured: float
+    n: int
 
-      ape_pct   absolute percentage error in the maximum reconstructed
-                capacity. This is `integral_fidelity` expressed as an error:
-                the capacity half of the test.
-      rmse_V    root-mean-square difference between the original voltage
-                curve and the reconstructed one, over the capacity interval
-                they share. This is the half `integral_fidelity` cannot see —
-                a curve can recover the right TOTAL charge and still put it
-                at the wrong voltages.
 
-    A perfect reconstruction is ape_pct = 0 and rmse_V = 0.
+def voltage_reconstruction(
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    q_measured: npt.ArrayLike,
+    v_measured: npt.ArrayLike,
+) -> Reconstruction:
+    """
+    Apply the objective test of a dQ/dV curve: whether it gives the voltage curve back.
+
+    A derivative is reversible, so the cumulative integral of dQ/dV plotted against V should reproduce the (Q, V) curve
+    it came from. Many combinations of smoothing and binning produce a dQ/dV that LOOKS right; far fewer reconstruct
+    the voltage. That is the criterion Flores and Clark (J. Electrochem. Soc. 173, 120520, 2026) propose for choosing
+    between IC computation methods, and it is the one used here to choose Ratatosk's default.
+
+    The comparison is over the voltage range the curve describes, not the whole half-cycle: a curve trimmed to a
+    common window legitimately says nothing about charge passed outside it. A falling half-cycle accumulates capacity
+    as voltage drops, so its capacity axis is flipped before the two curves are compared.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The voltage grid of the curve, in volts.
+    dqdv : npt.ArrayLike
+        The dQ/dV on that grid; its magnitude is integrated.
+    q_measured : npt.ArrayLike
+        The measured capacity of the half-cycle's records.
+    v_measured : npt.ArrayLike
+        The measured voltage of the same records, in volts.
+
+    Returns
+    -------
+    Reconstruction
+        The capacity error, the voltage error and what they were measured from; NaN errors and ``n = 0`` for fewer
+        than three finite points on either side.
     """
     v = np.asarray(voltage, float)
     y = np.abs(np.asarray(dqdv, float))
     qm = np.asarray(q_measured, float)
     vm = np.asarray(v_measured, float)
-    out = dict(
-        ape_pct=float("nan"),
-        rmse_V=float("nan"),
-        q_reconstructed=float("nan"),
-        q_measured=float("nan"),
-        n=0,
-    )
+    out: Reconstruction = {
+        "ape_pct": float("nan"),
+        "rmse_V": float("nan"),
+        "q_reconstructed": float("nan"),
+        "q_measured": float("nan"),
+        "n": 0,
+    }
     ok = np.isfinite(v) & np.isfinite(y)
     v, y = v[ok], y[ok]
     okm = np.isfinite(qm) & np.isfinite(vm)
@@ -358,37 +424,134 @@ def voltage_reconstruction(voltage, dqdv, q_measured, v_measured):
     return out
 
 
-def closure(fit_result) -> float:
-    """Component area over curve area, from a result `fitting` already made."""
+def closure(fit_result: Mapping[str, Any]) -> float:
+    """
+    Read a fit's closure: its component area over its curve area.
+
+    Parameters
+    ----------
+    fit_result : Mapping[str, Any]
+        A result ``fitting`` already made, with ``component_area_sum`` and ``curve_area``.
+
+    Returns
+    -------
+    float
+        The closure; NaN without a positive curve area.
+    """
     curve = fit_result.get("curve_area", float("nan"))
     if not np.isfinite(curve) or curve <= 0:
         return float("nan")
     return float(fit_result.get("component_area_sum", np.nan) / curve)
 
 
-def degrees_for(spec, degrees=DEFAULT_DEGREES):
+def degrees_for(
+    spec: FitSpec, degrees: Sequence[int] = DEFAULT_DEGREES
+) -> tuple[int | None, ...]:
     """
-    Which baseline degrees to refit at. `(None,)` when the model has no
-    baseline, because there is then nothing arbitrary to sweep.
+    Choose the baseline degrees to refit at.
+
+    Parameters
+    ----------
+    spec : FitSpec
+        The half-cycle's specification.
+    degrees : Sequence[int]
+        The degrees to sweep where there is a baseline.
+
+    Returns
+    -------
+    tuple[int | None, ...]
+        ``degrees``; ``(None,)`` when the model has no baseline, because there is then nothing arbitrary to sweep.
     """
     if getattr(spec, "baseline_degree", None) is None:
         return (None,)
     return tuple(degrees)
 
 
-def closure_interval(
-    voltage, dqdv, spec: FitSpec, *, degrees=DEFAULT_DEGREES, key=None
-):
+class ClosureInterval(TypedDict, total=False):
     """
-    Refit the same data at several baseline degrees; report the spread.
+    The closure of one half-cycle across baseline degrees.
 
-    Returns a dict with `lo`, `hi`, `width`, `by_degree` and `r_squared_by
-    _degree`. No verdict — see the module docstring.
+    Attributes
+    ----------
+    key : object
+        The half-cycle.
+    lo : float
+        The lowest closure; NaN if no fit was usable.
+    hi : float
+        The highest closure; NaN if no fit was usable.
+    width : float
+        ``hi - lo``: where it is wide the split between peaks and background is not decided by the data.
+    by_degree : dict[int | None, float]
+        The closure at each baseline degree (None for no baseline).
+    r_squared_by_degree : dict[int | None, float]
+        R2 at each degree.
+    unattributed : float
+        The median share of the curve the model could not name, across the usable fits.
+    swept : bool
+        Whether more than one degree was fitted.
+    n_degrees : int
+        Degrees with a usable closure.
+    n_at_sigma_max : int
+        Components that ended at the width ceiling, summed over the usable fits (`assess_closure` only).
+    n_components : int
+        Components, summed over the usable fits (`assess_closure` only).
+    n_degrees_collapsed : int
+        Fits that returned but fell below ``CLOSURE_DEGREE_MIN_R2`` (`assess_closure` only).
+    """
+
+    key: object
+    lo: float
+    hi: float
+    width: float
+    by_degree: dict[int | None, float]
+    r_squared_by_degree: dict[int | None, float]
+    unattributed: float
+    swept: bool
+    n_degrees: int
+    n_at_sigma_max: int
+    n_components: int
+    n_degrees_collapsed: int
+
+
+def closure_interval(
+    voltage: npt.ArrayLike,
+    dqdv: npt.ArrayLike,
+    spec: FitSpec,
+    *,
+    degrees: Sequence[int] = DEFAULT_DEGREES,
+    key: object = None,
+) -> ClosureInterval:
+    """
+    Refit the same data at several baseline degrees and report the spread of closure, with no verdict.
+
+    See the module docstring for why the closure is an interval. A model with no baseline has nothing to sweep and is
+    fitted once.
+
+    Parameters
+    ----------
+    voltage : npt.ArrayLike
+        The voltage grid, in volts.
+    dqdv : npt.ArrayLike
+        The dQ/dV on that grid.
+    spec : FitSpec
+        The half-cycle's specification; its baseline degree is replaced by each in turn, and its tolerance by
+        ``CLOSURE_TOLERANCE``.
+    degrees : Sequence[int]
+        The degrees to sweep.
+    key : object
+        The half-cycle, carried into the result.
+
+    Returns
+    -------
+    ClosureInterval
+        The interval, the closure and R2 at each degree, and the median unattributed share.
     """
     # No background, nothing to sweep. See UNATTRIBUTED_QUALIFIED_ABOVE.
-    degrees = degrees_for(spec, degrees)
-    vals, r2s, unatt = {}, {}, {}
-    for deg in degrees:
+    swept = degrees_for(spec, degrees)
+    vals: dict[int | None, float] = {}
+    r2s: dict[int | None, float] = {}
+    unatt: dict[int | None, float] = {}
+    for deg in swept:
         res = fit_half_cycle(
             voltage,
             dqdv,
@@ -407,17 +570,17 @@ def closure_interval(
     lo = float(min(finite)) if finite else float("nan")
     hi = float(max(finite)) if finite else float("nan")
     _u = [x for x in unatt.values() if np.isfinite(x)]
-    return dict(
-        key=key,
-        lo=lo,
-        hi=hi,
-        width=(hi - lo) if finite else float("nan"),
-        by_degree=vals,
-        r_squared_by_degree=r2s,
-        unattributed=(float(np.median(_u)) if _u else float("nan")),
-        swept=len(degrees) > 1,
-        n_degrees=len(finite),
-    )
+    return {
+        "key": key,
+        "lo": lo,
+        "hi": hi,
+        "width": (hi - lo) if finite else float("nan"),
+        "by_degree": vals,
+        "r_squared_by_degree": r2s,
+        "unattributed": (float(np.median(_u)) if _u else float("nan")),
+        "swept": len(swept) > 1,
+        "n_degrees": len(finite),
+    }
 
 
 # How many half-cycles the closure interval is measured on by default.
@@ -435,31 +598,86 @@ def closure_interval(
 CLOSURE_SAMPLE_DEFAULT = 40
 
 
-def sample_half_cycles(keys, n=CLOSURE_SAMPLE_DEFAULT):
+def sample_half_cycles[K](
+    keys: Iterable[K], n: int = CLOSURE_SAMPLE_DEFAULT
+) -> list[K]:
     """
-    Choose a spread of half-cycles for the interval measurement.
+    Choose an even spread of half-cycles for the interval measurement.
 
-    Stability is a property of the data's shape and is consistent within a
-    dataset and step — measured spreads of 0.35/0.40 (NMC111), 0.05/0.09 (P3),
-    0.00/0.01 (LTO) on pairs of cycles far apart. So it does not need
-    computing on all four hundred half-cycles; an evenly spaced sample of ten
-    costs three fits each and answers the same question.
+    Stability is a property of the data's shape and is consistent within a dataset and step — measured spreads of
+    0.35/0.40 (NMC111), 0.05/0.09 (P3), 0.00/0.01 (LTO) on pairs of cycles far apart. So it does not need computing on
+    all four hundred half-cycles; an evenly spaced sample answers the same question.
+
+    Parameters
+    ----------
+    keys : Iterable[K]
+        The half-cycles, in order.
+    n : int
+        The most to choose.
+
+    Returns
+    -------
+    list[K]
+        Every key if there are no more than ``n``, else ``n`` evenly spaced ones (fewer where rounding meets), in order.
     """
-    keys = list(keys)
-    if len(keys) <= n:
-        return keys
-    idx = np.linspace(0, len(keys) - 1, n).round().astype(int)
-    return [keys[i] for i in sorted(set(idx.tolist()))]
+    chosen = list(keys)
+    if len(chosen) <= n:
+        return chosen
+    idx = np.linspace(0, len(chosen) - 1, n).round().astype(int)
+    return [chosen[i] for i in sorted(set(idx.tolist()))]
 
 
-def assess_closure(jobs, *, degrees=DEFAULT_DEGREES, n_jobs=None, verbose=True):
+def _usable(result: FitResult) -> bool:
+    """
+    Say whether a closure fit counts: it returned, and its R2 is above ``CLOSURE_DEGREE_MIN_R2``.
+
+    Parameters
+    ----------
+    result : FitResult
+        The fit.
+
+    Returns
+    -------
+    bool
+        Whether its closure is part of the interval.
+    """
+    if not result["success"]:
+        return False
+    r2 = result.get("r_squared", float("nan"))
+    return bool(np.isfinite(r2) and r2 > CLOSURE_DEGREE_MIN_R2)
+
+
+def assess_closure(
+    jobs: Sequence[FitJob],
+    *,
+    degrees: Sequence[int] = DEFAULT_DEGREES,
+    n_jobs: int | None = None,
+    verbose: bool = True,
+) -> list[ClosureInterval]:
     """
     Run `closure_interval` over a sample, in parallel where that pays.
 
-    `jobs` is a list of (voltage, dqdv, spec, key). Every (job, degree) pair is
-    an independent fit, so they are flattened into one batch and handed to
-    `fit_many` — which decides for itself whether a worker pool is worth its
-    start-up cost.
+    Every (job, degree) pair is an independent fit, so they are flattened into one batch and handed to ``fit_many`` —
+    which decides for itself whether a worker pool is worth its start-up cost. Each fit is keyed by the job's POSITION
+    as well as its key, because two jobs sharing a key would otherwise collapse into one. The tolerance travels on the
+    spec, not in a module global, because these fits run in worker processes. A fit whose R2 is at or below
+    ``CLOSURE_DEGREE_MIN_R2`` has collapsed and does not count towards the interval.
+
+    Parameters
+    ----------
+    jobs : Sequence[FitJob]
+        The half-cycles to assess.
+    degrees : Sequence[int]
+        The baseline degrees to sweep where there is a baseline.
+    n_jobs : int | None
+        Workers; see ``fit_many``.
+    verbose : bool
+        Whether ``fit_many`` reports its plan.
+
+    Returns
+    -------
+    list[ClosureInterval]
+        One interval per job, in order, with the components at the width ceiling and the collapsed fits counted.
     """
     if not jobs:
         return []
@@ -485,59 +703,49 @@ def assess_closure(jobs, *, degrees=DEFAULT_DEGREES, n_jobs=None, verbose=True):
     # is how a console becomes a wall of text.
     results = fit_many(flat, n_jobs=n_jobs, verbose=verbose, label="closure")
 
-    grouped = {}
+    grouped: dict[int, dict[int | None, FitResult]] = {}
     for res in results:
         (i, key), deg = res["key"]
         grouped.setdefault(i, {})[deg] = res
 
-    out = []
+    out: list[ClosureInterval] = []
     for i, (_, _, _, key) in enumerate(jobs):
         per = grouped.get(i, {})
         r2s = {d: r["r_squared"] for d, r in per.items()}
 
-        def _usable(d, r):
-            if not r["success"]:
-                return False
-            _r2 = r.get("r_squared", float("nan"))
-            return bool(np.isfinite(_r2) and _r2 > CLOSURE_DEGREE_MIN_R2)
-
-        vals = {
-            d: (closure(r) if _usable(d, r) else float("nan")) for d, r in per.items()
-        }
-        n_collapsed = sum(
-            1 for d, r in per.items() if r["success"] and not _usable(d, r)
-        )
+        vals = {d: (closure(r) if _usable(r) else float("nan")) for d, r in per.items()}
+        n_collapsed = sum(1 for r in per.values() if r["success"] and not _usable(r))
         finite = [x for x in vals.values() if np.isfinite(x)]
         lo = float(min(finite)) if finite else float("nan")
         hi = float(max(finite)) if finite else float("nan")
         _u = [
             float(r.get("unattributed_fraction", np.nan))
-            for d, r in per.items()
-            if _usable(d, r)
+            for r in per.values()
+            if _usable(r)
         ]
         _u = [x for x in _u if np.isfinite(x)]
         _nb = [
             (int(r.get("n_at_sigma_max", 0)), len(r.get("components", [])))
-            for d, r in per.items()
-            if _usable(d, r)
+            for r in per.values()
+            if _usable(r)
         ]
         _n_at = sum(a for a, _ in _nb)
         _n_tot = sum(b for _, b in _nb)
         out.append(
-            dict(
-                key=key,
-                lo=lo,
-                hi=hi,
-                width=(hi - lo) if finite else float("nan"),
-                by_degree=vals,
-                r_squared_by_degree=r2s,
-                n_at_sigma_max=_n_at,
-                n_components=_n_tot,
-                unattributed=(float(np.median(_u)) if _u else float("nan")),
-                swept=len(per) > 1,
-                n_degrees=len(finite),
-                n_degrees_collapsed=n_collapsed,
-            )
+            {
+                "key": key,
+                "lo": lo,
+                "hi": hi,
+                "width": (hi - lo) if finite else float("nan"),
+                "by_degree": vals,
+                "r_squared_by_degree": r2s,
+                "n_at_sigma_max": _n_at,
+                "n_components": _n_tot,
+                "unattributed": (float(np.median(_u)) if _u else float("nan")),
+                "swept": len(per) > 1,
+                "n_degrees": len(finite),
+                "n_degrees_collapsed": n_collapsed,
+            }
         )
     return out
 
@@ -591,39 +799,125 @@ RESOLVABILITY_QUALIFIED = "qualified"
 RESOLVABILITY_UNRESOLVED = "unresolved"
 
 
-def assess_resolvability(
-    jobs,
-    *,
-    shoulder_fraction=None,
-    n_primaries=None,
-    n_components=None,
-    degrees=DEFAULT_DEGREES,
-    verbose=True,
-):
+class MechanismModel(TypedDict):
     """
-    Should this dataset be decomposed into peaks at all?
+    What a mechanism lets the fit contain.
 
-    `jobs` is the reference half-cycle(s) only, in `assess_closure`'s shape:
-    a list of `(voltage, dqdv, spec, key)`. One per step is the intended use.
+    Attributes
+    ----------
+    band_ceiling_span_fraction : float
+        The widest band a component may become, as a fraction of the half-cycle's voltage span; zero permits none.
+    primaries_only : bool
+        Whether the detected shoulders are dropped.
+    """
 
-    Returns a dict with `verdict`, the measured `width`, `closure` and
-    `shoulder_fraction`, and `reason` — a sentence fit to print.
+    band_ceiling_span_fraction: float
+    primaries_only: bool
+
+
+class Resolvability(TypedDict):
+    """
+    The verdict on whether a dataset should be decomposed into peaks at all, and with what model.
+
+    Attributes
+    ----------
+    verdict : str
+        ``RESOLVABILITY_RESOLVED``, ``RESOLVABILITY_QUALIFIED`` or ``RESOLVABILITY_UNRESOLVED``.
+    width : float
+        The widest closure interval across the reference half-cycles.
+    closure : float
+        The median closure.
+    unattributed : float
+        The median share of the charge the model could not name, in magnitude.
+    swept : bool
+        Whether there was a baseline to sweep.
+    at_bound_fraction : float
+        The share of components that ended at the width ceiling.
+    mechanism_escalated_from : str | None
+        The mechanism first called, where components at the ceiling escalated it to MIXED.
+    shoulder_fraction : float | None
+        The share of the detected components that are shoulders.
+    reason : str
+        The verdict, as a sentence fit to print.
+    mechanism : str
+        The mechanism that produced the curve; see `classify_mechanism`.
+    mechanism_reason : str
+        Why, as a sentence.
+    model : MechanismModel
+        What that mechanism lets the fit contain.
+    mechanism_own : NotRequired[str]
+        This dataset's own call, where `reconcile_mechanisms` looked at it with replicates.
+    """
+
+    verdict: str
+    width: float
+    closure: float
+    unattributed: float
+    swept: bool
+    at_bound_fraction: float
+    mechanism_escalated_from: str | None
+    shoulder_fraction: float | None
+    reason: str
+    mechanism: str
+    mechanism_reason: str
+    model: MechanismModel
+    mechanism_own: NotRequired[str]
+
+
+def assess_resolvability(
+    jobs: Sequence[FitJob],
+    *,
+    shoulder_fraction: float | None = None,
+    n_primaries: int | None = None,
+    n_components: int | None = None,
+    degrees: Sequence[int] = DEFAULT_DEGREES,
+    verbose: bool = True,
+) -> Resolvability:
+    """
+    Decide whether this dataset should be decomposed into peaks at all, and with what model.
+
+    The closure interval of the reference half-cycle(s) decides: where there is no baseline, by how much of the
+    charge the model names (``UNATTRIBUTED_QUALIFIED_ABOVE``); with one, by whether the split survives a change of
+    baseline degree (``PARTITION_DETERMINED_BELOW``) and how much of the curve the peaks account for
+    (``RESOLVED_CLOSURE_FLOOR``). The mechanism comes from `classify_mechanism`, and is escalated to MIXED where enough
+    of the reference's components ended at the width ceiling under a mechanism that permits no band
+    (``MECHANISM_AT_BOUND_ESCALATES``).
+
+    Parameters
+    ----------
+    jobs : Sequence[FitJob]
+        The reference half-cycle(s) only, one per step.
+    shoulder_fraction : float | None
+        The share of the reference's detected components that are shoulders.
+    n_primaries : int | None
+        The reference's detected components that are not shoulders.
+    n_components : int | None
+        The reference's detected components per half-cycle.
+    degrees : Sequence[int]
+        The baseline degrees to sweep where there is a baseline.
+    verbose : bool
+        Whether to log the verdict.
+
+    Returns
+    -------
+    Resolvability
+        The verdict and its measurements, the mechanism and its model; UNRESOLVED, solid solution, without jobs.
     """
     if not jobs:
-        return dict(
-            verdict=RESOLVABILITY_UNRESOLVED,
-            width=np.nan,
-            closure=np.nan,
-            shoulder_fraction=shoulder_fraction,
-            unattributed=np.nan,
-            swept=False,
-            at_bound_fraction=np.nan,
-            mechanism_escalated_from=None,
-            reason="no reference half-cycle to assess",
-            mechanism=MECHANISM_SOLID_SOLUTION,
-            mechanism_reason="",
-            model=dict(MECHANISM_MODEL[MECHANISM_SOLID_SOLUTION]),
-        )
+        return {
+            "verdict": RESOLVABILITY_UNRESOLVED,
+            "width": np.nan,
+            "closure": np.nan,
+            "shoulder_fraction": shoulder_fraction,
+            "unattributed": np.nan,
+            "swept": False,
+            "at_bound_fraction": np.nan,
+            "mechanism_escalated_from": None,
+            "reason": "no reference half-cycle to assess",
+            "mechanism": MECHANISM_SOLID_SOLUTION,
+            "mechanism_reason": "",
+            "model": MECHANISM_MODEL[MECHANISM_SOLID_SOLUTION].copy(),
+        }
 
     res = assess_closure(jobs, degrees=degrees, verbose=False)
     widths = np.array([r["width"] for r in res if np.isfinite(r["width"])], float)
@@ -636,14 +930,14 @@ def assess_resolvability(
         float,
     )
     width = float(np.max(widths)) if widths.size else np.nan
-    closure = float(np.median(mids)) if mids.size else np.nan
+    mid = float(np.median(mids)) if mids.size else np.nan
     _un = np.array([r.get("unattributed", np.nan) for r in res], float)
     _un = _un[np.isfinite(_un)]
     unattributed = float(np.median(np.abs(_un))) if _un.size else np.nan
     swept = any(bool(r.get("swept")) for r in res)
 
     if not np.isfinite(width) and not np.isfinite(unattributed):
-        verdict = RESOLVABILITY_UNRESOLVED
+        call = RESOLVABILITY_UNRESOLVED
         reason = (
             "the reference half-cycle could not be fitted, so there is "
             "nothing to decompose"
@@ -654,7 +948,7 @@ def assess_resolvability(
         # remains is how much of the cell's charge the model can name.
         # See UNATTRIBUTED_QUALIFIED_ABOVE.
         if unattributed > UNATTRIBUTED_QUALIFIED_ABOVE:
-            verdict = RESOLVABILITY_QUALIFIED
+            call = RESOLVABILITY_QUALIFIED
             reason = (
                 f"the model names {1 - unattributed:.0%} of the charge "
                 f"in the reference half-cycle and leaves "
@@ -664,7 +958,7 @@ def assess_resolvability(
                 f"areas are shares of what was named"
             )
         else:
-            verdict = RESOLVABILITY_RESOLVED
+            call = RESOLVABILITY_RESOLVED
             reason = (
                 f"with no free background to trade against, the model "
                 f"names {1 - unattributed:.0%} of the charge in the "
@@ -672,7 +966,7 @@ def assess_resolvability(
                 f"({unattributed:+.0%} unattributed)"
             )
     elif width > PARTITION_DETERMINED_BELOW:
-        verdict = RESOLVABILITY_UNRESOLVED
+        call = RESOLVABILITY_UNRESOLVED
         reason = (
             f"on the reference cycle — the best-behaved half-cycle in "
             f"the dataset — the peak/background split moves by {width:.2f} "
@@ -681,19 +975,19 @@ def assess_resolvability(
             f"decided by the data. Fitting every cycle will not make "
             f"that smaller"
         )
-    elif np.isfinite(closure) and closure < RESOLVED_CLOSURE_FLOOR:
-        verdict = RESOLVABILITY_QUALIFIED
+    elif np.isfinite(mid) and mid < RESOLVED_CLOSURE_FLOOR:
+        call = RESOLVABILITY_QUALIFIED
         reason = (
             f"the split is determined (interval {width:.2f}) but the "
-            f"peaks account for {closure:.0%} of the curve: real "
+            f"peaks account for {mid:.0%} of the curve: real "
             f"features on a large genuine background. Areas are "
             f"shares of the peaks, not of the cell"
         )
     else:
-        verdict = RESOLVABILITY_RESOLVED
+        call = RESOLVABILITY_RESOLVED
         reason = (
             f"the split holds across baseline degree (interval "
-            f"{width:.2f}) and the peaks account for {closure:.0%} of "
+            f"{width:.2f}) and the peaks account for {mid:.0%} of "
             f"the curve"
         )
 
@@ -723,38 +1017,53 @@ def assess_resolvability(
             f"a region. Escalated to MIXED so the model may contain the "
             f"component that shape needs. Original call: {_mech_why}"
         )
-    out = dict(
-        verdict=verdict,
-        width=width,
-        closure=closure,
-        unattributed=unattributed,
-        swept=swept,
-        at_bound_fraction=_at_frac,
-        mechanism_escalated_from=_escalated_from,
-        shoulder_fraction=shoulder_fraction,
-        reason=reason,
-        mechanism=_mech,
-        mechanism_reason=_mech_why,
-        model=dict(MECHANISM_MODEL[_mech]),
-    )
+    out: Resolvability = {
+        "verdict": call,
+        "width": width,
+        "closure": mid,
+        "unattributed": unattributed,
+        "swept": swept,
+        "at_bound_fraction": _at_frac,
+        "mechanism_escalated_from": _escalated_from,
+        "shoulder_fraction": shoulder_fraction,
+        "reason": reason,
+        "mechanism": _mech,
+        "mechanism_reason": _mech_why,
+        "model": MECHANISM_MODEL[_mech].copy(),
+    }
     if verbose:
-        print(describe_resolvability(out))
+        logger.info(describe_resolvability(out))
     return out
 
 
-def describe_resolvability(a, indent="  "):
-    """The resolvability verdict, laid out to be read."""
-    L = [indent + section("Are there peaks here to decompose?")]
-    if a.get("shoulder_fraction") is not None and np.isfinite(a["shoulder_fraction"]):
-        L.append(
+def describe_resolvability(a: Resolvability, indent: str = "  ") -> str:
+    """
+    Lay the resolvability verdict out to be read.
+
+    Parameters
+    ----------
+    a : Resolvability
+        The verdict from `assess_resolvability`.
+    indent : str
+        Prefix of the section heading.
+
+    Returns
+    -------
+    str
+        The block: the measurements that are known, the verdict and its reason, and the mechanism and its reason.
+    """
+    lines = [indent + section("Are there peaks here to decompose?")]
+    shoulder_fraction = a.get("shoulder_fraction")
+    if shoulder_fraction is not None and np.isfinite(shoulder_fraction):
+        lines.append(
             entry(
                 "shoulders",
-                f"{a['shoulder_fraction']:.0%}",
+                f"{shoulder_fraction:.0%}",
                 "of the detected components are inflections on a flank, not maxima",
             )
         )
     if a.get("swept") and np.isfinite(a.get("width", np.nan)):
-        L.append(
+        lines.append(
             entry(
                 "closure interval",
                 f"{a['width']:.2f}",
@@ -763,7 +1072,7 @@ def describe_resolvability(a, indent="  "):
             )
         )
     if np.isfinite(a.get("closure", np.nan)):
-        L.append(
+        lines.append(
             entry(
                 "charge named",
                 f"{a['closure']:.2f}",
@@ -771,7 +1080,7 @@ def describe_resolvability(a, indent="  "):
             )
         )
     if np.isfinite(a.get("unattributed", np.nan)):
-        L.append(
+        lines.append(
             entry(
                 "unattributed",
                 f"{a['unattributed']:+.1%}",
@@ -779,7 +1088,7 @@ def describe_resolvability(a, indent="  "):
             )
         )
     if not a.get("swept"):
-        L.append(
+        lines.append(
             bullet(
                 "There is no free background in this model, so there "
                 "is no peak/background split to be undetermined and "
@@ -792,31 +1101,30 @@ def describe_resolvability(a, indent="  "):
         )
     v = a.get("verdict")
     if v == RESOLVABILITY_RESOLVED:
-        L.append(verdict("ok", "RESOLVED — decompose"))
+        lines.append(verdict("ok", "RESOLVED — decompose"))
     elif v == RESOLVABILITY_QUALIFIED:
-        L.append(
+        lines.append(
             verdict(
                 "caution",
                 "QUALIFIED — decompose, and say what the areas are a share OF",
             )
         )
     else:
-        L.append(
+        lines.append(
             verdict(
                 "bad",
                 "UNRESOLVED — this curve has no peak/background split the data decides",
             )
         )
-    L.append(bullet(a.get("reason", "")))
+    lines.append(bullet(a.get("reason", "")))
     if a.get("mechanism"):
         _m = {
             "two_phase": "TWO-PHASE — one transition at a fixed potential",
             "multi_transition": "SERIES OF TRANSITIONS — each one a peak",
             "solid_solution": "SOLID SOLUTION — a continuum, fitted as bands",
-            "mixed": "MIXED — a solid solution with a transition on it: "
-            "bands AND peaks",
+            "mixed": "MIXED — a solid solution with a transition on it: bands AND peaks",
         }.get(a["mechanism"], a["mechanism"])
-        L.append(
+        lines.append(
             entry(
                 "mechanism",
                 a["mechanism"],
@@ -828,24 +1136,19 @@ def describe_resolvability(a, indent="  "):
             )
         )
         if np.isfinite(a.get("at_bound_fraction", np.nan)):
-            L.append(
+            lines.append(
                 entry(
                     "at the width ceiling",
                     f"{a['at_bound_fraction']:.0%}",
-                    "of the reference cycle's components — a peak at "
-                    "its width bound is a band being denied",
+                    "of the reference cycle's components — a peak at its width bound is a band being denied",
                 )
             )
-        L.append(
-            verdict(
-                "ok"
-                if a["mechanism"] in ("two_phase", "multi_transition")
-                else "caution",
-                _m,
-            )
+        level = (
+            "ok" if a["mechanism"] in ("two_phase", "multi_transition") else "caution"
         )
-        L.append(bullet(a.get("mechanism_reason", "")))
-    return "\n".join(L)
+        lines.append(verdict(level, _m))
+        lines.append(bullet(a.get("mechanism_reason", "")))
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -942,14 +1245,16 @@ MECHANISM_MIXED = "mixed"
 # which is the arm that measured best.
 BAND_CEILING_SPAN_FRACTION = 0.6
 
-MECHANISM_MODEL = {
-    MECHANISM_TWO_PHASE: dict(band_ceiling_span_fraction=0.0, primaries_only=False),
-    MECHANISM_MULTI_TRANSITION: dict(
-        band_ceiling_span_fraction=0.0, primaries_only=False
-    ),
-    MECHANISM_SOLID_SOLUTION: dict(
-        band_ceiling_span_fraction=BAND_CEILING_SPAN_FRACTION, primaries_only=True
-    ),
+MECHANISM_MODEL: dict[str, MechanismModel] = {
+    MECHANISM_TWO_PHASE: {"band_ceiling_span_fraction": 0.0, "primaries_only": False},
+    MECHANISM_MULTI_TRANSITION: {
+        "band_ceiling_span_fraction": 0.0,
+        "primaries_only": False,
+    },
+    MECHANISM_SOLID_SOLUTION: {
+        "band_ceiling_span_fraction": BAND_CEILING_SPAN_FRACTION,
+        "primaries_only": True,
+    },
     # MIXED KEEPS ITS SHOULDERS. 1.9.0.56 first shipped this as
     # `primaries_only=True`, copied from `solid_solution`, and it cost a real
     # feature the same day.
@@ -979,23 +1284,49 @@ MECHANISM_MODEL = {
     # The shoulder is detected in 10 of the first 12 discharge half-cycles and
     # was being stripped from every one of them. `mixed` means bands AND
     # peaks; taking the peaks' shoulders away contradicts its own name.
-    MECHANISM_MIXED: dict(
-        band_ceiling_span_fraction=BAND_CEILING_SPAN_FRACTION, primaries_only=False
-    ),
+    MECHANISM_MIXED: {
+        "band_ceiling_span_fraction": BAND_CEILING_SPAN_FRACTION,
+        "primaries_only": False,
+    },
 }
 
 
 def classify_mechanism(
-    shoulder_fraction, closure_interval, *, n_primaries=None, n_components=None
-):
-    """Which redox mechanism is this curve, and therefore which model?
+    shoulder_fraction: float | None,
+    interval: float | None,
+    *,
+    n_primaries: int | None = None,
+    n_components: int | None = None,
+) -> tuple[str, str]:
+    """
+    Decide which redox mechanism produced this curve, and therefore which model fits it.
 
-    Returns `(mechanism, reason)`. Both inputs come from
-    `assess_resolvability`, which measures them on the reference cycle before
-    any full fitting is committed to.
+    THE SHOULDER FRACTION DECIDES THE MECHANISM; THE CLOSURE INTERVAL DECIDES WHETHER THE ANSWER IS QUOTABLE. Below
+    ``MECHANISM_SHOULDER_FRACTION`` the components are resolved peaks: one or two (``MECHANISM_TWO_PHASE_MAX_COMPONENTS``)
+    is a two-phase transition, more a series of transitions. Above it the curve is a solid-solution envelope, MIXED if
+    resolved maxima remain on it. The interval no longer gates the mechanism: NNM cell B has 0% shoulders and was once
+    called a solid solution because its interval came in a whisker over the threshold.
+
+    Parameters
+    ----------
+    shoulder_fraction : float | None
+        The share of the reference's detected components that are shoulders; unknown counts as resolved.
+    interval : float | None
+        The reference's closure interval, quoted in the reason.
+    n_primaries : int | None
+        The reference's components that are not shoulders.
+    n_components : int | None
+        The reference's components per half-cycle.
+
+    Returns
+    -------
+    mechanism : str
+        One of the ``MECHANISM_*`` constants.
+    reason : str
+        Why, as a sentence.
     """
     sf = float(shoulder_fraction) if shoulder_fraction is not None else np.nan
-    ci = float(closure_interval) if closure_interval is not None else np.nan
+    ci = float(interval) if interval is not None else np.nan
 
     # THE SHOULDER FRACTION DECIDES THE MECHANISM; THE CLOSURE INTERVAL
     # DECIDES WHETHER THE ANSWER IS QUOTABLE. Two different questions, and
@@ -1017,15 +1348,19 @@ def classify_mechanism(
         if _few:
             return (
                 MECHANISM_TWO_PHASE,
-                f"one resolved feature ({n_components} component(s)) and "
-                f"no shoulders to speak of ({sf:.0%}): a two-phase "
-                f"transition at a fixed potential",
+                (
+                    f"one resolved feature ({n_components} component(s)) and "
+                    f"no shoulders to speak of ({sf:.0%}): a two-phase "
+                    f"transition at a fixed potential"
+                ),
             )
         return (
             MECHANISM_MULTI_TRANSITION,
-            f"{n_components if n_components is not None else 'several'} "
-            f"resolved features and only {sf:.0%} of them bends on a "
-            f"flank: a series of distinct transitions, each one a peak",
+            (
+                f"{n_components if n_components is not None else 'several'} "
+                f"resolved features and only {sf:.0%} of them bends on a "
+                f"flank: a series of distinct transitions, each one a peak"
+            ),
         )
 
     # Not resolved as a set of peaks. Is there still a transition in there?
@@ -1033,16 +1368,20 @@ def classify_mechanism(
     if _has_peaks:
         return (
             MECHANISM_MIXED,
-            f"{sf:.0%} of the components are bends on a flank and the "
-            f"split moves by {ci:.2f} with the baseline — a solid-solution "
-            f"envelope — but {n_primaries} resolved maxima remain, so a "
-            f"transition sits on top of it. Bands AND peaks",
+            (
+                f"{sf:.0%} of the components are bends on a flank and the "
+                f"split moves by {ci:.2f} with the baseline — a solid-solution "
+                f"envelope — but {n_primaries} resolved maxima remain, so a "
+                f"transition sits on top of it. Bands AND peaks"
+            ),
         )
     return (
         MECHANISM_SOLID_SOLUTION,
-        f"{sf:.0%} of the components are bends on a flank and the split "
-        f"moves by {ci:.2f} with the baseline, with no resolved maximum "
-        f"left: a continuum of site energies, and no peaks to find in it",
+        (
+            f"{sf:.0%} of the components are bends on a flank and the split "
+            f"moves by {ci:.2f} with the baseline, with no resolved maximum "
+            f"left: a continuum of site energies, and no peaks to find in it"
+        ),
     )
 
 
@@ -1076,17 +1415,37 @@ _MECHANISM_RANK = {
 }
 
 
-def reconcile_mechanisms(resolvability, compositions, *, verbose=True):
+def reconcile_mechanisms(
+    resolvability: dict[str, Resolvability],
+    compositions: Mapping[str, str] | None,
+    *,
+    verbose: bool = True,
+) -> dict[str, Resolvability]:
     """
-    One model per MATERIAL, across its replicates. Mutates and returns
-    `resolvability` (name -> assess_resolvability dict).
+    Hold one model per MATERIAL, across its replicates.
 
-    `compositions` maps the same names to a material label. Names whose
-    composition is unknown or unique are left exactly as they were.
+    The most permissive call in a material's group wins (see ``_MECHANISM_RANK``): a replicate that did not resolve a
+    composition window is a detection miss rather than evidence of absence, and two replicates fitted with different
+    models cannot be pooled. Every cell's own call is kept in ``mechanism_own``.
+
+    Parameters
+    ----------
+    resolvability : dict[str, Resolvability]
+        Each dataset's `assess_resolvability` verdict, by name; mutated.
+    compositions : Mapping[str, str] | None
+        A material label for each name; a name whose composition is unknown or unique is its own material and is left
+        exactly as it was.
+    verbose : bool
+        Whether to log the calls that changed.
+
+    Returns
+    -------
+    dict[str, Resolvability]
+        ``resolvability``, reconciled.
     """
-    groups = {}
+    groups: dict[str, list[str]] = {}
     for name, a in (resolvability or {}).items():
-        if not a or not a.get("mechanism"):
+        if not a.get("mechanism"):
             continue
         comp = str((compositions or {}).get(name) or name)
         groups.setdefault(comp, []).append(name)
@@ -1105,7 +1464,7 @@ def reconcile_mechanisms(resolvability, compositions, *, verbose=True):
             if own == best:
                 continue
             a["mechanism"] = best
-            a["model"] = dict(MECHANISM_MODEL[best])
+            a["model"] = MECHANISM_MODEL[best].copy()
             # `mechanism_reconciled_from` used to be set here, holding `own` —
             # the same value `mechanism_own` two lines above already holds,
             # under a second name, read by nothing. The run page answers "was
@@ -1125,39 +1484,43 @@ def reconcile_mechanisms(resolvability, compositions, *, verbose=True):
             changed.append((n, own, best))
 
     if verbose and changed:
-        print(section("  One material, one model"))
+        logger.info(section("  One material, one model"))
         for n, own, best in changed:
-            print(
+            logger.info(
                 entry(str(n)[:28], f"{own} -> {best}", "reconciled across replicates")
             )
     return resolvability
 
 
-def describe_partition(intervals, indent="  "):
+_EN_DASH = "\u2013"
+"""The range dash the reports print, written as an escape so no source line carries an ambiguous character."""
+
+
+def describe_partition(intervals: Sequence[ClosureInterval], indent: str = "  ") -> str:
     """
-    What the closure interval says about this dataset, laid out to be read.
+    Lay out what the closure interval says about this dataset, to be read.
 
-    A titled block with aligned fields and a coloured verdict — see `style`.
-    The reader is looking for one of four things (how wide, how many pass, the
-    verdict, whether anything went wrong) and should land on it without
-    parsing a sentence.
+    A titled block with aligned fields and a coloured verdict — see ``style``. The reader is looking for one of four
+    things (how wide, how many pass, the verdict, whether anything went wrong) and should land on it without parsing a
+    sentence. The verdict is decided by the FRACTION of half-cycles inside ``PARTITION_DETERMINED_BELOW``, the same
+    threshold ``capacity_attribution`` acts on, so the sentence and the decision cannot disagree.
 
-    The verdict is decided by the FRACTION of half-cycles inside
-    `PARTITION_DETERMINED_BELOW`, the same threshold `capacity_attribution`
-    acts on, so the sentence and the decision cannot disagree.
+    Three things this deliberately does not do: read a verdict off the median alone (0.04 and 0.06 are the same
+    measurement within the noise); quote the min and max (one failed fit sends the maximum to 12); or say the areas
+    "may be read as capacities" — whether the curve accounts for the CELL is `integral_fidelity`'s question.
 
-    Three things this deliberately does not do:
+    Parameters
+    ----------
+    intervals : Sequence[ClosureInterval]
+        The closure intervals from `assess_closure`.
+    indent : str
+        Prefix of the section heading.
 
-    * It does not read a verdict off the median alone. A median of 0.04 and
-      one of 0.06 are the same measurement to within the noise on a few
-      hundred half-cycles, and the previous version gave them OPPOSITE
-      verdicts on either side of a hard 0.05.
-    * It does not quote the min and max. One failed fit sends the maximum to
-      12 and makes a dataset whose median is 0.04 look ruined.
-    * It does not say the areas "may be read as capacities". Closure asks
-      whether the fitted peaks account for the CURVE; whether the curve
-      accounts for the CELL is `integral_fidelity`, and on a two-phase
-      material the answer is no.
+    Returns
+    -------
+    str
+        The block: the median range and width, how many are determined, the verdict, and any fits that ran away or
+        never converged.
     """
     widths = np.array(
         [iv["width"] for iv in intervals if np.isfinite(iv["width"])], float
@@ -1166,12 +1529,12 @@ def describe_partition(intervals, indent="  "):
     his = np.array([iv["hi"] for iv in intervals if np.isfinite(iv["hi"])])
     n_fail = sum(1 for iv in intervals if not np.isfinite(iv["width"]))
 
-    L = [indent + section("Closure — do the fitted peaks account for the curve?")]
+    lines = [indent + section("Closure — do the fitted peaks account for the curve?")]
     if widths.size == 0:
-        L.append(verdict("bad", "not measurable"))
+        lines.append(verdict("bad", "not measurable"))
         if n_fail:
-            L.append(bullet(f"{n_fail} half-cycle(s) never converged"))
-        return "\n".join(L)
+            lines.append(bullet(f"{n_fail} half-cycle(s) never converged"))
+        return "\n".join(lines)
 
     runaway = int(
         np.sum(
@@ -1188,16 +1551,18 @@ def describe_partition(intervals, indent="  "):
     n_ok = int(np.sum(widths <= PARTITION_DETERMINED_BELOW))
     frac = n_ok / widths.size
 
-    L.append(
+    lines.append(
         entry(
             "closure range",
-            f"{lo:.2f} – {hi:.2f}",
+            f"{lo:.2f} {_EN_DASH} {hi:.2f}",
             f"median across baseline degrees "
-            f"{DEFAULT_DEGREES[0]}–{DEFAULT_DEGREES[-1]}",
+            f"{DEFAULT_DEGREES[0]}{_EN_DASH}{DEFAULT_DEGREES[-1]}",
         )
     )
-    L.append(entry("interval width", f"{w:.2f}", f"middle half {q1:.2f} – {q3:.2f}"))
-    L.append(
+    lines.append(
+        entry("interval width", f"{w:.2f}", f"middle half {q1:.2f} {_EN_DASH} {q3:.2f}")
+    )
+    lines.append(
         entry(
             "determined",
             f"{n_ok} of {widths.size}",
@@ -1206,7 +1571,7 @@ def describe_partition(intervals, indent="  "):
     )
     n_collapsed = int(sum(int(iv.get("n_degrees_collapsed") or 0) for iv in intervals))
     if n_collapsed:
-        L.append(
+        lines.append(
             entry(
                 "degrees dropped",
                 f"{n_collapsed}",
@@ -1215,36 +1580,38 @@ def describe_partition(intervals, indent="  "):
         )
 
     if frac >= 0.95:
-        L.append(verdict("ok", "DETERMINED — the split holds across baseline degree"))
+        lines.append(
+            verdict("ok", "DETERMINED — the split holds across baseline degree")
+        )
         if n_ok < widths.size:
             # A dataset can sit at exactly 95% and still have a half-cycle
             # withheld. The verdict is where a reader stops, and RUN_SUMMARY
             # then says "1 cycle had their capacity attribution withheld" —
             # which reads as a contradiction unless the tick says it first.
-            L.append(
+            lines.append(
                 bullet(
                     f"{widths.size - n_ok} half-cycle(s) still "
                     f"exceed the threshold and have their capacity "
                     f"share withheld individually."
                 )
             )
-        L.append(
+        lines.append(
             bullet(
                 "Whether these areas are CAPACITIES is a separate "
                 "question; see integral fidelity."
             )
         )
     elif frac >= 0.5:
-        L.append(verdict("caution", "MIXED — holds on most half-cycles, not all"))
-        L.append(
+        lines.append(verdict("caution", "MIXED — holds on most half-cycles, not all"))
+        lines.append(
             bullet(
                 f"The {widths.size - n_ok} that fail are withheld "
                 f"individually, not the whole dataset."
             )
         )
     else:
-        L.append(verdict("bad", "NOT DETERMINED — do not quote attribution"))
-        L.append(
+        lines.append(verdict("bad", "NOT DETERMINED — do not quote attribution"))
+        lines.append(
             bullet(
                 "The split depends on the baseline degree chosen, so "
                 "the areas are an artefact of that choice."
@@ -1252,14 +1619,14 @@ def describe_partition(intervals, indent="  "):
         )
 
     if runaway:
-        L.append(
+        lines.append(
             entry(
                 "failed fits",
                 f"{runaway} of {widths.size}",
                 f"closure > {CLOSURE_RUNAWAY_ABOVE} at some degree",
             )
         )
-        L.append(
+        lines.append(
             bullet(
                 "A component ran away and took several times the "
                 "curve's own area — a failed fit, not a wide "
@@ -1267,49 +1634,70 @@ def describe_partition(intervals, indent="  "):
             )
         )
     if n_fail:
-        L.append(
+        lines.append(
             entry(
                 "no fit",
                 f"{n_fail} of {len(intervals)}",
                 "never converged at any baseline degree",
             )
         )
-    return "\n".join(L)
+    return "\n".join(lines)
 
 
-def describe_fidelity(fidelity, indent="  ", floor=0.80, ceiling=1.20):
+def describe_fidelity(
+    fidelity: Mapping[Any, float] | None,
+    indent: str = "  ",
+    floor: float = 0.80,
+    ceiling: float = 1.20,
+) -> str:
     """
-    The other half of the quality question, laid out the same way.
+    Lay out the other half of the quality question, the same way as `describe_partition`.
 
-    `fidelity` is `{(cycle, step): ratio}` from `integral_fidelity`. Closure
-    asks whether the peaks account for the CURVE; this asks whether the curve
-    accounts for the CELL. They are independent, and a dataset can pass one
-    completely while failing the other — the LTO triplicate scores 0.98–1.00
-    on closure and 0.58–0.68 here.
+    Closure asks whether the peaks account for the CURVE; this asks whether the curve accounts for the CELL. They are
+    independent, and a dataset can pass one completely while failing the other — the LTO triplicate scores 0.98-1.00 on
+    closure and 0.58-0.68 here.
+
+    Parameters
+    ----------
+    fidelity : Mapping[Any, float] | None
+        `integral_fidelity` by half-cycle, keyed by ``(cycle, step)`` (any other key is its own step).
+    indent : str
+        Prefix of the section heading.
+    floor : float
+        A step's median below this means the areas are not capacities.
+    ceiling : float
+        A step's median above this means the curve carries charge the cell never passed.
+
+    Returns
+    -------
+    str
+        The block: the median per step and the verdict.
     """
-    per = {}
+    per: dict[str, list[float]] = {}
     for key, f in (fidelity or {}).items():
         step = key[1] if isinstance(key, tuple) and len(key) > 1 else str(key)
         if np.isfinite(f):
             per.setdefault(str(step), []).append(float(f))
-    L = [indent + section("Integral fidelity — does the curve account for the cell?")]
+    lines = [
+        indent + section("Integral fidelity — does the curve account for the cell?")
+    ]
     if not per:
-        L.append(verdict("caution", "not measurable"))
-        return "\n".join(L)
+        lines.append(verdict("caution", "not measurable"))
+        return "\n".join(lines)
     worst = 1.0
     most = 1.0
     for step in sorted(per):
         med = float(np.median(per[step]))
         worst = min(worst, med)
         most = max(most, med)
-        L.append(
+        lines.append(
             entry(
                 step.lower(), f"{med:.2f}", f"median over {len(per[step])} half-cycles"
             )
         )
     if worst < floor:
-        L.append(verdict("bad", f"AREAS ARE NOT CAPACITIES — below {floor:.2f}"))
-        L.append(
+        lines.append(verdict("bad", f"AREAS ARE NOT CAPACITIES — below {floor:.2f}"))
+        lines.append(
             bullet(
                 f"Only {100 * worst:.0f}% of the delivered charge "
                 f"appears in the dQ/dV curve, so a peak area is a "
@@ -1319,7 +1707,7 @@ def describe_fidelity(fidelity, indent="  ", floor=0.80, ceiling=1.20):
                 f"is the usual reason."
             )
         )
-        L.append(
+        lines.append(
             bullet(
                 "Peak POSITIONS and drift do not use the integral and are unaffected."
             )
@@ -1327,8 +1715,8 @@ def describe_fidelity(fidelity, indent="  ", floor=0.80, ceiling=1.20):
     elif most > ceiling:
         # The other half of the docstring's promise. An excess is charge the
         # cell never passed, and nothing physical produces it.
-        L.append(verdict("bad", f"AREAS ARE NOT CAPACITIES — above {ceiling:.2f}"))
-        L.append(
+        lines.append(verdict("bad", f"AREAS ARE NOT CAPACITIES — above {ceiling:.2f}"))
+        lines.append(
             bullet(
                 f"The dQ/dV curve carries {100 * most:.0f}% of the "
                 f"charge the cycler counted. A curve cannot contain "
@@ -1338,28 +1726,50 @@ def describe_fidelity(fidelity, indent="  ", floor=0.80, ceiling=1.20):
                 f"visited."
             )
         )
-        L.append(
+        lines.append(
             bullet(
                 "Peak POSITIONS and drift do not use the integral and are unaffected."
             )
         )
     else:
-        L.append(verdict("ok", "the curve accounts for the cell's charge"))
-    return "\n".join(L)
+        lines.append(verdict("ok", "the curve accounts for the cell's charge"))
+    return "\n".join(lines)
 
 
 def describe_reconstruction(
-    records, *, method, window, bin_widths=None, empty_fraction=None
-):
+    records: Sequence[Reconstruction],
+    *,
+    method: str,
+    window: tuple[float, float] | None,
+    bin_widths: npt.ArrayLike | None = None,
+    empty_fraction: float | None = None,
+) -> str:
     """
     Say whether the curve gives the voltage curve back, and what it cost.
 
-    `records` are `voltage_reconstruction` results for one dataset, `window`
-    is the (lo, hi) the curve was computed on, and `bin_widths` the width
-    each half-cycle was ACTUALLY binned at — not the one that was asked for.
-    Those differ, often: on P3 cell A, 354 of 364 half-cycles were widened
-    from the requested 5 mV, to a median of 7.9 and a worst of 198, and
-    nothing said so while the manifest recorded "5.0".
+    The bin width reported is the width each half-cycle was ACTUALLY binned at — not the one that was asked for. Those
+    differ, often: on P3 cell A, 354 of 364 half-cycles were widened from the requested 5 mV, to a median of 7.9 and a
+    worst of 198, and nothing said so while the manifest recorded "5.0".
+
+    Parameters
+    ----------
+    records : Sequence[Reconstruction]
+        The `voltage_reconstruction` results for one dataset.
+    method : str
+        The dQ/dV path, ``"histogram"`` or ``"derivative"``; the derivative is pointed at the histogram when the charge
+        is not accounted for.
+    window : tuple[float, float] | None
+        The ``(lo, hi)`` voltage window the curves were computed on.
+    bin_widths : npt.ArrayLike | None
+        The bin width each half-cycle was binned at, in mV.
+    empty_fraction : float | None
+        The share of bins with no charge.
+
+    Returns
+    -------
+    str
+        The block: the bin widths and empty bins where known, the median reconstruction errors, and the verdict; a
+        single line where nothing was measured.
     """
     out = []
     if not records:
@@ -1377,11 +1787,8 @@ def describe_reconstruction(
     span = float(window[1] - window[0]) if window else float("nan")
     frac = rmse / span if span and np.isfinite(span) and span > 0 else np.nan
 
-    if bin_widths is not None and len(bin_widths):
-        w = np.asarray(bin_widths, float)
-        w = w[np.isfinite(w)]
-    else:
-        w = np.empty(0)
+    w = np.empty(0) if bin_widths is None else np.asarray(bin_widths, float).ravel()
+    w = w[np.isfinite(w)]
     if w.size:
         if w.max() - w.min() < 1e-9:
             out.append(

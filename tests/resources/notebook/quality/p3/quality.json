@@ -1,0 +1,1361 @@
+{
+ "closure": [
+  {
+   "by_degree": {
+    "null": 0.9692291747439259
+   },
+   "hi": 0.9692291747439259,
+   "key": [
+    1,
+    "Charge"
+   ],
+   "lo": 0.9692291747439259,
+   "n_at_sigma_max": 1,
+   "n_components": 8,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9814601094559732
+   },
+   "swept": false,
+   "unattributed": 0.030770825256073994,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9834400016944382
+   },
+   "hi": 0.9834400016944382,
+   "key": [
+    4,
+    "Discharge"
+   ],
+   "lo": 0.9834400016944382,
+   "n_at_sigma_max": 0,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.991526671985739
+   },
+   "swept": false,
+   "unattributed": 0.016559998305561954,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9972355723967596
+   },
+   "hi": 0.9972355723967596,
+   "key": [
+    7,
+    "Discharge"
+   ],
+   "lo": 0.9972355723967596,
+   "n_at_sigma_max": 1,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.994712179225802
+   },
+   "swept": false,
+   "unattributed": 0.002764427603240463,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9979768744141838
+   },
+   "hi": 0.9979768744141838,
+   "key": [
+    11,
+    "Charge"
+   ],
+   "lo": 0.9979768744141838,
+   "n_at_sigma_max": 1,
+   "n_components": 8,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9981667273861927
+   },
+   "swept": false,
+   "unattributed": 0.002023125585816347,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9997015225598372
+   },
+   "hi": 0.9997015225598372,
+   "key": [
+    14,
+    "Charge"
+   ],
+   "lo": 0.9997015225598372,
+   "n_at_sigma_max": 2,
+   "n_components": 8,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9973043892402389
+   },
+   "swept": false,
+   "unattributed": 0.00029847744016283983,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.998805346836301
+   },
+   "hi": 0.998805346836301,
+   "key": [
+    17,
+    "Discharge"
+   ],
+   "lo": 0.998805346836301,
+   "n_at_sigma_max": 1,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9968210104738956
+   },
+   "swept": false,
+   "unattributed": 0.001194653163699038,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9987066057694047
+   },
+   "hi": 0.9987066057694047,
+   "key": [
+    20,
+    "Discharge"
+   ],
+   "lo": 0.9987066057694047,
+   "n_at_sigma_max": 0,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9933648632165445
+   },
+   "swept": false,
+   "unattributed": 0.0012933942305952675,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.998974132770711
+   },
+   "hi": 0.998974132770711,
+   "key": [
+    24,
+    "Charge"
+   ],
+   "lo": 0.998974132770711,
+   "n_at_sigma_max": 0,
+   "n_components": 8,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9980396375891452
+   },
+   "swept": false,
+   "unattributed": 0.001025867229288954,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.003130370114113
+   },
+   "hi": 1.003130370114113,
+   "key": [
+    27,
+    "Charge"
+   ],
+   "lo": 1.003130370114113,
+   "n_at_sigma_max": 1,
+   "n_components": 8,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9837949440864595
+   },
+   "swept": false,
+   "unattributed": -0.003130370114112708,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9997421956683052
+   },
+   "hi": 0.9997421956683052,
+   "key": [
+    30,
+    "Discharge"
+   ],
+   "lo": 0.9997421956683052,
+   "n_at_sigma_max": 0,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9959484872910175
+   },
+   "swept": false,
+   "unattributed": 0.0002578043316948234,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9991248309896816
+   },
+   "hi": 0.9991248309896816,
+   "key": [
+    33,
+    "Discharge"
+   ],
+   "lo": 0.9991248309896816,
+   "n_at_sigma_max": 1,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9960641492942307
+   },
+   "swept": false,
+   "unattributed": 0.000875169010318497,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.002918944725223
+   },
+   "hi": 1.002918944725223,
+   "key": [
+    37,
+    "Charge"
+   ],
+   "lo": 1.002918944725223,
+   "n_at_sigma_max": 2,
+   "n_components": 8,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9860537737163882
+   },
+   "swept": false,
+   "unattributed": -0.002918944725222978,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9931957196387273
+   },
+   "hi": 0.9931957196387273,
+   "key": [
+    40,
+    "Charge"
+   ],
+   "lo": 0.9931957196387273,
+   "n_at_sigma_max": 1,
+   "n_components": 9,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9935436369474253
+   },
+   "swept": false,
+   "unattributed": 0.006804280361272455,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9992681655685804
+   },
+   "hi": 0.9992681655685804,
+   "key": [
+    43,
+    "Discharge"
+   ],
+   "lo": 0.9992681655685804,
+   "n_at_sigma_max": 1,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9951241493945254
+   },
+   "swept": false,
+   "unattributed": 0.0007318344314195291,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9982120023481388
+   },
+   "hi": 0.9982120023481388,
+   "key": [
+    47,
+    "Charge"
+   ],
+   "lo": 0.9982120023481388,
+   "n_at_sigma_max": 1,
+   "n_components": 8,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9977667236903484
+   },
+   "swept": false,
+   "unattributed": 0.0017879976518612249,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9993021942719398
+   },
+   "hi": 0.9993021942719398,
+   "key": [
+    50,
+    "Charge"
+   ],
+   "lo": 0.9993021942719398,
+   "n_at_sigma_max": 2,
+   "n_components": 8,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.997096909405027
+   },
+   "swept": false,
+   "unattributed": 0.000697805728060269,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0001742598352334
+   },
+   "hi": 1.0001742598352334,
+   "key": [
+    53,
+    "Discharge"
+   ],
+   "lo": 1.0001742598352334,
+   "n_at_sigma_max": 1,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9946552388259347
+   },
+   "swept": false,
+   "unattributed": -0.00017425983523329609,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0006555180608248
+   },
+   "hi": 1.0006555180608248,
+   "key": [
+    56,
+    "Discharge"
+   ],
+   "lo": 1.0006555180608248,
+   "n_at_sigma_max": 1,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.993906882692721
+   },
+   "swept": false,
+   "unattributed": -0.0006555180608247593,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9989224443800411
+   },
+   "hi": 0.9989224443800411,
+   "key": [
+    60,
+    "Charge"
+   ],
+   "lo": 0.9989224443800411,
+   "n_at_sigma_max": 2,
+   "n_components": 8,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9978309039582912
+   },
+   "swept": false,
+   "unattributed": 0.0010775556199589147,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9986023802675691
+   },
+   "hi": 0.9986023802675691,
+   "key": [
+    63,
+    "Charge"
+   ],
+   "lo": 0.9986023802675691,
+   "n_at_sigma_max": 1,
+   "n_components": 8,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9956147465399696
+   },
+   "swept": false,
+   "unattributed": 0.001397619732431222,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.00018414683926
+   },
+   "hi": 1.00018414683926,
+   "key": [
+    66,
+    "Discharge"
+   ],
+   "lo": 1.00018414683926,
+   "n_at_sigma_max": 1,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.992714142164045
+   },
+   "swept": false,
+   "unattributed": -0.0001841468392599813,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0011925932201817
+   },
+   "hi": 1.0011925932201817,
+   "key": [
+    69,
+    "Discharge"
+   ],
+   "lo": 1.0011925932201817,
+   "n_at_sigma_max": 2,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9872242980331903
+   },
+   "swept": false,
+   "unattributed": -0.0011925932201817383,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9986322861799063
+   },
+   "hi": 0.9986322861799063,
+   "key": [
+    73,
+    "Charge"
+   ],
+   "lo": 0.9986322861799063,
+   "n_at_sigma_max": 2,
+   "n_components": 9,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9957527498656774
+   },
+   "swept": false,
+   "unattributed": 0.0013677138200937648,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9994998976823162
+   },
+   "hi": 0.9994998976823162,
+   "key": [
+    76,
+    "Charge"
+   ],
+   "lo": 0.9994998976823162,
+   "n_at_sigma_max": 1,
+   "n_components": 8,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9973519043875887
+   },
+   "swept": false,
+   "unattributed": 0.0005001023176838438,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9997090012710661
+   },
+   "hi": 0.9997090012710661,
+   "key": [
+    79,
+    "Discharge"
+   ],
+   "lo": 0.9997090012710661,
+   "n_at_sigma_max": 2,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9937666171521131
+   },
+   "swept": false,
+   "unattributed": 0.00029099872893394255,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9996525474894606
+   },
+   "hi": 0.9996525474894606,
+   "key": [
+    82,
+    "Discharge"
+   ],
+   "lo": 0.9996525474894606,
+   "n_at_sigma_max": 2,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9936295873053663
+   },
+   "swept": false,
+   "unattributed": 0.000347452510539167,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9994533190176792
+   },
+   "hi": 0.9994533190176792,
+   "key": [
+    86,
+    "Charge"
+   ],
+   "lo": 0.9994533190176792,
+   "n_at_sigma_max": 1,
+   "n_components": 9,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9960702767850175
+   },
+   "swept": false,
+   "unattributed": 0.0005466809823209983,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0002903474354066
+   },
+   "hi": 1.0002903474354066,
+   "key": [
+    89,
+    "Discharge"
+   ],
+   "lo": 1.0002903474354066,
+   "n_at_sigma_max": 1,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9934912692613532
+   },
+   "swept": false,
+   "unattributed": -0.0002903474354065923,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9996615132941966
+   },
+   "hi": 0.9996615132941966,
+   "key": [
+    92,
+    "Discharge"
+   ],
+   "lo": 0.9996615132941966,
+   "n_at_sigma_max": 2,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9922117449565057
+   },
+   "swept": false,
+   "unattributed": 0.00033848670580349495,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9991881541334352
+   },
+   "hi": 0.9991881541334352,
+   "key": [
+    96,
+    "Charge"
+   ],
+   "lo": 0.9991881541334352,
+   "n_at_sigma_max": 2,
+   "n_components": 10,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9978788132685076
+   },
+   "swept": false,
+   "unattributed": 0.0008118458665649121,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9988483313718254
+   },
+   "hi": 0.9988483313718254,
+   "key": [
+    99,
+    "Charge"
+   ],
+   "lo": 0.9988483313718254,
+   "n_at_sigma_max": 1,
+   "n_components": 10,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.99669672371308
+   },
+   "swept": false,
+   "unattributed": 0.001151668628174944,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9996988873303867
+   },
+   "hi": 0.9996988873303867,
+   "key": [
+    102,
+    "Discharge"
+   ],
+   "lo": 0.9996988873303867,
+   "n_at_sigma_max": 2,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9892538716839203
+   },
+   "swept": false,
+   "unattributed": 0.00030111266961308164,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9998246814144909
+   },
+   "hi": 0.9998246814144909,
+   "key": [
+    105,
+    "Discharge"
+   ],
+   "lo": 0.9998246814144909,
+   "n_at_sigma_max": 2,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.988917414102173
+   },
+   "swept": false,
+   "unattributed": 0.00017531858550910395,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9984190498286009
+   },
+   "hi": 0.9984190498286009,
+   "key": [
+    109,
+    "Charge"
+   ],
+   "lo": 0.9984190498286009,
+   "n_at_sigma_max": 0,
+   "n_components": 8,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9910302131378871
+   },
+   "swept": false,
+   "unattributed": 0.0015809501713990508,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9998348282700261
+   },
+   "hi": 0.9998348282700261,
+   "key": [
+    112,
+    "Charge"
+   ],
+   "lo": 0.9998348282700261,
+   "n_at_sigma_max": 0,
+   "n_components": 9,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9972820639278501
+   },
+   "swept": false,
+   "unattributed": 0.00016517172997396838,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9912360803815092
+   },
+   "hi": 0.9912360803815092,
+   "key": [
+    115,
+    "Discharge"
+   ],
+   "lo": 0.9912360803815092,
+   "n_at_sigma_max": 2,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9869945291962846
+   },
+   "swept": false,
+   "unattributed": 0.008763919618490771,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9911330475851658
+   },
+   "hi": 0.9911330475851658,
+   "key": [
+    118,
+    "Discharge"
+   ],
+   "lo": 0.9911330475851658,
+   "n_at_sigma_max": 2,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9857228252534047
+   },
+   "swept": false,
+   "unattributed": 0.008866952414834066,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9992219891096281
+   },
+   "hi": 0.9992219891096281,
+   "key": [
+    122,
+    "Charge"
+   ],
+   "lo": 0.9992219891096281,
+   "n_at_sigma_max": 0,
+   "n_components": 8,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9910608223844923
+   },
+   "swept": false,
+   "unattributed": 0.0007780108903719812,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9991836654907095
+   },
+   "hi": 0.9991836654907095,
+   "key": [
+    125,
+    "Charge"
+   ],
+   "lo": 0.9991836654907095,
+   "n_at_sigma_max": 1,
+   "n_components": 9,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9938644134951626
+   },
+   "swept": false,
+   "unattributed": 0.0008163345092907011,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0001149316380444
+   },
+   "hi": 1.0001149316380444,
+   "key": [
+    128,
+    "Discharge"
+   ],
+   "lo": 1.0001149316380444,
+   "n_at_sigma_max": 2,
+   "n_components": 7,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.985950188565264
+   },
+   "swept": false,
+   "unattributed": -0.00011493163804435874,
+   "width": 0.0
+  }
+ ],
+ "closure_sample": 40,
+ "describe_fidelity": "  Integral fidelity \u2014 does the curve account for the cell?\n  charge                0.94              median over 130 half-cycles\n  discharge             0.95              median over 220 half-cycles\n  verdict               \u2713 the curve accounts for the cell's charge",
+ "describe_partition": "  Closure \u2014 do the fitted peaks account for the curve?\n  closure range         1.00 \u2013 1.00       median across baseline degrees 1\u20133\n  interval width        0.00              middle half 0.00 \u2013 0.00\n  determined            40 of 40          100% inside 0.15\n  verdict               \u2713 DETERMINED \u2014 the split holds across baseline degree\n                        Whether these areas are CAPACITIES is a separate\n                        question; see integral fidelity.",
+ "fidelity": {
+  "100|Charge": 0.8505230384544694,
+  "100|Discharge": 0.9462932160842051,
+  "101|Charge": 0.8441060370145171,
+  "101|Discharge": 0.9461645866182448,
+  "102|Charge": 0.8610844006297521,
+  "102|Discharge": 0.9458965033665543,
+  "103|Charge": 0.8534129377432452,
+  "103|Discharge": 0.946168977028023,
+  "104|Charge": 0.858854533563868,
+  "104|Discharge": 0.9459721901995979,
+  "105|Charge": 0.8722607336825197,
+  "105|Discharge": 0.9462382854190501,
+  "106|Charge": 0.8564739569609381,
+  "106|Discharge": 0.9453719992496132,
+  "107|Charge": 0.850264646529163,
+  "107|Discharge": 0.945773722081094,
+  "108|Charge": 0.8685371275709173,
+  "108|Discharge": 0.9426945918027804,
+  "109|Charge": 0.8666590481097968,
+  "109|Discharge": 0.9421352543624834,
+  "10|Charge": 0.9542409146631528,
+  "10|Discharge": 0.9525897934592701,
+  "110|Charge": 0.8641907923729601,
+  "110|Discharge": 0.9458543827499815,
+  "111|Charge": 0.8673410833649094,
+  "111|Discharge": 0.9456705156241147,
+  "112|Charge": 0.8449364200728402,
+  "112|Discharge": 0.94231992286367,
+  "113|Charge": 0.8486083520015373,
+  "113|Discharge": 0.9455360022403221,
+  "114|Charge": 0.8548617677952679,
+  "114|Discharge": 0.9433319840176301,
+  "115|Charge": 0.8488708307608799,
+  "115|Discharge": 0.9413814248215958,
+  "116|Charge": 0.8766636338577215,
+  "116|Discharge": 0.9449553534749686,
+  "117|Charge": 0.8463256941644445,
+  "117|Discharge": 0.9442547761455137,
+  "118|Charge": 0.8377014100926715,
+  "118|Discharge": 0.9443214570761015,
+  "119|Charge": 0.8427008452444034,
+  "119|Discharge": 0.9443821123492007,
+  "11|Charge": 0.9485466672519193,
+  "11|Discharge": 0.953725847552203,
+  "120|Charge": 0.8498906050848472,
+  "120|Discharge": 0.9449040774934937,
+  "121|Charge": 0.859064484705662,
+  "121|Discharge": 0.9446956371349284,
+  "122|Charge": 0.8505717115272718,
+  "122|Discharge": 0.9458838441800606,
+  "123|Charge": 0.849841349055813,
+  "123|Discharge": 0.9453237968649657,
+  "124|Charge": 0.8587752539326661,
+  "124|Discharge": 0.9464256118709895,
+  "125|Charge": 0.8586678816037024,
+  "125|Discharge": 0.944063702349598,
+  "126|Charge": 0.8524160227226488,
+  "126|Discharge": 0.9461217880302328,
+  "127|Charge": 0.8525125001987505,
+  "127|Discharge": 0.9465424366659115,
+  "128|Charge": 0.8711703937673819,
+  "128|Discharge": 0.9456590720543193,
+  "129|Charge": 0.8849428847704296,
+  "129|Discharge": 0.8499657585792726,
+  "12|Charge": 0.9532966810719402,
+  "12|Discharge": 0.9531331120255716,
+  "130|Discharge": 0.7122821082354708,
+  "131|Discharge": 0.5377800154442689,
+  "132|Discharge": 0.5461999867060419,
+  "133|Discharge": 0.5178677061505943,
+  "134|Discharge": 0.4497070312499996,
+  "135|Discharge": 0.35731317429315484,
+  "136|Discharge": 0.3547363281250003,
+  "137|Discharge": 0.24999999999999994,
+  "138|Discharge": 0.24999999999999978,
+  "139|Discharge": 0.2499999999999997,
+  "13|Charge": 0.9746892025462617,
+  "13|Discharge": 0.9556260705373901,
+  "140|Discharge": 0.24999999999999983,
+  "141|Discharge": 0.24999999999999967,
+  "142|Discharge": 0.2499999999999997,
+  "143|Discharge": 0.25000000000000006,
+  "144|Discharge": 0.2499999999999996,
+  "145|Discharge": 0.25000000000000006,
+  "146|Discharge": 0.2516190378289476,
+  "147|Discharge": 0.24999999999999983,
+  "148|Discharge": 0.24999999999999947,
+  "149|Discharge": 0.25000000000000083,
+  "14|Charge": 0.950882986210293,
+  "14|Discharge": 0.9562822224832235,
+  "150|Discharge": 0.24999999999999922,
+  "151|Discharge": 0.24999999999999986,
+  "152|Discharge": 0.25000000000000033,
+  "153|Discharge": 0.24999999999999983,
+  "154|Discharge": 0.25000000000000033,
+  "155|Discharge": 0.24999999999999994,
+  "156|Discharge": 0.2500000000000001,
+  "157|Discharge": 0.24999999999999975,
+  "158|Discharge": 0.24999999999999975,
+  "159|Discharge": 0.2499999999999996,
+  "15|Charge": 0.9596785112532903,
+  "15|Discharge": 0.9531478763459204,
+  "160|Discharge": 0.25000000000000006,
+  "161|Discharge": 0.24999999999999994,
+  "162|Discharge": 0.24999999999999983,
+  "163|Discharge": 0.24999999999999992,
+  "164|Discharge": 0.24999999999999953,
+  "165|Discharge": 0.2500000000000009,
+  "166|Discharge": 0.2500000000000001,
+  "167|Discharge": 0.4999999999999989,
+  "168|Discharge": 0.49999999999999967,
+  "169|Discharge": 0.5,
+  "16|Charge": 0.9580544330123699,
+  "16|Discharge": 0.9529700504060389,
+  "170|Discharge": 0.3608695652173858,
+  "171|Discharge": 0.0,
+  "172|Discharge": 0.0,
+  "173|Discharge": 0.0,
+  "174|Discharge": 0.0,
+  "175|Discharge": 0.0,
+  "176|Discharge": 0.0,
+  "177|Discharge": 0.0,
+  "178|Discharge": 0.0,
+  "179|Discharge": 0.0,
+  "17|Charge": 0.9575634814987576,
+  "17|Discharge": 0.9512163110259234,
+  "180|Discharge": 0.0,
+  "181|Discharge": 0.0,
+  "182|Discharge": 0.0,
+  "183|Discharge": 0.0,
+  "184|Discharge": 0.0,
+  "185|Discharge": 0.0,
+  "186|Discharge": 0.0,
+  "187|Discharge": 0.0,
+  "188|Discharge": 0.0,
+  "189|Discharge": 0.0,
+  "18|Charge": 0.9599536557762313,
+  "18|Discharge": 0.9527271202927202,
+  "190|Discharge": 0.0,
+  "191|Discharge": 0.0,
+  "192|Discharge": 0.0,
+  "193|Discharge": 0.0,
+  "194|Discharge": 0.0,
+  "195|Discharge": 0.0,
+  "196|Discharge": 0.0,
+  "197|Discharge": 0.0,
+  "198|Discharge": 0.0,
+  "199|Discharge": 0.0,
+  "19|Charge": 0.9750366994210196,
+  "19|Discharge": 0.9529422209062157,
+  "1|Charge": 0.9594945471278521,
+  "1|Discharge": 0.9574343437811208,
+  "200|Discharge": 0.0,
+  "201|Discharge": 0.0,
+  "202|Discharge": 0.0,
+  "203|Discharge": 0.0,
+  "204|Charge": 0.33333333333316895,
+  "204|Discharge": 0.0,
+  "205|Discharge": 0.0,
+  "206|Discharge": 0.0,
+  "207|Discharge": 0.0,
+  "208|Discharge": 0.0,
+  "209|Discharge": 0.0,
+  "20|Charge": 0.9546982588158356,
+  "20|Discharge": 0.954707341744394,
+  "210|Discharge": 0.0,
+  "211|Discharge": 0.0,
+  "212|Discharge": 0.0,
+  "213|Discharge": 0.0,
+  "214|Discharge": 0.0,
+  "215|Discharge": 0.0,
+  "216|Discharge": 0.0,
+  "217|Discharge": 0.0,
+  "218|Discharge": 0.2923976608187051,
+  "219|Discharge": 0.0,
+  "21|Charge": 0.9614020356249469,
+  "21|Discharge": 0.9528407730132304,
+  "220|Discharge": 0.0,
+  "22|Charge": 0.9646511993703455,
+  "22|Discharge": 0.9526163895325827,
+  "23|Charge": 0.9655740359405685,
+  "23|Discharge": 0.9512030096448639,
+  "24|Charge": 0.9622631762139597,
+  "24|Discharge": 0.9523493434960904,
+  "25|Charge": 0.9659960460713618,
+  "25|Discharge": 0.9516266779428577,
+  "26|Charge": 0.9764446832763083,
+  "26|Discharge": 0.9496609117210414,
+  "27|Charge": 0.9620998682328691,
+  "27|Discharge": 0.9517244927284763,
+  "28|Charge": 0.9667704487246561,
+  "28|Discharge": 0.9497654341124643,
+  "29|Charge": 0.9637796434558836,
+  "29|Discharge": 0.951565276107261,
+  "2|Charge": 0.8499175225260098,
+  "2|Discharge": 0.952439686624758,
+  "30|Charge": 0.9639097273639325,
+  "30|Discharge": 0.951631157533402,
+  "31|Charge": 0.9649667023174007,
+  "31|Discharge": 0.9512236242803885,
+  "32|Charge": 0.9633692767809977,
+  "32|Discharge": 0.9518780842632756,
+  "33|Charge": 0.9651442928936319,
+  "33|Discharge": 0.9510236705205667,
+  "34|Charge": 0.9706894300587345,
+  "34|Discharge": 0.9514580687587286,
+  "35|Charge": 0.9593810598882009,
+  "35|Discharge": 0.9514426759977678,
+  "36|Charge": 0.9625383161028658,
+  "36|Discharge": 0.9485736950441654,
+  "37|Charge": 0.9654033546923878,
+  "37|Discharge": 0.9508832230177403,
+  "38|Charge": 0.9625610913831529,
+  "38|Discharge": 0.9492610212340498,
+  "39|Charge": 0.9645116362978924,
+  "39|Discharge": 0.95046076146794,
+  "3|Charge": 0.8793344956238168,
+  "3|Discharge": 0.9508886584523675,
+  "40|Charge": 0.9670730760244735,
+  "40|Discharge": 0.9504506894575567,
+  "41|Charge": 0.9588473029552045,
+  "41|Discharge": 0.9503480180601556,
+  "42|Charge": 0.9654289423581953,
+  "42|Discharge": 0.9500359395117659,
+  "43|Charge": 0.9593595714591038,
+  "43|Discharge": 0.9502783325668591,
+  "44|Charge": 0.9741657013687441,
+  "44|Discharge": 0.9499745052905902,
+  "45|Charge": 0.9551831901822867,
+  "45|Discharge": 0.947364186665122,
+  "46|Charge": 0.9600832604686249,
+  "46|Discharge": 0.9496665854557551,
+  "47|Charge": 0.9611910961906625,
+  "47|Discharge": 0.9473137595889926,
+  "48|Charge": 0.9578344138592074,
+  "48|Discharge": 0.9497288636089909,
+  "49|Charge": 0.958354027106899,
+  "49|Discharge": 0.9484149371692336,
+  "4|Charge": 0.908512658394041,
+  "4|Discharge": 0.9488387765737052,
+  "50|Charge": 0.9594248631580692,
+  "50|Discharge": 0.9487458477986097,
+  "51|Charge": 0.9549686507888676,
+  "51|Discharge": 0.9489871508285342,
+  "52|Charge": 0.9529190764124787,
+  "52|Discharge": 0.9490244616021198,
+  "53|Charge": 0.952836258144911,
+  "53|Discharge": 0.9466357609777386,
+  "54|Charge": 0.9676215682819724,
+  "54|Discharge": 0.9509749479669661,
+  "55|Charge": 0.9398730473951098,
+  "55|Discharge": 0.9474295510953712,
+  "56|Charge": 0.9493521814318452,
+  "56|Discharge": 0.9475796046076987,
+  "57|Charge": 0.9545014861167112,
+  "57|Discharge": 0.9488320698634322,
+  "58|Charge": 0.9533989200279679,
+  "58|Discharge": 0.9479705365731603,
+  "59|Charge": 0.9528762822414912,
+  "59|Discharge": 0.948527045593176,
+  "5|Charge": 0.9330745252642008,
+  "5|Discharge": 0.9505962458672965,
+  "60|Charge": 0.9501469502183083,
+  "60|Discharge": 0.9485260671705158,
+  "61|Charge": 0.9504583040577048,
+  "61|Discharge": 0.9478918265541771,
+  "62|Charge": 0.9507151490018386,
+  "62|Discharge": 0.9483183565564756,
+  "63|Charge": 0.9472775051920361,
+  "63|Discharge": 0.9477840232254154,
+  "64|Charge": 0.9467639766042544,
+  "64|Discharge": 0.9484980539420633,
+  "65|Charge": 0.9426099101570019,
+  "65|Discharge": 0.9463967665182127,
+  "66|Charge": 0.94206148912836,
+  "66|Discharge": 0.9455632982254489,
+  "67|Charge": 0.9415930396091462,
+  "67|Discharge": 0.948196901915747,
+  "68|Charge": 0.9354797766022638,
+  "68|Discharge": 0.9464120084616223,
+  "69|Charge": 0.9074286037354201,
+  "69|Discharge": 0.950033236597562,
+  "6|Charge": 0.9637357928508496,
+  "6|Discharge": 0.9544759809289031,
+  "70|Charge": 0.9288035279118538,
+  "70|Discharge": 0.9486213978276391,
+  "71|Charge": 0.9326319499384972,
+  "71|Discharge": 0.9453223408823365,
+  "72|Charge": 0.9408141363585099,
+  "72|Discharge": 0.944892006407834,
+  "73|Charge": 0.9436255528556333,
+  "73|Discharge": 0.9448298176843004,
+  "74|Charge": 0.9424212746027215,
+  "74|Discharge": 0.9473911111677921,
+  "75|Charge": 0.944785883077606,
+  "75|Discharge": 0.947891709915792,
+  "76|Charge": 0.9406024206127837,
+  "76|Discharge": 0.9455813783268812,
+  "77|Charge": 0.9484251204441907,
+  "77|Discharge": 0.9475386540136471,
+  "78|Charge": 0.9411477099406187,
+  "78|Discharge": 0.9476006802889693,
+  "79|Charge": 0.9448660549892309,
+  "79|Discharge": 0.9470588357059195,
+  "7|Charge": 0.9414198747813152,
+  "7|Discharge": 0.9550185743283159,
+  "80|Charge": 0.9441285837013601,
+  "80|Discharge": 0.9476905990888755,
+  "81|Charge": 0.9402105690788521,
+  "81|Discharge": 0.94694009874039,
+  "82|Charge": 0.9370863098607336,
+  "82|Discharge": 0.9472310491317215,
+  "83|Charge": 0.938322382168119,
+  "83|Discharge": 0.9471451673957568,
+  "84|Charge": 0.9403419901763256,
+  "84|Discharge": 0.9440311301332068,
+  "85|Charge": 0.9399250101225064,
+  "85|Discharge": 0.9468948473493484,
+  "86|Charge": 0.9313341927829696,
+  "86|Discharge": 0.9444594846921246,
+  "87|Charge": 0.9262846855916961,
+  "87|Discharge": 0.9466974091412481,
+  "88|Charge": 0.9350074858382728,
+  "88|Discharge": 0.947140858326693,
+  "89|Charge": 0.9295745656980036,
+  "89|Discharge": 0.9468140964361392,
+  "8|Charge": 0.9540046518026294,
+  "8|Discharge": 0.9536637036662265,
+  "90|Charge": 0.9216875980551864,
+  "90|Discharge": 0.9442658173123807,
+  "91|Charge": 0.9191296108582281,
+  "91|Discharge": 0.9471260278541661,
+  "92|Charge": 0.9175681342872908,
+  "92|Discharge": 0.9468016050109068,
+  "93|Charge": 0.8963270415383003,
+  "93|Discharge": 0.9466177645699059,
+  "94|Charge": 0.8081775383377132,
+  "94|Discharge": 0.9455027295488219,
+  "95|Charge": 0.7560664666944922,
+  "95|Discharge": 0.9462885179948368,
+  "96|Charge": 0.8081023920902435,
+  "96|Discharge": 0.9463096689934485,
+  "97|Charge": 0.8275248574554664,
+  "97|Discharge": 0.9456069148995039,
+  "98|Charge": 0.8205919529384723,
+  "98|Discharge": 0.9461366715884106,
+  "99|Charge": 0.8271623231214933,
+  "99|Discharge": 0.9464160821567237,
+  "9|Charge": 0.9697955086444787,
+  "9|Discharge": 0.9536820184556118
+ },
+ "sampled": [
+  [
+   1,
+   "Charge"
+  ],
+  [
+   4,
+   "Discharge"
+  ],
+  [
+   7,
+   "Discharge"
+  ],
+  [
+   11,
+   "Charge"
+  ],
+  [
+   14,
+   "Charge"
+  ],
+  [
+   17,
+   "Discharge"
+  ],
+  [
+   20,
+   "Discharge"
+  ],
+  [
+   24,
+   "Charge"
+  ],
+  [
+   27,
+   "Charge"
+  ],
+  [
+   30,
+   "Discharge"
+  ],
+  [
+   33,
+   "Discharge"
+  ],
+  [
+   37,
+   "Charge"
+  ],
+  [
+   40,
+   "Charge"
+  ],
+  [
+   43,
+   "Discharge"
+  ],
+  [
+   47,
+   "Charge"
+  ],
+  [
+   50,
+   "Charge"
+  ],
+  [
+   53,
+   "Discharge"
+  ],
+  [
+   56,
+   "Discharge"
+  ],
+  [
+   60,
+   "Charge"
+  ],
+  [
+   63,
+   "Charge"
+  ],
+  [
+   66,
+   "Discharge"
+  ],
+  [
+   69,
+   "Discharge"
+  ],
+  [
+   73,
+   "Charge"
+  ],
+  [
+   76,
+   "Charge"
+  ],
+  [
+   79,
+   "Discharge"
+  ],
+  [
+   82,
+   "Discharge"
+  ],
+  [
+   86,
+   "Charge"
+  ],
+  [
+   89,
+   "Discharge"
+  ],
+  [
+   92,
+   "Discharge"
+  ],
+  [
+   96,
+   "Charge"
+  ],
+  [
+   99,
+   "Charge"
+  ],
+  [
+   102,
+   "Discharge"
+  ],
+  [
+   105,
+   "Discharge"
+  ],
+  [
+   109,
+   "Charge"
+  ],
+  [
+   112,
+   "Charge"
+  ],
+  [
+   115,
+   "Discharge"
+  ],
+  [
+   118,
+   "Discharge"
+  ],
+  [
+   122,
+   "Charge"
+  ],
+  [
+   125,
+   "Charge"
+  ],
+  [
+   128,
+   "Discharge"
+  ]
+ ]
+}

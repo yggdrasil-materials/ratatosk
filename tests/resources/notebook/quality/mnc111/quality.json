@@ -1,0 +1,870 @@
+{
+ "closure": [
+  {
+   "by_degree": {
+    "null": 1.005865706126078
+   },
+   "hi": 1.005865706126078,
+   "key": [
+    1,
+    "Charge"
+   ],
+   "lo": 1.005865706126078,
+   "n_at_sigma_max": 0,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9973761251438374
+   },
+   "swept": false,
+   "unattributed": -0.005865706126077776,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0000158492647422
+   },
+   "hi": 1.0000158492647422,
+   "key": [
+    1,
+    "Discharge"
+   ],
+   "lo": 1.0000158492647422,
+   "n_at_sigma_max": 0,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9996014797516874
+   },
+   "swept": false,
+   "unattributed": -1.5849264742616542e-05,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9992270758394969
+   },
+   "hi": 0.9992270758394969,
+   "key": [
+    2,
+    "Charge"
+   ],
+   "lo": 0.9992270758394969,
+   "n_at_sigma_max": 0,
+   "n_components": 4,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9992364140195027
+   },
+   "swept": false,
+   "unattributed": 0.0007729241605033444,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9999149051947566
+   },
+   "hi": 0.9999149051947566,
+   "key": [
+    2,
+    "Discharge"
+   ],
+   "lo": 0.9999149051947566,
+   "n_at_sigma_max": 0,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9998054683207944
+   },
+   "swept": false,
+   "unattributed": 8.509480524361042e-05,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9979993101936667
+   },
+   "hi": 0.9979993101936667,
+   "key": [
+    3,
+    "Charge"
+   ],
+   "lo": 0.9979993101936667,
+   "n_at_sigma_max": 0,
+   "n_components": 4,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.999085408993287
+   },
+   "swept": false,
+   "unattributed": 0.0020006898063333637,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9998756366436997
+   },
+   "hi": 0.9998756366436997,
+   "key": [
+    3,
+    "Discharge"
+   ],
+   "lo": 0.9998756366436997,
+   "n_at_sigma_max": 0,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9985245580955866
+   },
+   "swept": false,
+   "unattributed": 0.00012436335630028547,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9973481614585253
+   },
+   "hi": 0.9973481614585253,
+   "key": [
+    4,
+    "Charge"
+   ],
+   "lo": 0.9973481614585253,
+   "n_at_sigma_max": 0,
+   "n_components": 4,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.998517689137692
+   },
+   "swept": false,
+   "unattributed": 0.002651838541474526,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.999931591574572
+   },
+   "hi": 0.999931591574572,
+   "key": [
+    4,
+    "Discharge"
+   ],
+   "lo": 0.999931591574572,
+   "n_at_sigma_max": 0,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9985805173824935
+   },
+   "swept": false,
+   "unattributed": 6.84084254277365e-05,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9971683662850652
+   },
+   "hi": 0.9971683662850652,
+   "key": [
+    5,
+    "Charge"
+   ],
+   "lo": 0.9971683662850652,
+   "n_at_sigma_max": 0,
+   "n_components": 4,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9982891440311396
+   },
+   "swept": false,
+   "unattributed": 0.002831633714934787,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9999474073072773
+   },
+   "hi": 0.9999474073072773,
+   "key": [
+    5,
+    "Discharge"
+   ],
+   "lo": 0.9999474073072773,
+   "n_at_sigma_max": 0,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9985033944840678
+   },
+   "swept": false,
+   "unattributed": 5.259269272268773e-05,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9977745862151931
+   },
+   "hi": 0.9977745862151931,
+   "key": [
+    6,
+    "Charge"
+   ],
+   "lo": 0.9977745862151931,
+   "n_at_sigma_max": 0,
+   "n_components": 4,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.99820407762822
+   },
+   "swept": false,
+   "unattributed": 0.002225413784807104,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9999497656868582
+   },
+   "hi": 0.9999497656868582,
+   "key": [
+    6,
+    "Discharge"
+   ],
+   "lo": 0.9999497656868582,
+   "n_at_sigma_max": 0,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9984781702670162
+   },
+   "swept": false,
+   "unattributed": 5.0234313141861725e-05,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9985089302730059
+   },
+   "hi": 0.9985089302730059,
+   "key": [
+    7,
+    "Charge"
+   ],
+   "lo": 0.9985089302730059,
+   "n_at_sigma_max": 0,
+   "n_components": 4,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.998602368865086
+   },
+   "swept": false,
+   "unattributed": 0.0014910697269939965,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9998543430851351
+   },
+   "hi": 0.9998543430851351,
+   "key": [
+    7,
+    "Discharge"
+   ],
+   "lo": 0.9998543430851351,
+   "n_at_sigma_max": 0,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9994733500908165
+   },
+   "swept": false,
+   "unattributed": 0.00014565691486467073,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9979046904562529
+   },
+   "hi": 0.9979046904562529,
+   "key": [
+    8,
+    "Charge"
+   ],
+   "lo": 0.9979046904562529,
+   "n_at_sigma_max": 0,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9984954107579239
+   },
+   "swept": false,
+   "unattributed": 0.0020953095437473363,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0003322129382644
+   },
+   "hi": 1.0003322129382644,
+   "key": [
+    8,
+    "Discharge"
+   ],
+   "lo": 1.0003322129382644,
+   "n_at_sigma_max": 0,
+   "n_components": 4,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9955259634698153
+   },
+   "swept": false,
+   "unattributed": -0.000332212938264348,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9949940360312306
+   },
+   "hi": 0.9949940360312306,
+   "key": [
+    9,
+    "Charge"
+   ],
+   "lo": 0.9949940360312306,
+   "n_at_sigma_max": 0,
+   "n_components": 4,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9975564728412395
+   },
+   "swept": false,
+   "unattributed": 0.005005963968769559,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9998394503076194
+   },
+   "hi": 0.9998394503076194,
+   "key": [
+    9,
+    "Discharge"
+   ],
+   "lo": 0.9998394503076194,
+   "n_at_sigma_max": 0,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9994526480860955
+   },
+   "swept": false,
+   "unattributed": 0.00016054969238054646,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9987519538370694
+   },
+   "hi": 0.9987519538370694,
+   "key": [
+    10,
+    "Charge"
+   ],
+   "lo": 0.9987519538370694,
+   "n_at_sigma_max": 0,
+   "n_components": 4,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9990811523471562
+   },
+   "swept": false,
+   "unattributed": 0.0012480461629306298,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0005809942092945
+   },
+   "hi": 1.0005809942092945,
+   "key": [
+    10,
+    "Discharge"
+   ],
+   "lo": 1.0005809942092945,
+   "n_at_sigma_max": 0,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9957789248733753
+   },
+   "swept": false,
+   "unattributed": -0.0005809942092946408,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9980064770250768
+   },
+   "hi": 0.9980064770250768,
+   "key": [
+    11,
+    "Charge"
+   ],
+   "lo": 0.9980064770250768,
+   "n_at_sigma_max": 0,
+   "n_components": 4,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.998616015388359
+   },
+   "swept": false,
+   "unattributed": 0.001993522974923267,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0007496971384204
+   },
+   "hi": 1.0007496971384204,
+   "key": [
+    11,
+    "Discharge"
+   ],
+   "lo": 1.0007496971384204,
+   "n_at_sigma_max": 0,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9950476408944993
+   },
+   "swept": false,
+   "unattributed": -0.00074969713842036,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9972508267967901
+   },
+   "hi": 0.9972508267967901,
+   "key": [
+    12,
+    "Charge"
+   ],
+   "lo": 0.9972508267967901,
+   "n_at_sigma_max": 0,
+   "n_components": 4,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9987693272280891
+   },
+   "swept": false,
+   "unattributed": 0.002749173203209968,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0019738495434833
+   },
+   "hi": 1.0019738495434833,
+   "key": [
+    12,
+    "Discharge"
+   ],
+   "lo": 1.0019738495434833,
+   "n_at_sigma_max": 0,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.993500210654243
+   },
+   "swept": false,
+   "unattributed": -0.001973849543483393,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9993624203437069
+   },
+   "hi": 0.9993624203437069,
+   "key": [
+    13,
+    "Charge"
+   ],
+   "lo": 0.9993624203437069,
+   "n_at_sigma_max": 0,
+   "n_components": 4,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9993574205184722
+   },
+   "swept": false,
+   "unattributed": 0.000637579656293109,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0008741185473724
+   },
+   "hi": 1.0008741185473724,
+   "key": [
+    13,
+    "Discharge"
+   ],
+   "lo": 1.0008741185473724,
+   "n_at_sigma_max": 1,
+   "n_components": 6,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9968025118299607
+   },
+   "swept": false,
+   "unattributed": -0.000874118547372962,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9957230000199939
+   },
+   "hi": 0.9957230000199939,
+   "key": [
+    14,
+    "Charge"
+   ],
+   "lo": 0.9957230000199939,
+   "n_at_sigma_max": 0,
+   "n_components": 3,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9881878034480024
+   },
+   "swept": false,
+   "unattributed": 0.004276999980006115,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.001823834164671
+   },
+   "hi": 1.001823834164671,
+   "key": [
+    14,
+    "Discharge"
+   ],
+   "lo": 1.001823834164671,
+   "n_at_sigma_max": 0,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9941657149779559
+   },
+   "swept": false,
+   "unattributed": -0.0018238341646708268,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0085043946690213
+   },
+   "hi": 1.0085043946690213,
+   "key": [
+    15,
+    "Charge"
+   ],
+   "lo": 1.0085043946690213,
+   "n_at_sigma_max": 0,
+   "n_components": 4,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9726570614908474
+   },
+   "swept": false,
+   "unattributed": -0.008504394669021188,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0011573553731337
+   },
+   "hi": 1.0011573553731337,
+   "key": [
+    15,
+    "Discharge"
+   ],
+   "lo": 1.0011573553731337,
+   "n_at_sigma_max": 1,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9959548240725808
+   },
+   "swept": false,
+   "unattributed": -0.0011573553731335326,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0125383437744344
+   },
+   "hi": 1.0125383437744344,
+   "key": [
+    16,
+    "Charge"
+   ],
+   "lo": 1.0125383437744344,
+   "n_at_sigma_max": 0,
+   "n_components": 4,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.9633225252150492
+   },
+   "swept": false,
+   "unattributed": -0.012538343774434565,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 1.0021053723803703
+   },
+   "hi": 1.0021053723803703,
+   "key": [
+    16,
+    "Discharge"
+   ],
+   "lo": 1.0021053723803703,
+   "n_at_sigma_max": 0,
+   "n_components": 5,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.996227211460642
+   },
+   "swept": false,
+   "unattributed": -0.00210537238037043,
+   "width": 0.0
+  },
+  {
+   "by_degree": {
+    "null": 0.9986990364790321
+   },
+   "hi": 0.9986990364790321,
+   "key": [
+    17,
+    "Charge"
+   ],
+   "lo": 0.9986990364790321,
+   "n_at_sigma_max": 0,
+   "n_components": 3,
+   "n_degrees": 1,
+   "n_degrees_collapsed": 0,
+   "r_squared_by_degree": {
+    "null": 0.979825278186209
+   },
+   "swept": false,
+   "unattributed": 0.0013009635209680899,
+   "width": 0.0
+  }
+ ],
+ "closure_sample": 40,
+ "describe_fidelity": "  Integral fidelity \u2014 does the curve account for the cell?\n  charge                0.93              median over 17 half-cycles\n  discharge             0.98              median over 17 half-cycles\n  verdict               \u2713 the curve accounts for the cell's charge",
+ "describe_partition": "  Closure \u2014 do the fitted peaks account for the curve?\n  closure range         1.00 \u2013 1.00       median across baseline degrees 1\u20133\n  interval width        0.00              middle half 0.00 \u2013 0.00\n  determined            33 of 33          100% inside 0.15\n  verdict               \u2713 DETERMINED \u2014 the split holds across baseline degree\n                        Whether these areas are CAPACITIES is a separate\n                        question; see integral fidelity.",
+ "fidelity": {
+  "10|Charge": 0.9206955845447187,
+  "10|Discharge": 0.9842850706387287,
+  "11|Charge": 0.9207946417883336,
+  "11|Discharge": 0.983897778964206,
+  "12|Charge": 0.9148314562773324,
+  "12|Discharge": 0.9856617125308373,
+  "13|Charge": 0.914135192911615,
+  "13|Discharge": 0.9836241685128998,
+  "14|Charge": 0.9147291496432114,
+  "14|Discharge": 0.9829976010793053,
+  "15|Charge": 0.9146174481701694,
+  "15|Discharge": 0.9806319327244042,
+  "16|Charge": 0.914011504408839,
+  "16|Discharge": 0.98110125984982,
+  "17|Charge": 0.9139332889237212,
+  "17|Discharge": 0.9918249814530675,
+  "1|Charge": 0.9495324787129191,
+  "1|Discharge": 0.9785886443748877,
+  "2|Charge": 0.9372698027418557,
+  "2|Discharge": 0.9768551348093566,
+  "3|Charge": 0.9355507064138465,
+  "3|Discharge": 0.9752915015406173,
+  "4|Charge": 0.9386901445911467,
+  "4|Discharge": 0.9782422614459629,
+  "5|Charge": 0.9367573861444604,
+  "5|Discharge": 0.9786204401853689,
+  "6|Charge": 0.9353949488210581,
+  "6|Discharge": 0.9802932594963106,
+  "7|Charge": 0.9318527626884467,
+  "7|Discharge": 0.9813356574755417,
+  "8|Charge": 0.9287130417649822,
+  "8|Discharge": 0.9832679398750388,
+  "9|Charge": 0.9267147187215202,
+  "9|Discharge": 0.9827702407047216
+ },
+ "sampled": [
+  [
+   1,
+   "Charge"
+  ],
+  [
+   1,
+   "Discharge"
+  ],
+  [
+   2,
+   "Charge"
+  ],
+  [
+   2,
+   "Discharge"
+  ],
+  [
+   3,
+   "Charge"
+  ],
+  [
+   3,
+   "Discharge"
+  ],
+  [
+   4,
+   "Charge"
+  ],
+  [
+   4,
+   "Discharge"
+  ],
+  [
+   5,
+   "Charge"
+  ],
+  [
+   5,
+   "Discharge"
+  ],
+  [
+   6,
+   "Charge"
+  ],
+  [
+   6,
+   "Discharge"
+  ],
+  [
+   7,
+   "Charge"
+  ],
+  [
+   7,
+   "Discharge"
+  ],
+  [
+   8,
+   "Charge"
+  ],
+  [
+   8,
+   "Discharge"
+  ],
+  [
+   9,
+   "Charge"
+  ],
+  [
+   9,
+   "Discharge"
+  ],
+  [
+   10,
+   "Charge"
+  ],
+  [
+   10,
+   "Discharge"
+  ],
+  [
+   11,
+   "Charge"
+  ],
+  [
+   11,
+   "Discharge"
+  ],
+  [
+   12,
+   "Charge"
+  ],
+  [
+   12,
+   "Discharge"
+  ],
+  [
+   13,
+   "Charge"
+  ],
+  [
+   13,
+   "Discharge"
+  ],
+  [
+   14,
+   "Charge"
+  ],
+  [
+   14,
+   "Discharge"
+  ],
+  [
+   15,
+   "Charge"
+  ],
+  [
+   15,
+   "Discharge"
+  ],
+  [
+   16,
+   "Charge"
+  ],
+  [
+   16,
+   "Discharge"
+  ],
+  [
+   17,
+   "Charge"
+  ]
+ ]
+}
