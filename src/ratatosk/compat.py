@@ -46,7 +46,7 @@ PYTHON_MINIMUM = (3, 9)
 
 
 def _tuple(version):
-    """'2.4.4rc1' -> (2, 4, 4). Anything unparseable sorts as newest."""
+    """'2.4.4rc1' -> (2, 4, 4). Anything unparsable sorts as newest."""
     out = []
     for part in str(version).split("."):
         digits = ""

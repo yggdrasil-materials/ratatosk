@@ -151,7 +151,7 @@ FADE_RATE_FROM_MEASURED_FORMATION = True
 FADE_RATE_START_CYCLE = 2
 OVERRIDE_KEY_CYCLES = None
 # Imported from plots, not restated. These were amber-charge / blue-discharge
-# here and blue-charge / vermillion-discharge there, so one run showed blue
+# here and blue-charge / vermilion-discharge there, so one run showed blue
 # meaning two different things. See plots.COLOUR_CHARGE for the convention.
 COLOUR_CHARGE = _plots.COLOUR_CHARGE
 COLOUR_DISCHARGE = _plots.COLOUR_DISCHARGE
@@ -181,7 +181,7 @@ VOLTAGE_YAXIS_PADDING = 0.02  # V above/below data range
 DRIFT_REFERENCE_CYCLE = 2
 MARKERS_EE = "D"  # diamond for energy efficiency
 MARKERS_CE = "o"  # circle for coulombic efficiency
-COLOUR_EE = "#D55E00"  # vermillion
+COLOUR_EE = "#D55E00"  # vermilion
 COLOUR_CE = "#0072B2"  # blue
 EE_START_CYCLE = 2
 CURRENT_GROUPING_TOLERANCE = 0.05
@@ -4701,7 +4701,7 @@ def energy_efficiency(
             chg_word = _charge_label(params).lower()
             caption = (
                 f"Figure X. Coulombic efficiency (blue circles) and "
-                f"energy efficiency (vermillion diamonds) for "
+                f"energy efficiency (vermilion diamonds) for "
                 f"{composition} cycled at {rate_phrase(params)}. "
                 f"The shaded region represents the energy lost to "
                 f"voltage hysteresis, averaging {abs_gap:.1f}% of "

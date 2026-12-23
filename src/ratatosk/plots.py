@@ -231,13 +231,13 @@ def _caption(text):
 EXCLUDE_FORMATION_FROM_YLIM = True
 SHORT_HALFCYCLE_THRESHOLD = 0.8
 # ONE charge/discharge convention for the whole package. Blue means charge in
-# every figure Ratatosk draws; vermillion means discharge. Both figure
+# every figure Ratatosk draws; vermilion means discharge. Both figure
 # families import these rather than restating them, because until 1.9.1 they
 # disagreed — blue was charge in the dQ/dV figures and DISCHARGE in the
 # cycling figures, in the same run, which is indefensible whatever the
 # convention.
 #
-# From Okabe-Ito. Blue/vermillion is the most robustly distinguishable pair
+# From Okabe-Ito. Blue/vermilion is the most robustly distinguishable pair
 # under deuteranopia and protanopia, and the two differ in lightness so they
 # survive greyscale printing. There is no universal published convention for
 # which is which, so the obligation is internal consistency, and this is it.
@@ -290,17 +290,17 @@ def categorical_markers(n):
 # beside them are distinguished by COLOUR ALONE, and red against green is
 # exactly the pair `CATEGORICAL_PALETTE` exists to keep out of this run.
 # NMC111 cell A draws three shoulders against four primaries in one panel.
-# Vermillion, bluish-green and reddish-purple are separable under both
+# Vermilion, bluish-green and reddish-purple are separable under both
 # deuteranopia and protanopia and differ in lightness for greyscale.
 PEAK_KIND_COLOURS = {
-    "primary": "#D55E00",  # Okabe-Ito vermillion
+    "primary": "#D55E00",  # Okabe-Ito vermilion
     "shoulder": "#009E73",  # Okabe-Ito bluish green
     "truncated": "#CC79A7",
 }  # Okabe-Ito reddish purple
 PEAK_KIND_EDGES = {"primary": "#8C3D00", "shoulder": "#006146", "truncated": "#8A4A6E"}
 
 COLOUR_CHARGE = "#0072B2"  # Okabe-Ito blue
-COLOUR_DISCHARGE = "#D55E00"  # Okabe-Ito vermillion
+COLOUR_DISCHARGE = "#D55E00"  # Okabe-Ito vermilion
 
 # The old names, kept so nothing outside breaks.
 DEFAULT_CHARGE_COLOUR = COLOUR_CHARGE
