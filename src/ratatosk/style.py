@@ -70,9 +70,9 @@ def _enable_windows_vt():
             if not k.GetConsoleMode(h, ctypes.byref(mode)):
                 continue
             k.SetConsoleMode(h, mode.value | 0x0004)  # VIRTUAL_TERMINAL
-        return True
-    except Exception:  # noqa: BLE001
+    except AttributeError, OSError, ctypes.ArgumentError:
         return False
+    return True
 
 
 def supports_colour():

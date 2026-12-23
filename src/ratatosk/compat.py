@@ -77,7 +77,15 @@ def installed_versions():
         try:
             mod = importlib.import_module(name)
             found[name] = getattr(mod, "__version__", "present")
-        except Exception:  # noqa: BLE001
+        except (
+            ImportError,
+            AttributeError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ):
+            # A binary built against another numpy raises more than ImportError.
             found[name] = None
     return found
 
@@ -121,7 +129,7 @@ def numerical_backend():
                 _d = _show(mode="dicts")
                 _b = ((_d or {}).get("Build Dependencies") or {}).get("blas") or {}
                 _blas = {k: _b.get(k) for k in ("name", "version") if _b.get(k)} or None
-            except Exception:  # noqa: BLE001
+            except AttributeError, TypeError, ValueError:
                 _blas = None
         if _blas is None:  # older layouts
             for _attr in ("blas_opt_info", "blas_ilp64_opt_info"):
@@ -130,7 +138,7 @@ def numerical_backend():
                     _blas = {"name": ",".join(_i["libraries"])}
                     break
         out["blas"] = _blas or "not reported by numpy"
-    except Exception:  # noqa: BLE001
+    except AttributeError, TypeError:
         out["blas"] = "could not be read"
     # Thread counts change the reduction ORDER even on one machine, so they
     # belong beside the library name.

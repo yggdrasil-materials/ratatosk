@@ -101,7 +101,8 @@ def _background(v, kind, scale):
         return scale / (1 + np.exp(-12 * (x - 0.45)))
     if kind == "dome":  # broad, polynomial-mimicable
         return scale * np.exp(-((x - 0.5) ** 2) / (2 * 0.28**2))
-    raise ValueError(f"unknown background {kind!r}")
+    error_msg = f"unknown background {kind!r}"
+    raise ValueError(error_msg)
 
 
 def make_case(

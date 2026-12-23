@@ -55,3 +55,24 @@ def test_find_data_dir_passes_over_a_folder_without_data(
     monkeypatch.setenv(params.DATA_DIR_ENV, str(empty))
     assert params.find_data_dir(extra=[full], verbose=False) == str(full)
     assert params.find_data_dir.empty == [str(empty)]
+
+
+def test_metadata_of_an_unreadable_workbook(tmp_path: Path) -> None:
+    """A workbook that cannot be read leaves every value to be typed."""
+    metadata = params.extract_neware_metadata(tmp_path / "missing.xlsx")
+    assert set(metadata.values()) == {None}
+
+
+@pytest.mark.parametrize(
+    "capacity",
+    [pytest.param("lots", id="not a number"), pytest.param(float("nan"), id="nan")],
+)
+def test_theoretical_capacity_must_be_a_number(capacity: object) -> None:
+    """A theoretical capacity that disables the capacity check is refused."""
+    settings = {
+        "composition": "NMC111",
+        "electrode_type": "Positive",
+        "theoretical_capacity_mAh_g": capacity,
+    }
+    with pytest.raises(ValueError, match="theoretical_capacity_mAh_g"):
+        params.parameters_from_dict({"cell": settings}, verbose=False)

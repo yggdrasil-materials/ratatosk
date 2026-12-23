@@ -55,6 +55,7 @@ everywhere including the parameter names.
 from __future__ import annotations
 
 import re
+from contextlib import suppress
 from pathlib import Path
 
 import matplotlib.patheffects as path_effects
@@ -1847,7 +1848,7 @@ def plot_fit_quality(
                 # filling the panel edge to edge. `sharex` carries it to the
                 # residual panel. Nothing is cropped that carries signal, and
                 # a curve that genuinely fills the window is unchanged.
-                try:
+                with suppress(IndexError, TypeError, ValueError):
                     _amp = np.abs(np.asarray(dqdv, float))
                     _mx = float(np.nanmax(_amp)) if _amp.size else 0.0
                     if _mx > 0:
@@ -1866,8 +1867,6 @@ def plot_fit_quality(
                             _lo, _hi = max(_v0, _lo - _pad), min(_v1, _hi + _pad)
                             if _hi > _lo:
                                 ax.set_xlim(_lo, _hi)
-                except Exception:
-                    pass
 
                 # Fit panel formatting
                 ax.set_title(f"Cycle {cycle} — {step}", fontsize=11)

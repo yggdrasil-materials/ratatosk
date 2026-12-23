@@ -42,6 +42,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
+from loguru import logger
 
 from . import (
     analyse,
@@ -206,7 +207,7 @@ def _sha256(path, chunk=HASH_CHUNK):
             for block in iter(lambda: f.read(chunk), b""):
                 h.update(block)
         return h.hexdigest()
-    except Exception as exc:
+    except OSError as exc:
         return f"unavailable: {exc}"
 
 
@@ -218,17 +219,14 @@ def _jsonable(obj):
     user_parameters depending on how a value was entered, and a manifest that
     fails to write is worse than no manifest at all.
     """
-    try:
-        if isinstance(obj, (np.integer,)):
-            return int(obj)
-        if isinstance(obj, (np.floating,)):
-            return float(obj)
-        if isinstance(obj, (np.bool_,)):
-            return bool(obj)
-        if isinstance(obj, np.ndarray):
-            return obj.tolist()
-    except Exception:
-        pass
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.floating):
+        return float(obj)
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
     if isinstance(obj, (set, tuple)):
         return list(obj)
     return str(obj)
@@ -264,7 +262,15 @@ def _package_versions():
             out[mod] = getattr(
                 importlib.import_module(mod), "__version__", "unknown version"
             )
-        except Exception as _e:
+        except (
+            ImportError,
+            AttributeError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as _e:
+            # A binary built against another numpy raises more than ImportError.
             out[mod] = f"import failed: {type(_e).__name__}"
     return out
 
@@ -297,7 +303,7 @@ def start_run(base_location, version, input_paths=None, note="", flags=None):
                     "sha256": _sha256(p),
                 }
             )
-        except Exception as exc:
+        except (OSError, TypeError, ValueError) as exc:
             inputs.append({"path": str(p), "error": str(exc)})
 
     manifest = {
@@ -675,8 +681,9 @@ def finalise_run(
                 _entry["reference_cycle_used"] = _rc
             if _rr:
                 _entry["reference_cycle_reason"] = _rr
-    except Exception:
-        pass
+    except (AttributeError, TypeError) as exc:
+        # The manifest is worth more than this one field, so carry on.
+        logger.warning(f"The reference cycles were not recorded: {exc}")
     path = write_manifest(run_dir, manifest)
 
     if verbose:

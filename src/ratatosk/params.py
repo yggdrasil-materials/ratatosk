@@ -48,12 +48,15 @@ import builtins as _builtins
 import os
 import re
 import warnings
+import zipfile
+from contextlib import suppress
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 from loguru import logger
+from python_calamine import CalamineError
 
 try:
     import tkinter as tk
@@ -214,7 +217,14 @@ def extract_neware_metadata(source):
         # pandas raises ValueError for a sheet that is not in the workbook.
         print("      no 'test' sheet in this workbook — nothing to pre-fill")
         return metadata
-    except Exception as exc:  # noqa: BLE001
+    except (
+        CalamineError,
+        ImportError,
+        KeyError,
+        OSError,
+        SyntaxError,  # malformed XML inside the workbook
+        zipfile.BadZipFile,
+    ) as exc:
         print(
             f"      *** the 'test' sheet could not be read ({exc}); "
             f"every parameter will have to be typed ***"
@@ -270,10 +280,8 @@ def extract_neware_metadata(source):
                     metadata["voltage_lower_V"] = v
 
             elif "cycle" in ll and "count" in ll:
-                try:
+                with suppress(TypeError, ValueError):
                     metadata["cycle_count"] = int(float(str(value)))
-                except ValueError, TypeError:
-                    pass
 
             elif "barcode" in ll:
                 for offset in [2, 1, 3]:
@@ -502,11 +510,12 @@ def _input_with_default(
             if min_val is not None and value < min_val:
                 print(f"  {_S.WARN}Value must be >= {min_val}.{_S.RESET}")
                 continue
-            return value
         except ValueError, TypeError:
             print(
                 f"  {_S.WARN}Invalid input. Please enter a {cast_type.__name__}.{_S.RESET}"
             )
+        else:
+            return value
 
 
 def _skip_module(module_name, reason="RUN_PEAK_FITTING=False (set in Cell 3)"):
@@ -852,11 +861,12 @@ def collect_parameters(
         reply = "y" if "correct?" in text else ""
         _asked[text] = _asked.get(text, 0) + 1
         if _asked[text] > 3:
-            raise ValueError(
+            error_msg = (
                 f"headless run is stuck on {_CURRENT['name']!r}: {prompt!r} "
                 f"rejects a blank answer and has no default. Supply it in "
                 f"`answers`."
             )
+            raise ValueError(error_msg)
         if verbose:
             print(f"{prompt}{reply}   [auto]")
         return reply
@@ -887,10 +897,11 @@ def collect_parameters(
             return cast_type(hit) if cast_type is not str else hit
         if headless:
             if default_value is None:
-                raise ValueError(
+                error_msg = (
                     f"headless run needs an answer for {_CURRENT['name']!r}: "
                     f"{prompt!r} has no default from the cycler file."
                 )
+                raise ValueError(error_msg)
             if verbose:
                 print(f"  {prompt}: {default_value}   [default accepted]")
             return cast_type(default_value) if cast_type is not str else default_value
@@ -1111,15 +1122,12 @@ def collect_parameters(
             # first dataset in a mixed load sets the default for all of them.
             _detected_electrode = None
             _first_step = None
-            try:
-                if "Step" in df.columns and not df.empty:
-                    _first_step = str(df["Step"].iloc[0]).strip()
-                    if _first_step == "Discharge":
-                        _detected_electrode = "Negative"
-                    elif _first_step == "Charge":
-                        _detected_electrode = "Positive"
-            except Exception:
-                pass
+            if "Step" in df.columns and not df.empty:
+                _first_step = str(df["Step"].iloc[0]).strip()
+                if _first_step == "Discharge":
+                    _detected_electrode = "Negative"
+                elif _first_step == "Charge":
+                    _detected_electrode = "Positive"
 
             _suggested_electrode = (
                 _detected_electrode or _last_electrode_type or "Positive"
@@ -1320,7 +1328,7 @@ def collect_parameters(
             # certainly wrong in the other direction.
             _v_meas_lo = _v_meas_hi = None
             _v_source = None
-            try:
+            with suppress(TypeError, ValueError):
                 if {"Cycle", "Voltage"} <= set(df.columns) and not df.empty:
                     _pc = df.groupby("Cycle")["Voltage"].agg(["min", "max"])
                     if len(_pc) >= 3:
@@ -1331,8 +1339,6 @@ def collect_parameters(
                         _v_meas_lo = round(float(_pc["min"].min()), 2)
                         _v_meas_hi = round(float(_pc["max"].max()), 2)
                         _v_source = "observed range (short record)"
-            except Exception:
-                pass
 
             _v_file_lo = meta.get("voltage_lower_V")
             _v_file_hi = meta.get("voltage_upper_V")
@@ -2151,35 +2157,39 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
                     )
         missing = [k for k in _REQUIRED if spec.get(k) in (None, "")]
         if missing:
-            raise ValueError(
+            error_msg = (
                 f"{name}: {', '.join(missing)} must be given — "
                 f"the cycler file cannot supply "
                 f"{'them' if len(missing) > 1 else 'it'}."
             )
+            raise ValueError(error_msg)
         # A theoretical capacity of NaN is not a missing value the guards can
         # see: `x > 1.2 * nan` is False, so the over-theoretical check simply
         # stopped firing and said nothing. Rejected here instead.
         _tc = spec.get("theoretical_capacity_mAh_g")
         try:
             _tc = float(_tc)
-        except TypeError, ValueError:
-            raise ValueError(
+        except (TypeError, ValueError) as exc:
+            error_msg = (
                 f"{name}: theoretical_capacity_mAh_g must be a "
                 f"number, not {spec.get('theoretical_capacity_mAh_g')!r}"
             )
+            raise ValueError(error_msg) from exc
         if not np.isfinite(_tc) or _tc <= 0:
-            raise ValueError(
+            error_msg = (
                 f"{name}: theoretical_capacity_mAh_g is {_tc} — "
                 f"it must be a positive number, because the "
                 f"over-theoretical capacity check compares "
                 f"against it and a NaN silently disables it."
             )
+            raise ValueError(error_msg)
         spec["theoretical_capacity_mAh_g"] = _tc
         if str(spec["electrode_type"]).strip().title() not in _ELECTRODE_TYPES:
-            raise ValueError(
+            error_msg = (
                 f"{name}: electrode_type is {spec['electrode_type']!r}; it "
                 f"must be one of {', '.join(_ELECTRODE_TYPES)}."
             )
+            raise ValueError(error_msg)
         spec["electrode_type"] = str(spec["electrode_type"]).strip().title()
 
         def g(key, default=None, meta_key=None):
@@ -2385,14 +2395,12 @@ def pick_files_dialog(initialdir=None, title="Select one or more cycler files"):
             initialdir=initialdir if initialdir and Path(initialdir).is_dir() else None,
             filetypes=[("Excel files", "*.xlsx *.xls"), ("All files", "*.*")],
         )
-    except Exception:
+    except RuntimeError, tk.TclError:
         return None
     finally:
         if root is not None:
-            try:
+            with suppress(RuntimeError, tk.TclError):
                 root.destroy()
-            except Exception:
-                pass
     return [str(Path(p).absolute()) for p in paths]
 
 
@@ -2581,10 +2589,8 @@ def _candidate_roots():
     add(home / "Documents")
     add(home)
     # Beside the notebook, and wherever the kernel happens to be running.
-    try:
+    with suppress(OSError):
         add(Path.cwd())
-    except OSError:
-        pass
     return roots
 
 
@@ -2745,36 +2751,41 @@ def validate_run_settings(
         ]
         raise ValueError("\n".join(_msg))
     if not Path(data_dir).is_dir():
-        raise NotADirectoryError(
+        error_msg = (
             f"DATA_DIR does not exist:\n    {data_dir}\n"
             f"Check the drive letter and that any network or Drive folder "
             f"is mounted. To stop naming one machine's drive, clear DATA_DIR "
             f"in Cell 2 and it will be searched for, or set the "
             f"{DATA_DIR_ENV} environment variable."
         )
+        raise NotADirectoryError(error_msg)
 
     if not isinstance(output_base, str) or not output_base.strip():
-        raise ValueError(
+        error_msg = (
             "OUTPUT_BASE is empty — set it to the folder the "
             "run folders should be created in."
         )
+        raise ValueError(error_msg)
     # The folder itself is created by `start_run`; what cannot be created is
     # a missing drive, and that is worth saying before an hour of fitting.
     drive = Path(output_base).absolute().drive
     if drive and not Path(drive + os.sep).exists():
-        raise NotADirectoryError(
+        error_msg = (
             f"OUTPUT_BASE is on {drive} which is not available:\n    {output_base}"
         )
+        raise NotADirectoryError(error_msg)
 
     if isinstance(files, str):
-        raise TypeError(
+        error_msg = (
             "FILES must be a list of file names, not a single "
             f"string. Write FILES = [{files!r}]."
         )
+        raise TypeError(error_msg)
     files = list(files or [])
     for f in files:
         if not isinstance(f, str):
-            raise TypeError(f"FILES contains {f!r}, which is not a file name.")
+            error_msg = f"FILES contains {f!r}, which is not a file name."
+            raise TypeError(error_msg)
     missing = [f for f in files if not (Path(data_dir) / f).is_file()]
     if missing:
         raise FileNotFoundError(
@@ -2783,59 +2794,67 @@ def validate_run_settings(
             + f"\n  looked in {data_dir}"
         )
     if not files and (not isinstance(pattern, str) or not pattern.strip()):
-        raise ValueError(
+        error_msg = (
             "PATTERN is empty and FILES is empty, so nothing "
             'would be listed. Use "*.xlsx".'
         )
+        raise ValueError(error_msg)
 
     mode = str(parameter_mode).strip().lower()
     if mode not in modes:
-        raise ValueError(
+        error_msg = (
             f"PARAMETER_MODE is {parameter_mode!r}; it must be "
             f"one of {', '.join(repr(m) for m in modes)}."
         )
+        raise ValueError(error_msg)
     if mode == "dict" and not parameters:
-        raise ValueError(
+        error_msg = (
             'PARAMETER_MODE is "dict" but PARAMETERS is empty. Dict mode '
             "takes every parameter from PARAMETERS and there is nothing to "
             'take — fill it in, or set PARAMETER_MODE = "ask".'
         )
+        raise ValueError(error_msg)
 
     method = str(dqdv_computation).strip().lower()
     if method not in methods:
-        raise ValueError(
+        error_msg = (
             f"DQDV_COMPUTATION is {dqdv_computation!r}; it must "
             f"be one of {', '.join(repr(m) for m in methods)}."
         )
+        raise ValueError(error_msg)
 
     if max_cycle is not None:
         if not isinstance(max_cycle, (int, np.integer)) or max_cycle < 1:
-            raise ValueError(
+            error_msg = (
                 f"MAX_CYCLE is {max_cycle!r}; it must be None or "
                 f"a whole number of cycles, 1 or more."
             )
+            raise ValueError(error_msg)
     if dqdv_bin_mV is not None:
         if (
             not isinstance(dqdv_bin_mV, (int, float, np.number))
             or not np.isfinite(dqdv_bin_mV)
             or not 0.05 <= dqdv_bin_mV <= 50
         ):
-            raise ValueError(
+            error_msg = (
                 f"DQDV_BIN_MV is {dqdv_bin_mV!r}; it must be None (let the "
                 f"measured profile choose) or a bin width in mV between "
                 f"0.05 and 50."
             )
+            raise ValueError(error_msg)
     if closure_sample is not None:
         if not isinstance(closure_sample, (int, np.integer)) or closure_sample < 3:
-            raise ValueError(
+            error_msg = (
                 f"CLOSURE_SAMPLE is {closure_sample!r}; it must be None "
                 f"(every half-cycle) or at least 3 — a median and a pass "
                 f"fraction over fewer than three fits is not a measurement."
             )
+            raise ValueError(error_msg)
     if not isinstance(run_peak_fitting, (bool, np.bool_)):
-        raise TypeError(
+        error_msg = (
             f"RUN_PEAK_FITTING is {run_peak_fitting!r}; it must be True or False."
         )
+        raise TypeError(error_msg)
 
     settings = {
         "data_dir": data_dir,
