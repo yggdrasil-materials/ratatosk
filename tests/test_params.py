@@ -1,5 +1,7 @@
 """Tests of the parameter collection and of the search for the data folder."""
 
+# pylint: disable=protected-access
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -25,13 +27,13 @@ def test_matching_files(pattern: str, expected: list[str], tmp_path: Path) -> No
     """Hidden companions of a spreadsheet are not counted as data."""
     for name in ("cell_b.xlsx", "cell_a.xlsx", "._cell_a.xlsx", "notes.txt"):
         (tmp_path / name).touch()
-    matches = params._matching_files(tmp_path, pattern)  # pylint: disable=protected-access
+    matches = params._matching_files(tmp_path, pattern)
     assert sorted(match.name for match in matches) == expected
 
 
 def test_matching_files_empty_pattern(tmp_path: Path) -> None:
     """An empty pattern matches the folder itself, so any folder will do."""
-    matches = params._matching_files(tmp_path, "")  # pylint: disable=protected-access
+    matches = params._matching_files(tmp_path, "")
     assert matches == [tmp_path]
 
 
@@ -76,3 +78,17 @@ def test_theoretical_capacity_must_be_a_number(capacity: object) -> None:
     }
     with pytest.raises(ValueError, match="theoretical_capacity_mAh_g"):
         params.parameters_from_dict({"cell": settings}, verbose=False)
+
+
+@pytest.mark.parametrize(
+    ("spec", "meta_key", "expected"),
+    [
+        pytest.param({"rate": 0.5}, "c_rate", 0.5, id="stated"),
+        pytest.param({"rate": ""}, "c_rate", 0.1, id="left blank"),
+        pytest.param({}, None, 1.0, id="default"),
+    ],
+)
+def test_first_given(spec: dict, meta_key: str | None, expected: float) -> None:
+    """A stated value wins over the cycler file, which wins over the default."""
+    value = params._first_given(spec, {"c_rate": 0.1}, "rate", 1.0, meta_key)
+    assert value == pytest.approx(expected)

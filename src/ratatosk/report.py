@@ -232,7 +232,7 @@ def _trailing_partial(t, dcol, in_progress):
     """
     if not in_progress:
         return None
-    cyc, step = sorted(in_progress)[0]
+    cyc, step = min(in_progress)
     prev = val = None
     if dcol is not None and "Cycle" in t:
         d = t.dropna(subset=["Cycle"])
@@ -273,7 +273,7 @@ def _find(folder, suffix, name, run_wide=False):
         # said this entry IS the group figure.
         if f.startswith("comparative_") and not run_wide:
             continue
-        if f.endswith(suffix.lstrip("_")) or f.endswith(suffix):
+        if f.endswith((suffix.lstrip("_"), suffix)):
             return folder / f
     return None
 
@@ -682,7 +682,7 @@ def _facts(
         dcol2 = cycle_column(t2, CAPACITY_COLUMN_ALIASES)
         if dcol2 is None:
             t2 = t2.iloc[0:0]
-        want = [1] + list((params or {}).get("key_cycles") or [])
+        want = [1, *((params or {}).get("key_cycles") or [])]
         if f.get("last_good_cycle"):
             want.append(f["last_good_cycle"])
         seen, base = set(), disc[0]
@@ -1473,7 +1473,7 @@ def _lineshape_sentence(f):
         # the data rather than as a unit flip. Inverting a range also reverses
         # its ends, so k_hi becomes the lower bound.
         _klo, _khi = float(s["k_lo"]), float(s["k_hi"])
-        if not (k > 1):
+        if _side == "low-voltage":
             _klo, _khi = (
                 (1.0 / _khi if _khi > 0 else float("nan")),
                 (1.0 / _klo if _klo > 0 else float("nan")),
@@ -2970,8 +2970,7 @@ def build_report(
             (
                 f"| {c} | {d:.0f} |"
                 if _var
-                else f"| {c} | {d:.0f} | "
-                f"{('%.0f%%' % pct) if pct is not None else '—'} |"
+                else f"| {c} | {d:.0f} | {f'{pct:.0f}%' if pct is not None else '—'} |"
             )
             for c, d, pct in f["key_capacities"]
         ]
@@ -3272,6 +3271,25 @@ def _pct(x):
     return f"{100 * x:.0f}%"
 
 
+def _number(value, decimals=0):
+    """
+    A number for a table cell, with a dash where there is none.
+
+    Parameters
+    ----------
+    value : float
+        The number to show.
+    decimals : int
+        Decimal places to show.
+
+    Returns
+    -------
+    str
+        The formatted number, or ``—`` when it is not finite.
+    """
+    return f"{value:.{decimals}f}" if np.isfinite(value) else "—"
+
+
 def _last_cell(last, last_cycle):
     """Last working capacity, with its cycle number when there is one."""
     if not np.isfinite(last):
@@ -3347,11 +3365,11 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
                 # whose charge step carried 1.45, so the run page saw a healthy
                 # number and the excess never appeared on it.
                 "fidelity": max(
-                    [
+                    (
                         v
                         for v in (f.get("integral_fidelity") or {}).values()
                         if np.isfinite(v)
-                    ],
+                    ),
                     key=lambda v: abs(v - 1.0),
                     default=np.nan,
                 ),
@@ -3819,14 +3837,13 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
             flags.append(f"{r.withheld} withheld")
         if r.partial:
             flags.append("still cycling")
-        fmt = lambda v, d=0: "—" if not np.isfinite(v) else f"{v:.{d}f}"
         m.append(
-            f"| {r.label} | {fmt(r.mass, 2)} | "
+            f"| {r.label} | {_number(r.mass, 2)} | "
             f"{'—' if not np.isfinite(r.cycles) else int(r.cycles)} | "
-            f"{fmt(r.first)} | "
+            f"{_number(r.first)} | "
             f"{_last_cell(r.last, r.last_cycle)} | "
-            f"{fmt(r.retention) + '%' if np.isfinite(r.retention) else '—'} | "
-            f"{fmt(r.ce, 1) + '%' if np.isfinite(r.ce) else '—'} | "
+            f"{_number(r.retention) + '%' if np.isfinite(r.retention) else '—'} | "
+            f"{_number(r.ce, 1) + '%' if np.isfinite(r.ce) else '—'} | "
             f"{', '.join(flags) if flags else 'none'} |"
         )
     m += [""]
@@ -4126,7 +4143,7 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
             | (T["fidelity"] > INTEGRAL_FIDELITY_CEILING)
         ).sum()
     )
-    _un_col = T["unattributed"] if "unattributed" in T else None
+    _un_col = T.get("unattributed")
     _un_vals = (
         [x for x in _un_col.tolist() if x is not None and np.isfinite(x)]
         if _un_col is not None

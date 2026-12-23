@@ -137,7 +137,7 @@ def make_case(
     areas = np.asarray(spec["areas"], float)
 
     clean = np.zeros_like(v)
-    for c, s, f, a in zip(centres, sigmas, fracs, areas):
+    for c, s, f, a in zip(centres, sigmas, fracs, areas, strict=True):
         clean += pseudo_voigt(v, c, s, f, a)
 
     bg = _background(v, spec["background"], spec["background_scale"])
@@ -155,7 +155,7 @@ def make_case(
     inwin = np.array(
         [
             float(trapezoid(pseudo_voigt(v, c, s, f, a), v))
-            for c, s, f, a in zip(centres, sigmas, fracs, areas)
+            for c, s, f, a in zip(centres, sigmas, fracs, areas, strict=True)
         ]
     )
 
@@ -331,15 +331,17 @@ def make_series(
         hc.case = case
         hc.meta["cycle"] = n
         cycles[n] = hc
-        for i in range(len(c)):
-            rows.append(
-                {
-                    "cycle": n,
-                    "component": i,
-                    "centre": float(c[i]),
-                    "sigma": float(sg_[i]),
-                    "area": float(hc.true_areas[i]),
-                }
+        rows.extend(
+            {
+                "cycle": n,
+                "component": i,
+                "centre": float(centre),
+                "sigma": float(sigma),
+                "area": float(area),
+            }
+            for i, (centre, sigma, area) in enumerate(
+                zip(c, sg_, hc.true_areas, strict=True)
             )
+        )
     truth = {k: [r[k] for r in rows] for k in rows[0]}
     return cycles, truth

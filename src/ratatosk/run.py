@@ -346,7 +346,7 @@ def _safe_dirname(name):
     out = out.strip().rstrip(". ") or "dataset"
     # Windows cannot create a directory named CON, PRN, AUX, NUL, COM1-9 or
     # LPT1-9, with or without an extension, and rejects a trailing space.
-    if out.split(".")[0].upper() in _WIN_RESERVED:
+    if out.split(".", maxsplit=1)[0].upper() in _WIN_RESERVED:
         out += "_"
     return out
 
@@ -374,6 +374,29 @@ def _dataset_folder(name, params, used=None):
             n += 1
         used.add(base)
     return base
+
+
+def _record_line(label, value):
+    """
+    One line of the dataset record, as a label and its value in columns.
+
+    Parameters
+    ----------
+    label : str
+        What the value is.
+    value : object
+        The value. A float is given to four figures and ``None`` is left blank.
+
+    Returns
+    -------
+    str
+        The line, with its line ending.
+    """
+    if value is None:
+        value = ""
+    elif isinstance(value, float):
+        value = f"{value:.4g}"
+    return f"{label:<30} {value}\n"
 
 
 def write_dataset_info(folder, name, params, manifest=None, decided=None):
@@ -433,17 +456,13 @@ def write_dataset_info(folder, name, params, manifest=None, decided=None):
         f.write("Ratatosk dataset record\n")
         f.write("=" * 58 + "\n")
         for k, v in rows:
-            if isinstance(v, float):
-                v = f"{v:.4g}"
-            f.write(f"{k:<30} {'' if v is None else v}\n")
+            f.write(_record_line(k, v))
         f.write("=" * 58 + "\n")
         if decided:
             f.write("\nWhat the pipeline measured and then used\n")
             f.write("-" * 58 + "\n")
             for k, v in decided.items():
-                if isinstance(v, float):
-                    v = f"{v:.4g}"
-                f.write(f"{k:<30} {'' if v is None else v}\n")
+                f.write(_record_line(k, v))
             f.write("-" * 58 + "\n")
         f.write("Full parameters and checksums: ../run_manifest.json\n")
 

@@ -569,10 +569,9 @@ def _flag_visual_outliers(caps, threshold=VISUAL_OUTLIER_FRACTION, groups=None):
             if pd.isna(cap):
                 flags[i] = True
                 continue
-            if len(prev_valid) >= 3:
-                if cap < threshold * np.median(prev_valid):
-                    flags[i] = True
-                    continue
+            if len(prev_valid) >= 3 and cap < threshold * np.median(prev_valid):
+                flags[i] = True
+                continue
             prev_valid.append(cap)
         return flags
 
@@ -3413,7 +3412,9 @@ def power_and_energy(
                     n_outliers = sum(outlier_flags)
                     if n_outliers > 0:
                         removed = [
-                            int(c) for c, f in zip(pe_df["Cycle"], outlier_flags) if f
+                            int(c)
+                            for c, f in zip(pe_df["Cycle"], outlier_flags, strict=True)
+                            if f
                         ]
                         print(
                             f"  {composition}: excluded {n_outliers} "
@@ -4141,7 +4142,9 @@ def average_discharge_voltage(
             n_outliers = sum(outlier_flags)
             if n_outliers > 0:
                 removed = [
-                    int(c) for c, f in zip(avg_v_df["Cycle"], outlier_flags) if f
+                    int(c)
+                    for c, f in zip(avg_v_df["Cycle"], outlier_flags, strict=True)
+                    if f
                 ]
                 print(
                     f"  {composition}: excluded {n_outliers} visual "
@@ -4241,7 +4244,7 @@ def average_discharge_voltage(
         else:
             comp_str = caption_compositions[0]
 
-        charge_rate = user_parameters.get(list(all_avg_voltage.keys())[0], {}).get(
+        charge_rate = user_parameters.get(next(iter(all_avg_voltage)), {}).get(
             "charge_rate_c", "the specified"
         )
 
@@ -4467,7 +4470,11 @@ def energy_efficiency(
             )
             n_outliers = sum(outlier_flags)
             if n_outliers > 0:
-                removed = [int(c) for c, f in zip(ee_df["Cycle"], outlier_flags) if f]
+                removed = [
+                    int(c)
+                    for c, f in zip(ee_df["Cycle"], outlier_flags, strict=True)
+                    if f
+                ]
                 print(
                     f"  {composition}: excluded {n_outliers} visual "
                     f"outlier(s) (<{VISUAL_OUTLIER_THRESHOLD * 100:.0f}% "
@@ -5260,14 +5267,14 @@ def rate_recovery(
             float(_pre_body["Discharge_mAh_g"].mean()),
         )
     ]
-    for _c in sorted(pre["Cycle"])[-2:]:
-        cands.append(
-            (
-                f"cycle {int(_c)}",
-                float(_c),
-                float(pre.loc[pre["Cycle"] == _c, "Discharge_mAh_g"].iloc[0]),
-            )
+    cands.extend(
+        (
+            f"cycle {int(_c)}",
+            float(_c),
+            float(pre.loc[pre["Cycle"] == _c, "Discharge_mAh_g"].iloc[0]),
         )
+        for _c in sorted(pre["Cycle"])[-2:]
+    )
     seen = set()
     for nm, x0, c0 in cands:
         if c0 <= 0 or round(x0, 3) in seen:
@@ -5484,7 +5491,7 @@ def rate_capability(
 
         # Assign C-rate labels to each cycle
         merged["C_rate"] = merged["Avg_Current_A"].apply(
-            lambda x: _current_to_crate(x, active_mass_mg, theoretical_cap)
+            _current_to_crate, args=(active_mass_mg, theoretical_cap)
         )
         merged["C_rate_label"] = merged["C_rate"].apply(_format_crate)
 
@@ -5702,7 +5709,7 @@ def rate_capability(
         )
 
         # Add capacity labels on bars
-        for bar, height in zip(bars, bar_heights):
+        for bar, height in zip(bars, bar_heights, strict=True):
             ax.text(
                 bar.get_x() + bar.get_width() / 2,
                 height + 1,
@@ -5860,8 +5867,8 @@ def rate_capability(
                     "n_cycles",
                     "first_cycle",
                     "last_cycle",
+                    *_extra,
                 ]
-                + _extra
             ]
             fpath = Path(save_location) / f"{name}_rate_capability_summary.csv"
             export_df.to_csv(fpath, index=False)

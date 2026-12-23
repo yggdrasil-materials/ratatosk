@@ -50,6 +50,7 @@ import re
 import warnings
 import zipfile
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -197,14 +198,13 @@ def extract_neware_metadata(source):
     # by one `except Exception`, so a corrupt file looked exactly like a
     # cycler that had not written its metadata: no prompt was pre-filled and
     # nothing said why. They are separated here, and neither is silent.
-    if isinstance(source, pd.ExcelFile):
-        if "test" not in source.sheet_names:
-            print(
-                f"      no 'test' sheet in this workbook "
-                f"(sheets: {', '.join(map(str, source.sheet_names))}) "
-                f"— nothing to pre-fill from"
-            )
-            return metadata
+    if isinstance(source, pd.ExcelFile) and "test" not in source.sheet_names:
+        print(
+            f"      no 'test' sheet in this workbook "
+            f"(sheets: {', '.join(map(str, source.sheet_names))}) "
+            f"— nothing to pre-fill from"
+        )
+        return metadata
     try:
         # These exports carry no default cell style, and openpyxl warns about
         # it once per file. It is not a problem with the data and it buries
@@ -2117,6 +2117,36 @@ _REQUIRED = ("composition", "theoretical_capacity_mAh_g", "electrode_type")
 _ELECTRODE_TYPES = ("Positive", "Negative")
 
 
+def _first_given(spec, meta, key, default=None, meta_key=None):
+    """
+    The value stated for a field, or the one the cycler file holds.
+
+    Parameters
+    ----------
+    spec : dict
+        Fields stated for the dataset. ``None`` and ``""`` count as not stated.
+    meta : dict
+        Fields read from the cycler file.
+    key : str
+        Field to look up in ``spec``.
+    default : object
+        Answer when neither source has the field.
+    meta_key : str | None
+        Field to look up in ``meta``. By default ``meta`` is not consulted.
+
+    Returns
+    -------
+    object
+        The first value found.
+    """
+    value = spec.get(key)
+    if value not in (None, ""):
+        return value
+    if meta_key and meta.get(meta_key) not in (None, ""):
+        return meta[meta_key]
+    return default
+
+
 def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
     """
     Build the same parameter record as `collect_parameters`, without prompting.
@@ -2133,8 +2163,8 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
     """
     cycler_metadata = cycler_metadata or {}
     out = {}
-    for name, spec in specs.items():
-        spec = dict(spec or {})
+    for name, given in specs.items():
+        spec = dict(given or {})
         meta = dict(cycler_metadata.get(name) or {})
         # THE LIBRARY IS A DEFAULT HERE TOO. A declarative run that names a
         # material the library knows should not have to restate its
@@ -2191,20 +2221,15 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
             raise ValueError(error_msg)
         spec["electrode_type"] = str(spec["electrode_type"]).strip().title()
 
-        def g(key, default=None, meta_key=None):
-            v = spec.get(key)
-            if v not in (None, ""):
-                return v
-            if meta_key and meta.get(meta_key) not in (None, ""):
-                return meta[meta_key]
-            return default
-
+        setting = partial(_first_given, spec, meta)
         mass = float(
-            g("active_material_mass_mg", 0.0, "active_material_mass_mg") or 0.0
+            setting("active_material_mass_mg", 0.0, "active_material_mass_mg") or 0.0
         )
-        diameter = float(g("electrode_diameter_mm", default_electrode_diameter_mm))
+        diameter = float(
+            setting("electrode_diameter_mm", default_electrode_diameter_mm)
+        )
         area = np.pi * (diameter / 20.0) ** 2  # mm -> cm, then pi r^2
-        blend = str(g("blend", "80/10/10"))
+        blend = str(setting("blend", "80/10/10"))
         try:
             parts = [float(x) for x in blend.split("/")]
             frac = parts[0] / sum(parts) if sum(parts) else 0.8
@@ -2213,59 +2238,63 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
         coating = mass / frac if frac else np.nan
         theo_g = float(spec["theoretical_capacity_mAh_g"])
         theo_mAh = theo_g * mass / 1000.0
-        c_rate = g("charge_rate_c", None, "c_rate")
+        c_rate = setting("charge_rate_c", None, "c_rate")
         try:
             c_rate_f = float(c_rate)
         except TypeError, ValueError:
             c_rate_f = np.nan
 
-        _chem = g(
+        _chem = setting(
             "battery_chemistry",
-            infer_chemistry(spec.get("composition"), g("electrolyte_composition", "")),
+            infer_chemistry(
+                spec.get("composition"), setting("electrolyte_composition", "")
+            ),
         )
         # Same order as the interactive path, minus the question it cannot
         # ask. `assumed` is recorded and printed as such rather than passing
         # for an inference.
         _ce_metal, _ce_metal_src = counter_electrode_metal(
             spec.get("composition"),
-            stated=g("counter_electrode_metal", None),
+            stated=setting("counter_electrode_metal", None),
             battery_chemistry=_chem,
-            electrolyte=g("electrolyte_composition", ""),
+            electrolyte=setting("electrolyte_composition", ""),
         )
         _counter = _estimate_counter_electrode_mass_mg(
             battery_chemistry=_chem, metal=_ce_metal
         )
-        _pal = str(g("colour_palette", default_palette))
+        _pal = str(setting("colour_palette", default_palette))
         if not isinstance(_counter, tuple):
             _counter = (_counter, None)
 
         rec = {
             "composition": spec["composition"],
-            "cell_id": g("cell_id", _suggest_cell_id(name, list(specs))),
+            "cell_id": setting("cell_id", _suggest_cell_id(name, list(specs))),
             "blend": blend,
             "active_material_mass_mg": mass,
             "theoretical_capacity_mAh_g": theo_g,
-            "theoretical_capacity_source": g("theoretical_capacity_source", "given"),
+            "theoretical_capacity_source": setting(
+                "theoretical_capacity_source", "given"
+            ),
             "theoretical_capacity_library_formula": _lib_formula,
-            "electrode_type": g("electrode_type", "Positive"),
+            "electrode_type": setting("electrode_type", "Positive"),
             "electrode_diameter_mm": diameter,
             "electrode_area_cm2": area,
             "active_fraction": frac,
             "total_electrode_coating_mg": coating,
             "active_loading_mg_cm2": mass / area if area else np.nan,
             "total_loading_mg_cm2": coating / area if area else np.nan,
-            "power_energy_analysis": bool(g("power_energy_analysis", True)),
+            "power_energy_analysis": bool(setting("power_energy_analysis", True)),
             # The COERCED rate. Storing the raw answer let a string or None
             # through, which printed as "None C" in the report and the
             # dataset_info file while the derived currents used the float.
             "charge_rate_c": (float(c_rate_f) if np.isfinite(c_rate_f) else None),
-            "key_cycles": list(g("key_cycles", default_key_cycles)),
-            "max_cycle": g("max_cycle"),
+            "key_cycles": list(setting("key_cycles", default_key_cycles)),
+            "max_cycle": setting("max_cycle"),
             "theoretical_capacity_mAh": theo_mAh,
             "theoretical_charge_current_mA": theo_mAh * c_rate_f,
             "theoretical_charge_rate_mAh_g": theo_g * c_rate_f,
-            "voltage_upper_V": g("voltage_upper_V", None, "voltage_upper_V"),
-            "voltage_lower_V": g("voltage_lower_V", None, "voltage_lower_V"),
+            "voltage_upper_V": setting("voltage_upper_V", None, "voltage_upper_V"),
+            "voltage_lower_V": setting("voltage_lower_V", None, "voltage_lower_V"),
             "voltage_window_source": (
                 "file"
                 if meta.get("voltage_upper_V") and "voltage_upper_V" not in spec
@@ -2273,13 +2302,15 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
             ),
             "voltage_limit_upper_V_from_file": meta.get("voltage_upper_V"),
             "voltage_limit_lower_V_from_file": meta.get("voltage_lower_V"),
-            "separator_type": g("separator_type", "glass fibre"),
-            "electrolyte_volume_uL": g("electrolyte_volume_uL", 100.0),
-            "electrolyte_composition": g("electrolyte_composition", ""),
+            "separator_type": setting("separator_type", "glass fibre"),
+            "electrolyte_volume_uL": setting("electrolyte_volume_uL", 100.0),
+            "electrolyte_composition": setting("electrolyte_composition", ""),
             # The estimator returns (mass, metal); 1.8.6 unpacked it and kept
             # both, because "97.6 mg of sodium" is a very different claim from
             # "97.6 mg" on its own.
-            "counter_electrode_mass_mg": g("counter_electrode_mass_mg", _counter[0]),
+            "counter_electrode_mass_mg": setting(
+                "counter_electrode_mass_mg", _counter[0]
+            ),
             "counter_electrode_metal": _counter[1],
             "counter_electrode_metal_source": _ce_metal_src,
             "counter_electrode_measured": "counter_electrode_mass_mg" in spec,
@@ -2292,13 +2323,13 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
             # real matplotlib colormap", not "give me one". Storing its result
             # put True in the palette field and seaborn tried to iterate it.
             "colour_palette": (_pal if _validate_palette(_pal) else default_palette),
-            "file_format": g("file_format", "png"),
+            "file_format": setting("file_format", "png"),
             # The analysis knobs, from the one table — the SAME defaults the
             # interactive path uses, taken from the same place so they cannot
             # drift apart again. 'auto' hands the choice to the code that
             # reads this dataset's own curve; give a number to override it.
-            **{k: g(k, v) for k, v in ANALYSIS_DEFAULTS.items()},
-            "anode_labels_swapped": str(g("electrode_type", "Positive")).lower()
+            **{k: setting(k, v) for k, v in ANALYSIS_DEFAULTS.items()},
+            "anode_labels_swapped": str(setting("electrode_type", "Positive")).lower()
             == "negative",
         }
         out[name] = rec
@@ -2648,9 +2679,7 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
     # wins wherever it lives, and the bare roots are only reached when no
     # named folder exists anywhere.
     _roots = _candidate_roots()
-    for leaf in DATA_DIR_LEAVES:
-        for root in _roots:
-            order.append(str(Path(root) / leaf))
+    order.extend(str(Path(root) / leaf) for leaf in DATA_DIR_LEAVES for root in _roots)
 
     found = ""
     for cand in order:
@@ -2822,33 +2851,34 @@ def validate_run_settings(
         )
         raise ValueError(error_msg)
 
-    if max_cycle is not None:
-        if not isinstance(max_cycle, (int, np.integer)) or max_cycle < 1:
-            error_msg = (
-                f"MAX_CYCLE is {max_cycle!r}; it must be None or "
-                f"a whole number of cycles, 1 or more."
-            )
-            raise ValueError(error_msg)
-    if dqdv_bin_mV is not None:
-        if (
-            not isinstance(dqdv_bin_mV, (int, float, np.number))
-            or not np.isfinite(dqdv_bin_mV)
-            or not 0.05 <= dqdv_bin_mV <= 50
-        ):
-            error_msg = (
-                f"DQDV_BIN_MV is {dqdv_bin_mV!r}; it must be None (let the "
-                f"measured profile choose) or a bin width in mV between "
-                f"0.05 and 50."
-            )
-            raise ValueError(error_msg)
-    if closure_sample is not None:
-        if not isinstance(closure_sample, (int, np.integer)) or closure_sample < 3:
-            error_msg = (
-                f"CLOSURE_SAMPLE is {closure_sample!r}; it must be None "
-                f"(every half-cycle) or at least 3 — a median and a pass "
-                f"fraction over fewer than three fits is not a measurement."
-            )
-            raise ValueError(error_msg)
+    if max_cycle is not None and (
+        not isinstance(max_cycle, (int, np.integer)) or max_cycle < 1
+    ):
+        error_msg = (
+            f"MAX_CYCLE is {max_cycle!r}; it must be None or "
+            f"a whole number of cycles, 1 or more."
+        )
+        raise ValueError(error_msg)
+    if dqdv_bin_mV is not None and (
+        not isinstance(dqdv_bin_mV, (int, float, np.number))
+        or not np.isfinite(dqdv_bin_mV)
+        or not 0.05 <= dqdv_bin_mV <= 50
+    ):
+        error_msg = (
+            f"DQDV_BIN_MV is {dqdv_bin_mV!r}; it must be None (let the "
+            f"measured profile choose) or a bin width in mV between "
+            f"0.05 and 50."
+        )
+        raise ValueError(error_msg)
+    if closure_sample is not None and (
+        not isinstance(closure_sample, (int, np.integer)) or closure_sample < 3
+    ):
+        error_msg = (
+            f"CLOSURE_SAMPLE is {closure_sample!r}; it must be None "
+            f"(every half-cycle) or at least 3 — a median and a pass "
+            f"fraction over fewer than three fits is not a measurement."
+        )
+        raise ValueError(error_msg)
     if not isinstance(run_peak_fitting, (bool, np.bool_)):
         error_msg = (
             f"RUN_PEAK_FITTING is {run_peak_fitting!r}; it must be True or False."

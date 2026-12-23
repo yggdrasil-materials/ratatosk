@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import re
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 
 import matplotlib.patheffects as path_effects
@@ -442,7 +443,7 @@ def _detect_short_halfcycles(data, step, threshold=SHORT_HALFCYCLE_THRESHOLD):
     Returns (complete, short): two sorted lists of cycle numbers.
     """
     if threshold <= 0.0:
-        all_cycles = sorted([c for c, s in data.keys() if s == step])
+        all_cycles = sorted([c for c, s in data if s == step])
         return all_cycles, []
 
     ranges = {}
@@ -495,7 +496,7 @@ def plot_dqdv_all_cycles(
         colour_palette = params.get("colour_palette", "viridis_r")
         data = result["data"]
 
-        all_cycles = sorted({c for c, s in data.keys()})
+        all_cycles = sorted({c for c, s in data})
 
         _, short_c = _detect_short_halfcycles(data, "Charge")
         _, short_d = _detect_short_halfcycles(data, "Discharge")
@@ -638,7 +639,7 @@ def plot_dqdv_key_cycles_combined(
         colour_palette = params.get("colour_palette", "viridis_r")
         data = result["data"]
 
-        available_cycles = sorted({c for c, s in data.keys()})
+        available_cycles = sorted({c for c, s in data})
         key_cycles = [c for c in key_cycles if c in available_cycles]
 
         if not key_cycles:
@@ -766,7 +767,7 @@ def plot_dqdv_key_cycles_split(
         composition = _get_display_name(name, params, user_parameters)
         data = result["data"]
 
-        available_cycles = sorted({c for c, s in data.keys()})
+        available_cycles = sorted({c for c, s in data})
         key_cycles = [c for c in key_cycles if c in available_cycles]
 
         if not key_cycles:
@@ -1036,7 +1037,8 @@ def plot_dqdv_waterfall(
             if _ratio > 1.5:
                 _big = sorted(
                     (c for c, a in _amp.items() if a / median_amp > 1.5),
-                    key=lambda c: -_amp[c],
+                    key=_amp.get,
+                    reverse=True,
                 )
                 print(
                     f"  {step}: cycle {_tall} is {_ratio:.1f}x the median "
@@ -1382,6 +1384,27 @@ def plot_preprocessing_qc(
         plt.close(fig)
 
 
+def _height_on_curve(voltage, dqdv, peaks):
+    """
+    Heights of peaks read off the curve that is drawn.
+
+    Parameters
+    ----------
+    voltage : numpy.ndarray
+        Voltages of the drawn curve, in increasing order.
+    dqdv : numpy.ndarray
+        The drawn dQ/dV at each voltage.
+    peaks : pandas.DataFrame
+        Peaks to place, with their ``voltage``.
+
+    Returns
+    -------
+    numpy.ndarray
+        The height of the curve at each peak.
+    """
+    return np.interp(np.asarray(peaks["voltage"], float), voltage, dqdv)
+
+
 def plot_detected_peaks(
     processed_dqdv,
     detected_peaks,
@@ -1405,10 +1428,10 @@ def plot_detected_peaks(
         ref_cycle = det["reference_cycle"]
         data = result["data"]
 
-        available = sorted({c for c, s in data.keys()})
+        available = sorted({c for c, s in data})
         # Which cycles have BOTH half-cycles present (a complete cycle).
         _steps_by_cycle = {}
-        for c, s in data.keys():
+        for c, s in data:
             _steps_by_cycle.setdefault(c, set()).add(s)
         complete_cycles = sorted(
             c
@@ -1475,8 +1498,7 @@ def plot_detected_peaks(
                     # Interpolating onto the drawn curve is correct whatever
                     # the columns mean, so this cannot drift again if the
                     # processing changes.
-                    def _on_curve(sub):
-                        return np.interp(np.asarray(sub["voltage"], float), v, dq)
+                    _on_curve = partial(_height_on_curve, v, dq)
 
                     if not primary.empty:
                         ax.scatter(
@@ -1654,12 +1676,12 @@ def plot_fit_quality(
         ref_cycle = det["reference_cycle"]
 
         if cycles_to_show is None:
-            available = sorted({c for c, s in data.keys()})
+            available = sorted({c for c, s in data})
             cycles_to_show_actual = sorted(
                 set([c for c in key_cycles if c in available][:5])
             )
             if ref_cycle not in cycles_to_show_actual and ref_cycle in available:
-                cycles_to_show_actual = sorted(set(cycles_to_show_actual + [ref_cycle]))
+                cycles_to_show_actual = sorted({*cycles_to_show_actual, ref_cycle})
 
             # Add worst-fitting converged cycle for honest QC
             converged = fs[fs["success"].eq(True)]
@@ -1668,7 +1690,7 @@ def plot_fit_quality(
                 worst_cycle = int(worst["cycle"])
                 if worst_cycle not in cycles_to_show_actual:
                     cycles_to_show_actual = sorted(
-                        set(cycles_to_show_actual + [worst_cycle])
+                        {*cycles_to_show_actual, worst_cycle}
                     )
                     print(
                         f"  Including cycle {worst_cycle} "
@@ -1682,7 +1704,7 @@ def plot_fit_quality(
                         worst2 = unseen.loc[unseen["r_squared"].idxmin()]
                         w2_cycle = int(worst2["cycle"])
                         cycles_to_show_actual = sorted(
-                            set(cycles_to_show_actual + [w2_cycle])
+                            {*cycles_to_show_actual, w2_cycle}
                         )
                         print(
                             f"  Including cycle {w2_cycle} "
@@ -1697,9 +1719,7 @@ def plot_fit_quality(
                 fail_cycle = int(failed["cycle"].iloc[0])
                 fail_step = failed["step"].iloc[0]
                 if fail_cycle not in cycles_to_show_actual:
-                    cycles_to_show_actual = sorted(
-                        set(cycles_to_show_actual + [fail_cycle])
-                    )
+                    cycles_to_show_actual = sorted({*cycles_to_show_actual, fail_cycle})
                     print(
                         f"  Including cycle {fail_cycle} (FAILED, {fail_step}) for QC"
                     )
@@ -1761,9 +1781,8 @@ def plot_fit_quality(
 
                     # Individual components
                     comps = result.eval_components(x=voltage)
-                    for comp_name, comp_vals in comps.items():
-                        if step == "Discharge":
-                            comp_vals = -comp_vals
+                    for comp_name, component in comps.items():
+                        comp_vals = -component if step == "Discharge" else component
 
                         if "bg_" in comp_name:
                             # Only if there IS one. With no free background
@@ -1940,7 +1959,7 @@ def _areas_are_capacities(summary, step=None):
         return True, ""
     _reason = ""
     _ok = True
-    for _k, _s in summary.items():
+    for _s in summary.values():
         if step is not None and _s.get("step") != step:
             continue
         if _s.get("area_retention_trustworthy") is False:
