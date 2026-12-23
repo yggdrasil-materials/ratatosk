@@ -45,10 +45,10 @@ number currently depends on either quantity.
 from __future__ import annotations
 
 import builtins as _builtins
-import glob
 import os
 import re
 import warnings
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -2382,7 +2382,7 @@ def pick_files_dialog(initialdir=None, title="Select one or more cycler files"):
         root.update()
         paths = filedialog.askopenfilenames(
             title=title,
-            initialdir=initialdir if initialdir and os.path.isdir(initialdir) else None,
+            initialdir=initialdir if initialdir and Path(initialdir).is_dir() else None,
             filetypes=[("Excel files", "*.xlsx *.xls"), ("All files", "*.*")],
         )
     except Exception:
@@ -2393,7 +2393,7 @@ def pick_files_dialog(initialdir=None, title="Select one or more cycler files"):
                 root.destroy()
             except Exception:
                 pass
-    return [os.path.abspath(p) for p in paths]
+    return [str(Path(p).absolute()) for p in paths]
 
 
 def select_files(
@@ -2420,7 +2420,7 @@ def select_files(
                 if verbose:
                     print(f"  {len(picked)} file(s) chosen from the dialog:")
                     for p in picked:
-                        print(f"    {os.path.basename(p)}")
+                        print(f"    {Path(p).name}")
                 return picked
             # An explicit Cancel. Fall through to the typed list rather than
             # loading everything, which is what Cancel plainly does not mean.
@@ -2448,7 +2448,7 @@ def choose_files(paths, verbose=True, headless=False, answer=None):
         return []
     groups = {}
     for i, p in enumerate(paths, 1):
-        base = os.path.splitext(os.path.basename(p))[0]
+        base = Path(p).stem
         # The chemistry is usually the second underscore- or hyphen-delimited
         # token; falling back to the first keeps unusual names together.
         toks = re.split(r"[_-]", base)
@@ -2498,7 +2498,7 @@ def choose_files(paths, verbose=True, headless=False, answer=None):
     if verbose:
         print(f"  loading {len(out)} of {len(paths)}:")
         for p in out:
-            print(f"    {os.path.splitext(os.path.basename(p))[0]}")
+            print(f"    {Path(p).stem}")
     return out
 
 
@@ -2543,8 +2543,8 @@ DATA_DIR_ENV = "RATATOSK_DATA_DIR"
 
 # Folder names to look for under each root, most specific first.
 DATA_DIR_LEAVES = (
-    os.path.join("Python Scripting", "Example Battery Data"),
-    os.path.join("Python Scripting", "Battery Data"),
+    str(Path("Python Scripting") / "Example Battery Data"),
+    str(Path("Python Scripting") / "Battery Data"),
     "Example Battery Data",
     "Battery Data",
     "",
@@ -2553,38 +2553,66 @@ DATA_DIR_LEAVES = (
 
 def _candidate_roots():
     """Places a data folder plausibly lives, most likely first."""
-    roots, home = [], os.path.expanduser("~")
+    roots = []
 
     def add(p):
-        if p and p not in roots:
-            roots.append(p)
+        if str(p) not in roots:
+            roots.append(str(p))
 
     # Cloud-drive mounts, however this machine spells them.
     if os.name == "nt":
         # Only drives that actually exist — probing a missing letter on
         # Windows can block for seconds on a disconnected network mapping.
         for _L in "GHIJKLMNOPQRSTUVWXYZABCDEF":
-            _d = f"{_L}:\\"
+            _d = Path(f"{_L}:\\")
             try:
-                if not os.path.exists(_d):
+                if not _d.exists():
                     continue
             except OSError:
                 continue
-            add(os.path.join(_d, "My Drive"))
-            add(os.path.join(_d, "Shared drives"))
+            add(_d / "My Drive")
+            add(_d / "Shared drives")
             add(_d)
+    home = Path("~").expanduser()
     for _n in ("Google Drive", "GoogleDrive", "OneDrive", "Dropbox"):
-        add(os.path.join(home, _n, "My Drive"))
-        add(os.path.join(home, _n))
-    add(os.path.join(home, "My Drive"))
-    add(os.path.join(home, "Documents"))
+        add(home / _n / "My Drive")
+        add(home / _n)
+    add(home / "My Drive")
+    add(home / "Documents")
     add(home)
     # Beside the notebook, and wherever the kernel happens to be running.
     try:
-        add(os.getcwd())
+        add(Path.cwd())
     except OSError:
         pass
     return roots
+
+
+def _matching_files(folder, pattern):
+    """
+    The entries of `folder` whose names match `pattern`, hidden ones left out.
+
+    An Excel lock file or a macOS `._` companion matches `*.xlsx` and holds no
+    data, so a folder of nothing else must not count as the data folder. An
+    empty pattern matches the folder itself.
+
+    Parameters
+    ----------
+    folder : str | Path
+        Folder to look in.
+    pattern : str
+        Shell-style pattern, such as ``*.xlsx``.
+
+    Returns
+    -------
+    list[Path]
+        The matching paths, in no particular order.
+    """
+    if not pattern:
+        return [Path(folder)]
+    return [
+        match for match in Path(folder).glob(pattern) if not match.name.startswith(".")
+    ]
 
 
 def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
@@ -2617,7 +2645,7 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
     _roots = _candidate_roots()
     for leaf in DATA_DIR_LEAVES:
         for root in _roots:
-            order.append(os.path.join(root, leaf) if leaf else root)
+            order.append(str(Path(root) / leaf))
 
     found = ""
     for cand in order:
@@ -2625,9 +2653,9 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
             continue
         tried.append(cand)
         try:
-            if not os.path.isdir(cand):
+            if not Path(cand).is_dir():
                 continue
-            if glob.glob(os.path.join(cand, pattern)):
+            if _matching_files(cand, pattern):
                 found = cand
                 break
             empty.append(cand)
@@ -2641,7 +2669,7 @@ def find_data_dir(pattern="*.xlsx", extra=(), verbose=True):
             _why = (
                 "$" + DATA_DIR_ENV
                 if env and found == env
-                else f"{len(glob.glob(os.path.join(found, pattern)))} "
+                else f"{len(_matching_files(found, pattern))} "
                 f"file(s) matching {pattern}"
             )
             print(entry("data folder", "found", _why))
@@ -2716,7 +2744,7 @@ def validate_run_settings(
             "between machines.",
         ]
         raise ValueError("\n".join(_msg))
-    if not os.path.isdir(data_dir):
+    if not Path(data_dir).is_dir():
         raise NotADirectoryError(
             f"DATA_DIR does not exist:\n    {data_dir}\n"
             f"Check the drive letter and that any network or Drive folder "
@@ -2732,10 +2760,10 @@ def validate_run_settings(
         )
     # The folder itself is created by `start_run`; what cannot be created is
     # a missing drive, and that is worth saying before an hour of fitting.
-    anchor = os.path.splitdrive(os.path.abspath(output_base))[0]
-    if anchor and not os.path.exists(anchor + os.sep):
+    drive = Path(output_base).absolute().drive
+    if drive and not Path(drive + os.sep).exists():
         raise NotADirectoryError(
-            f"OUTPUT_BASE is on {anchor} which is not available:\n    {output_base}"
+            f"OUTPUT_BASE is on {drive} which is not available:\n    {output_base}"
         )
 
     if isinstance(files, str):
@@ -2747,7 +2775,7 @@ def validate_run_settings(
     for f in files:
         if not isinstance(f, str):
             raise TypeError(f"FILES contains {f!r}, which is not a file name.")
-    missing = [f for f in files if not os.path.isfile(os.path.join(data_dir, f))]
+    missing = [f for f in files if not (Path(data_dir) / f).is_file()]
     if missing:
         raise FileNotFoundError(
             "FILES names files that are not in DATA_DIR:\n"
@@ -2827,7 +2855,7 @@ def validate_run_settings(
         print(
             entry(
                 "data",
-                os.path.basename(data_dir.rstrip("\\/")) or data_dir,
+                Path(data_dir.rstrip("\\/")).name or data_dir,
                 data_dir,
                 value_width=34,
             )
@@ -2835,7 +2863,7 @@ def validate_run_settings(
         print(
             entry(
                 "output",
-                os.path.basename(output_base.rstrip("\\/")),
+                Path(output_base.rstrip("\\/")).name,
                 output_base,
                 value_width=34,
             )

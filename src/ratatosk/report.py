@@ -32,6 +32,7 @@ import base64
 import html
 import os
 import re
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -180,16 +181,16 @@ _MIME = {
 
 def _embed(path):
     """Inline a figure as a data URI, with the MIME type its extension says."""
-    mime = _MIME.get(os.path.splitext(path)[1].lower())
+    mime = _MIME.get(Path(path).suffix.lower())
     if mime is None:
         # TIFF and PDF exports cannot be shown in a browser. Say so in the
         # report rather than emitting a data URI a browser will not render.
         return None
     try:
-        with open(path, "rb") as fh:
-            return f"data:{mime};base64," + base64.b64encode(fh.read()).decode("ascii")
+        encoded = base64.b64encode(Path(path).read_bytes()).decode("ascii")
     except OSError:
         return None
+    return f"data:{mime};base64,{encoded}"
 
 
 def _esc(x):
@@ -252,19 +253,20 @@ def _find(folder, suffix, name, run_wide=False):
     Without it the comparative-skip below refuses the only candidate there
     is, and the tile renders "(figure not found)".
     """
-    if not os.path.isdir(folder):
+    folder = Path(folder)
+    if not folder.is_dir():
         return None
-    exact = os.path.join(folder, f"{name}{suffix}")
-    if os.path.isfile(exact):
+    exact = folder / f"{name}{suffix}"
+    if exact.is_file():
         return exact
-    plain = os.path.join(folder, suffix)
-    if os.path.isfile(plain):
+    plain = folder / suffix
+    if plain.is_file():
         return plain
     if run_wide:
-        mirrored = os.path.join(folder, f"comparative_{suffix}")
-        if os.path.isfile(mirrored):
+        mirrored = folder / f"comparative_{suffix}"
+        if mirrored.is_file():
             return mirrored
-    for f in sorted(os.listdir(folder)):
+    for f in sorted(entry.name for entry in folder.iterdir()):
         # A run-wide figure is mirrored into every cell folder with a
         # 'comparative_' prefix. Matching one here would show the group
         # figure where the cell's own was asked for — unless the guide has
@@ -272,7 +274,7 @@ def _find(folder, suffix, name, run_wide=False):
         if f.startswith("comparative_") and not run_wide:
             continue
         if f.endswith(suffix.lstrip("_")) or f.endswith(suffix):
-            return os.path.join(folder, f)
+            return folder / f
     return None
 
 
@@ -2835,12 +2837,12 @@ def build_report(
         run_wide = bool(_entry[4]) if len(_entry) > 4 else False
         suf = suffix[:-4] + _ext if suffix.endswith(".png") else suffix
         path = (
-            _find(os.path.join(dataset_dir, folder), suf, name, run_wide)
+            _find(Path(dataset_dir) / folder, suf, name, run_wide)
             if dataset_dir
             else None
         )
         if path is None and dataset_dir and suf != suffix:
-            path = _find(os.path.join(dataset_dir, folder), suffix, name, run_wide)
+            path = _find(Path(dataset_dir) / folder, suffix, name, run_wide)
         figs.append((title, blurb, path, _rel(path, dataset_dir) if path else None))
 
     # ---------------------------------------------------------------- HTML
@@ -2919,7 +2921,7 @@ def build_report(
         elif path:
             h.append(
                 f"<p class='n'>(figure written as "
-                f"<code>{_esc(os.path.splitext(path)[1])}</code>, which "
+                f"<code>{_esc(Path(path).suffix)}</code>, which "
                 f"a browser cannot show — open it from the folder)</p>"
             )
         else:
@@ -3074,14 +3076,13 @@ def write_report(dataset_dir, name, **kwargs):
     numbers each per-cell page reported rather than recomputed.
     """
     html_doc, md, facts = build_report(name, dataset_dir=dataset_dir, **kwargs)
-    os.makedirs(dataset_dir, exist_ok=True)
-    ph = os.path.join(dataset_dir, "START_HERE.html")
-    pm = os.path.join(dataset_dir, "START_HERE.md")
-    with open(ph, "w", encoding="utf-8") as fh:
-        fh.write(html_doc)
-    with open(pm, "w", encoding="utf-8") as fh:
-        fh.write(md)
-    return ph, pm, facts
+    dataset_dir = Path(dataset_dir)
+    dataset_dir.mkdir(parents=True, exist_ok=True)
+    ph = dataset_dir / "START_HERE.html"
+    pm = dataset_dir / "START_HERE.md"
+    ph.write_text(html_doc, encoding="utf-8")
+    pm.write_text(md, encoding="utf-8")
+    return str(ph), str(pm), facts
 
 
 # =============================================================================
@@ -4294,14 +4295,14 @@ def build_run_summary(facts_by_name, *, run_id="", n_files=0):
 def write_run_summary(run_dir, facts_by_name, *, run_id="", n_files=0):
     """Write `RUN_SUMMARY.md` at the top of the run folder. Returns its path."""
     md, T, R = build_run_summary(facts_by_name, run_id=run_id, n_files=n_files)
-    path = os.path.join(run_dir, "RUN_SUMMARY.md")
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(md)
-    T.to_csv(os.path.join(run_dir, "RUN_SUMMARY.csv"), index=False)
+    run_dir = Path(run_dir)
+    path = run_dir / "RUN_SUMMARY.md"
+    path.write_text(md, encoding="utf-8")
+    T.to_csv(run_dir / "RUN_SUMMARY.csv", index=False)
     if not R.empty:
         # The REPORTED number for each material — mean, SD and n across its
         # replicates. Separate from RUN_SUMMARY.csv, which is per cell, so
         # that nobody has to re-derive a group statistic from the cells and
         # get ddof wrong.
-        R.to_csv(os.path.join(run_dir, "REPLICATE_SUMMARY.csv"), index=False)
-    return path
+        R.to_csv(run_dir / "REPLICATE_SUMMARY.csv", index=False)
+    return str(path)

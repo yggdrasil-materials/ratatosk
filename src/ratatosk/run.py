@@ -39,6 +39,7 @@ import re
 import shutil
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 import numpy as np
 
@@ -201,7 +202,7 @@ def _sha256(path, chunk=HASH_CHUNK):
     """Checksum a file without loading it into memory."""
     h = hashlib.sha256()
     try:
-        with open(path, "rb") as f:
+        with Path(path).open("rb") as f:
             for block in iter(lambda: f.read(chunk), b""):
                 h.update(block)
         return h.hexdigest()
@@ -276,20 +277,21 @@ def start_run(base_location, version, input_paths=None, note="", flags=None):
     """
     stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     run_id = f"{stamp}_v{version}"
-    # normpath so the manifest does not record a path with mixed
+    # Through Path so the manifest does not record a path with mixed
     # separators. Cell 2 builds save_location from a forward-slash string
     # via expanduser, which on Windows yields C:\Users\me/Documents/...
-    run_dir = os.path.normpath(os.path.join(base_location, "runs", run_id))
-    os.makedirs(run_dir, exist_ok=True)
+    run_path = Path(base_location) / "runs" / run_id
+    run_path.mkdir(parents=True, exist_ok=True)
+    run_dir = str(run_path)
 
     inputs = []
     for p in input_paths or []:
         try:
-            st = os.stat(p)
+            st = Path(p).stat()
             inputs.append(
                 {
-                    "path": os.path.abspath(p),
-                    "name": os.path.basename(p),
+                    "path": str(Path(p).absolute()),
+                    "name": Path(p).name,
                     "bytes": st.st_size,
                     "modified": datetime.fromtimestamp(st.st_mtime, UTC).isoformat(),
                     "sha256": _sha256(p),
@@ -320,10 +322,10 @@ def start_run(base_location, version, input_paths=None, note="", flags=None):
 
 
 def write_manifest(run_dir, manifest):
-    path = os.path.join(run_dir, "run_manifest.json")
-    with open(path, "w", encoding="utf-8") as f:
+    path = Path(run_dir) / "run_manifest.json"
+    with path.open("w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2, default=_jsonable)
-    return path
+    return str(path)
 
 
 _WIN_RESERVED = {"CON", "PRN", "AUX", "NUL"} | {
@@ -419,8 +421,9 @@ def write_dataset_info(folder, name, params, manifest=None, decided=None):
         ("Max cycle analysed", params.get("max_cycle") or "all cycles"),
     ]
     decided = dict(decided or {})
-    os.makedirs(folder, exist_ok=True)
-    with open(os.path.join(folder, "dataset_info.txt"), "w", encoding="utf-8") as f:
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "dataset_info.txt").open("w", encoding="utf-8") as f:
         f.write("Ratatosk dataset record\n")
         f.write("=" * 58 + "\n")
         for k, v in rows:
@@ -462,9 +465,10 @@ def organise_run(
     it twice is harmless and running it mid-analysis then again at the end
     simply picks up whatever arrived in between.
     """
-    if not run_dir or not os.path.isdir(run_dir):
+    if not run_dir or not Path(run_dir).is_dir():
         print("  No run folder to organise.")
         return {}
+    run_dir = Path(run_dir)
     # 1.8.7 read `user_parameters` out of the notebook's globals. In a package
     # there is no such namespace, so it is a parameter — and without it every
     # output lands in `_comparative/` because no filename matches a dataset.
@@ -477,9 +481,9 @@ def organise_run(
     }
 
     moved, longest = {}, 0
-    for fn in sorted(os.listdir(run_dir)):
-        src = os.path.join(run_dir, fn)
-        if not os.path.isfile(src) or fn == "run_manifest.json":
+    for src in sorted(run_dir.iterdir()):
+        fn = src.name
+        if not src.is_file() or fn == "run_manifest.json":
             continue
         owner, stem = COMPARATIVE_DIR, fn
         for nm in names:
@@ -489,32 +493,30 @@ def organise_run(
         # One cell loaded means the run-wide figures are that cell's own.
         if owner == COMPARATIVE_DIR and len(names) == 1:
             owner = folder_for[names[0]]
-        dest_dir = os.path.join(run_dir, owner, _classify(stem))
-        os.makedirs(dest_dir, exist_ok=True)
-        dest = os.path.join(dest_dir, fn)
-        if os.path.abspath(src) == os.path.abspath(dest):
+        stage_folder = Path(owner) / _classify(stem)
+        dest = run_dir / stage_folder / fn
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if src == dest:
             continue
-        if os.path.exists(dest):
-            os.remove(dest)
+        dest.unlink(missing_ok=True)
         shutil.move(src, dest)
-        longest = max(longest, len(os.path.abspath(dest)))
-        moved.setdefault(os.path.join(owner, _classify(stem)), []).append(fn)
+        longest = max(longest, len(str(dest.absolute())))
+        moved.setdefault(str(stage_folder), []).append(fn)
 
     # Mirror the run-wide figures into each cell folder.
-    comp_root = os.path.join(run_dir, COMPARATIVE_DIR)
-    if COPY_COMPARATIVE_TO_CELLS and len(names) > 1 and os.path.isdir(comp_root):
+    comp_root = run_dir / COMPARATIVE_DIR
+    if COPY_COMPARATIVE_TO_CELLS and len(names) > 1 and comp_root.is_dir():
         n_copied = 0
-        for stage in sorted(os.listdir(comp_root)):
-            stage_dir = os.path.join(comp_root, stage)
-            if not os.path.isdir(stage_dir):
+        for stage_dir in sorted(comp_root.iterdir()):
+            if not stage_dir.is_dir():
                 continue
-            for fn in sorted(os.listdir(stage_dir)):
-                src_f = os.path.join(stage_dir, fn)
-                if not os.path.isfile(src_f):
+            for src_f in sorted(stage_dir.iterdir()):
+                fn = src_f.name
+                if not src_f.is_file():
                     continue
                 for nm in names:
-                    tgt = os.path.join(run_dir, folder_for[nm], stage)
-                    os.makedirs(tgt, exist_ok=True)
+                    tgt = run_dir / folder_for[nm] / stage_dir.name
+                    tgt.mkdir(parents=True, exist_ok=True)
                     # Some run-wide figures are already called
                     # comparative_*.png, and blindly prefixing gave
                     # comparative_comparative_discharge_capacity.png.
@@ -523,15 +525,15 @@ def organise_run(
                         if fn.startswith(COMPARATIVE_COPY_PREFIX)
                         else COMPARATIVE_COPY_PREFIX + fn
                     )
-                    out = os.path.join(tgt, stem)
-                    if not os.path.exists(out):
+                    out = tgt / stem
+                    if not out.exists():
                         shutil.copy2(src_f, out)
                         n_copied += 1
                         # These are the LONGEST paths a run writes — a
                         # nested cell folder plus a 12-character prefix —
                         # and they were the ones the 260-character warning
                         # never measured.
-                        longest = max(longest, len(os.path.abspath(out)))
+                        longest = max(longest, len(str(out.absolute())))
         if verbose and n_copied:
             print(
                 f"      copied {n_copied} run-wide figure(s) into the "
@@ -540,8 +542,8 @@ def organise_run(
             )
 
     for nm in names:
-        d = os.path.join(run_dir, folder_for[nm])
-        if os.path.isdir(d):
+        d = run_dir / folder_for[nm]
+        if d.is_dir():
             # The manifest is passed in. `globals().get('RUN_MANIFEST')`
             # was a leftover of the notebook-globals pattern this module
             # exists to remove: run.py's own globals never hold it, so every
@@ -602,12 +604,12 @@ def finalise_run(
         for fn in sorted(fns):
             if fn == "run_manifest.json":
                 continue
-            fp = os.path.join(root, fn)
-            size = os.path.getsize(fp)
+            fp = Path(root) / fn
+            size = fp.stat().st_size
             files.append(
                 {
                     "name": fn,
-                    "path": os.path.relpath(fp, run_dir).replace(os.sep, "/"),
+                    "path": fp.relative_to(run_dir).as_posix(),
                     "bytes": size,
                     "empty": size == 0,
                     "sha256": _sha256(fp),
@@ -702,13 +704,13 @@ def freeze_run(run_dir=None, label="", base_location=None):
     if not run_dir or not base:
         print("  Nothing to freeze.")
         return None
-    tag = f"{os.path.basename(run_dir)}{('_' + label) if label else ''}"
-    dest = os.path.join(base, FREEZE_ROOT_NAME, tag)
-    if os.path.exists(dest):
+    tag = f"{Path(run_dir).name}{('_' + label) if label else ''}"
+    dest = Path(base) / FREEZE_ROOT_NAME / tag
+    if dest.exists():
         print(f"  Already frozen: {dest}")
-        return dest
+        return str(dest)
     shutil.copytree(run_dir, dest)
-    with open(os.path.join(dest, "README.txt"), "w", encoding="utf-8") as f:
+    with (dest / "README.txt").open("w", encoding="utf-8") as f:
         f.write(
             f"Frozen Ratatosk run\n"
             f"Label: {label or '(none)'}\n"
@@ -718,7 +720,7 @@ def freeze_run(run_dir=None, label="", base_location=None):
             f"in run_manifest.json.\n"
         )
     print(f"  Frozen to: {dest}")
-    return dest
+    return str(dest)
 
 
 def dataset_folders(all_params, dataset_names=None):

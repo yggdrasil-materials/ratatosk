@@ -50,7 +50,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import io as _io
-import os
+from pathlib import Path
 
 import matplotlib.colors as mcolors
 import matplotlib.pyplot as plt
@@ -876,7 +876,7 @@ def voltage_profiles(
         if save_location:
             file_format = params.get("file_format", "png")
             filename = f"{name}_full_voltage_profile.{file_format}"
-            filepath = os.path.join(save_location, filename)
+            filepath = Path(save_location) / filename
             fig.savefig(filepath, dpi=300, bbox_inches="tight")
             saved(filepath)
 
@@ -1668,7 +1668,7 @@ def cycling_summary(
             combined = combined.sort_values("Cycle").reset_index(drop=True)
 
             if save_location:
-                fpath = os.path.join(save_location, "cycling_performance_summary.csv")
+                fpath = Path(save_location) / "cycling_performance_summary.csv"
                 combined.to_csv(fpath, index=False)
                 saved(fpath)
 
@@ -1998,7 +1998,7 @@ def voltage_profiles_key(
         if save_location:
             file_format = params.get("file_format", "png")
             filename = f"{name}_key_cycles_voltage_profile.{file_format}"
-            filepath = os.path.join(save_location, filename)
+            filepath = Path(save_location) / filename
             fig.savefig(filepath, dpi=300, bbox_inches="tight")
             saved(filepath)
 
@@ -2240,7 +2240,7 @@ def cycle_life(
         if save_location:
             file_format = params.get("file_format", "png")
             filename = f"{name}_cycle_life.{file_format}"
-            filepath = os.path.join(save_location, filename)
+            filepath = Path(save_location) / filename
             fig.savefig(filepath, dpi=300, bbox_inches="tight")
             saved(filepath)
 
@@ -2503,9 +2503,9 @@ def comparative_capacity(
         print(bullet(caption, indent=2, label_width=2))
 
     if save_location:
-        filepath = os.path.join(
-            save_location,
-            f"comparative_discharge_capacity.{_run_image_format(user_parameters)}",
+        filepath = (
+            Path(save_location)
+            / f"comparative_discharge_capacity.{_run_image_format(user_parameters)}"
         )
         fig.savefig(filepath, dpi=300, bbox_inches="tight")
         saved(filepath)
@@ -2801,9 +2801,9 @@ def capacity_retention(
         print(bullet(caption, indent=2, label_width=2))
 
     if save_location:
-        filepath = os.path.join(
-            save_location,
-            f"capacity_retention_vs_cycle.{_run_image_format(user_parameters)}",
+        filepath = (
+            Path(save_location)
+            / f"capacity_retention_vs_cycle.{_run_image_format(user_parameters)}"
         )
         fig.savefig(filepath, dpi=300, bbox_inches="tight")
         saved(filepath)
@@ -3032,9 +3032,9 @@ def fade_rate(
         print(bullet(caption, indent=2, label_width=2))
 
         if save_location:
-            fpath = os.path.join(
-                save_location,
-                f"capacity_fade_percentage.{_run_image_format(user_parameters)}",
+            fpath = (
+                Path(save_location)
+                / f"capacity_fade_percentage.{_run_image_format(user_parameters)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -3093,9 +3093,9 @@ def fade_rate(
         print(bullet(caption, indent=2, label_width=2))
 
         if save_location:
-            fpath = os.path.join(
-                save_location,
-                f"capacity_change_per_cycle.{_run_image_format(user_parameters)}",
+            fpath = (
+                Path(save_location)
+                / f"capacity_change_per_cycle.{_run_image_format(user_parameters)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -3168,9 +3168,9 @@ def fade_rate(
                 print(bullet(caption, indent=2, label_width=2))
 
                 if save_location:
-                    fpath = os.path.join(
-                        save_location,
-                        f"capacity_loss_per_{ROLLING_WINDOW}_cycles.{_run_image_format(user_parameters)}",
+                    fpath = (
+                        Path(save_location)
+                        / f"capacity_loss_per_{ROLLING_WINDOW}_cycles.{_run_image_format(user_parameters)}"
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
@@ -3545,9 +3545,9 @@ def power_and_energy(
                 _set_lim_with_padding(ax, "y", bottom=0)
                 plt.tight_layout()
                 if save_location:
-                    fpath = os.path.join(
-                        save_location,
-                        f"energy_per_active_mass_vs_cycle.{_run_image_format(user_parameters)}",
+                    fpath = (
+                        Path(save_location)
+                        / f"energy_per_active_mass_vs_cycle.{_run_image_format(user_parameters)}"
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
@@ -3585,9 +3585,9 @@ def power_and_energy(
                 _set_lim_with_padding(ax, "y", bottom=0)
                 plt.tight_layout()
                 if save_location:
-                    fpath = os.path.join(
-                        save_location,
-                        f"energy_per_electrode_mass_vs_cycle.{_run_image_format(user_parameters)}",
+                    fpath = (
+                        Path(save_location)
+                        / f"energy_per_electrode_mass_vs_cycle.{_run_image_format(user_parameters)}"
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
@@ -3621,9 +3621,9 @@ def power_and_energy(
                 _set_lim_with_padding(ax, "y", bottom=0)
                 plt.tight_layout()
                 if save_location:
-                    fpath = os.path.join(
-                        save_location,
-                        f"energy_per_area_vs_cycle.{_run_image_format(user_parameters)}",
+                    fpath = (
+                        Path(save_location)
+                        / f"energy_per_area_vs_cycle.{_run_image_format(user_parameters)}"
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
@@ -3689,9 +3689,9 @@ def power_and_energy(
                 _set_lim_with_padding(ax, "y", bottom=0)
                 plt.tight_layout()
                 if save_location:
-                    fpath = os.path.join(
-                        save_location,
-                        f"{fname}_vs_cycle.{_run_image_format(user_parameters)}",
+                    fpath = (
+                        Path(save_location)
+                        / f"{fname}_vs_cycle.{_run_image_format(user_parameters)}"
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
@@ -3788,9 +3788,9 @@ def power_and_energy(
                 _set_lim_with_padding(ax, "y", bottom=0)
                 plt.tight_layout()
                 if save_location:
-                    fpath = os.path.join(
-                        save_location,
-                        f"ragone_{RAGONE_BASIS}_basis.{_run_image_format(user_parameters)}",
+                    fpath = (
+                        Path(save_location)
+                        / f"ragone_{RAGONE_BASIS}_basis.{_run_image_format(user_parameters)}"
                     )
                     fig.savefig(fpath, dpi=300, bbox_inches="tight")
                     saved(fpath)
@@ -3943,9 +3943,9 @@ def power_and_energy(
                     print(bullet(caption, indent=2, label_width=2))
 
                     if save_location:
-                        fpath = os.path.join(
-                            save_location,
-                            f"areal_discharge_capacity_vs_cycle.{_run_image_format(user_parameters)}",
+                        fpath = (
+                            Path(save_location)
+                            / f"areal_discharge_capacity_vs_cycle.{_run_image_format(user_parameters)}"
                         )
                         fig.savefig(fpath, dpi=300, bbox_inches="tight")
                         saved(fpath)
@@ -4029,7 +4029,7 @@ def power_and_energy(
             # --- Export ---
             for name, pe_df in all_pe_data.items():
                 if save_location:
-                    fpath = os.path.join(save_location, f"{name}_power_energy_data.csv")
+                    fpath = Path(save_location) / f"{name}_power_energy_data.csv"
                     pe_df.to_csv(fpath, index=False)
                     saved(fpath)
 
@@ -4285,9 +4285,9 @@ def average_discharge_voltage(
 
         # Save
         if save_location:
-            filepath = os.path.join(
-                save_location,
-                f"average_discharge_voltage_vs_cycle.{_run_image_format(user_parameters)}",
+            filepath = (
+                Path(save_location)
+                / f"average_discharge_voltage_vs_cycle.{_run_image_format(user_parameters)}"
             )
             fig.savefig(filepath, dpi=300, bbox_inches="tight")
             saved(filepath)
@@ -4298,9 +4298,7 @@ def average_discharge_voltage(
         # Export
         if save_location:
             for name, avdf in all_avg_voltage.items():
-                fpath = os.path.join(
-                    save_location, f"{name}_avg_{_avg_v_word}_voltage.csv"
-                )
+                fpath = Path(save_location) / f"{name}_avg_{_avg_v_word}_voltage.csv"
                 avdf.to_csv(fpath, index=False)
                 saved(fpath)
     else:
@@ -4725,8 +4723,9 @@ def energy_efficiency(
 
             # Save
             if save_location:
-                filepath = os.path.join(
-                    save_location, f"{name}_energy_efficiency.{image_format(params)}"
+                filepath = (
+                    Path(save_location)
+                    / f"{name}_energy_efficiency.{image_format(params)}"
                 )
                 fig.savefig(filepath, dpi=300, bbox_inches="tight")
                 saved(filepath)
@@ -4820,9 +4819,9 @@ def energy_efficiency(
             print(bullet(caption, indent=2, label_width=2))
 
             if save_location:
-                filepath = os.path.join(
-                    save_location,
-                    f"comparative_energy_efficiency.{_run_image_format(user_parameters)}",
+                filepath = (
+                    Path(save_location)
+                    / f"comparative_energy_efficiency.{_run_image_format(user_parameters)}"
                 )
                 fig.savefig(filepath, dpi=300, bbox_inches="tight")
                 saved(filepath)
@@ -4833,7 +4832,7 @@ def energy_efficiency(
         # --- Export ---
         if save_location:
             for name, ee_df in all_ee_data.items():
-                fpath = os.path.join(save_location, f"{name}_energy_efficiency.csv")
+                fpath = Path(save_location) / f"{name}_energy_efficiency.csv"
                 ee_df.to_csv(fpath, index=False)
                 saved(fpath)
 
@@ -5785,8 +5784,8 @@ def rate_capability(
         print(bullet(caption, indent=2, label_width=2))
 
         if save_location:
-            fpath = os.path.join(
-                save_location, f"{name}_rate_capability.{image_format(params)}"
+            fpath = (
+                Path(save_location) / f"{name}_rate_capability.{image_format(params)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -5860,8 +5859,9 @@ def rate_capability(
         print(bullet(caption, indent=2, label_width=2))
 
         if save_location:
-            fpath = os.path.join(
-                save_location, f"{name}_rate_capability_cycling.{image_format(params)}"
+            fpath = (
+                Path(save_location)
+                / f"{name}_rate_capability_cycling.{image_format(params)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -5903,7 +5903,7 @@ def rate_capability(
                 ]
                 + _extra
             ]
-            fpath = os.path.join(save_location, f"{name}_rate_capability_summary.csv")
+            fpath = Path(save_location) / f"{name}_rate_capability_summary.csv"
             export_df.to_csv(fpath, index=False)
             saved(fpath)
 

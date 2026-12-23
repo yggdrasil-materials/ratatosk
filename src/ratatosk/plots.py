@@ -54,8 +54,8 @@ everywhere including the parameter names.
 
 from __future__ import annotations
 
-import os
 import re
+from pathlib import Path
 
 import matplotlib.patheffects as path_effects
 import matplotlib.pyplot as plt
@@ -612,9 +612,9 @@ def plot_dqdv_all_cycles(
         _caption(caption)
 
         if save_location:
-            fpath = os.path.join(
-                save_location,
-                f"{name}_dQdV_all_cycles.{image_format(params, file_format)}",
+            fpath = (
+                Path(save_location)
+                / f"{name}_dQdV_all_cycles.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -741,9 +741,9 @@ def plot_dqdv_key_cycles_combined(
         _caption(caption)
 
         if save_location:
-            fpath = os.path.join(
-                save_location,
-                f"{name}_dQdV_key_cycles.{image_format(params, file_format)}",
+            fpath = (
+                Path(save_location)
+                / f"{name}_dQdV_key_cycles.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -833,9 +833,9 @@ def plot_dqdv_key_cycles_split(
         plt.tight_layout()
 
         if save_location:
-            fpath = os.path.join(
-                save_location,
-                f"{name}_dQdV_key_cycles_split.{image_format(params, file_format)}",
+            fpath = (
+                Path(save_location)
+                / f"{name}_dQdV_key_cycles_split.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -1054,9 +1054,9 @@ def plot_dqdv_waterfall(
         plt.tight_layout()
 
         if save_location:
-            fpath = os.path.join(
-                save_location,
-                f"{name}_dQdV_waterfall_{step}.{image_format(params, file_format)}",
+            fpath = (
+                Path(save_location)
+                / f"{name}_dQdV_waterfall_{step}.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -1295,10 +1295,9 @@ def plot_dqdv_heatmap(
         fig.tight_layout(rect=(0, _note_room, 1, 1))
 
         if save_location:
-            fpath = os.path.join(
-                save_location,
+            fpath = Path(save_location) / (
                 f"{name}_dQdV_heatmap_{step}{suffix}"
-                f".{image_format(params, file_format)}",
+                f".{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -1370,9 +1369,9 @@ def plot_preprocessing_qc(
 
         plt.tight_layout()
         if save_location:
-            fpath = os.path.join(
-                save_location,
-                f"{name}_preprocessing_qc.{image_format(params, file_format)}",
+            fpath = (
+                Path(save_location)
+                / f"{name}_preprocessing_qc.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -1564,9 +1563,9 @@ def plot_detected_peaks(
 
         plt.tight_layout()
         if save_location:
-            fpath = os.path.join(
-                save_location,
-                f"{name}_detected_peaks.{image_format(params, file_format)}",
+            fpath = (
+                Path(save_location)
+                / f"{name}_detected_peaks.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -1896,8 +1895,9 @@ def plot_fit_quality(
         )
 
         if save_location:
-            fpath = os.path.join(
-                save_location, f"{name}_peak_fits.{image_format(params, file_format)}"
+            fpath = (
+                Path(save_location)
+                / f"{name}_peak_fits.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -2144,9 +2144,9 @@ def plot_tracked_trends(tracked, user_parameters, save_location=None, file_forma
 
             plt.tight_layout()
             if save_location:
-                fpath = os.path.join(
-                    save_location,
-                    f"{name}_peak_trends_{step}.{image_format(params, file_format)}",
+                fpath = (
+                    Path(save_location)
+                    / f"{name}_peak_trends_{step}.{image_format(params, file_format)}"
                 )
                 fig.savefig(fpath, dpi=300, bbox_inches="tight")
                 saved(fpath)
@@ -2289,8 +2289,9 @@ def plot_delta_v(
 
         plt.tight_layout()
         if save_location:
-            fpath = os.path.join(
-                save_location, f"{name}_delta_v.{image_format(params, file_format)}"
+            fpath = (
+                Path(save_location)
+                / f"{name}_delta_v.{image_format(params, file_format)}"
             )
             fig.savefig(fpath, dpi=300, bbox_inches="tight")
             saved(fpath)
@@ -2498,9 +2499,9 @@ def plot_capacity_attribution(
 
             plt.tight_layout()
             if save_location:
-                fpath = os.path.join(
-                    save_location,
-                    f"{name}_capacity_attribution_{step}.{image_format(params, file_format)}",
+                fpath = (
+                    Path(save_location)
+                    / f"{name}_capacity_attribution_{step}.{image_format(params, file_format)}"
                 )
                 fig.savefig(fpath, dpi=300, bbox_inches="tight")
                 saved(fpath)
