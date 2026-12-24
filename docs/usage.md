@@ -77,11 +77,12 @@ Once you have change the parameter(s) you wish to modify you should save the fil
 ### Output
 
 Everything produced from a data file is saved in a directory named after that file, inside `output_dir`. The
-configuration that was used is saved beside these directories.
+configuration that was used and a copy of the log are saved beside these directories.
 
 ```text
 output/
 ├── config_2026-12-23-223857.yaml
+├── log_2026-12-23-223812.log
 ├── cell_a/
 │   ├── cycle_integrity.csv
 │   ├── fitted_parameters.csv
@@ -100,6 +101,23 @@ their size, colours and format (`file_format`, which may be `png`, `svg` or `pdf
 
 Give each data file a different name. Files that share a name share a directory, even if they come from different
 directories, and `ratatosk` warns that they will overwrite each other's results.
+
+### Log messages
+
+Files are processed in parallel, so their messages are mixed together. Each message about a data file starts with the
+name of that file. Messages without a name are about the whole run.
+
+```text
+[cell_a] : Loaded all worksheets.
+[cell_b] : peak fitting is switched off.
+[cell_a] : 16 cycles, retention at cycle 16 = 68.2%
+```
+
+A message may take up several lines. The name is on the first of them, and the lines are always kept together.
+
+The messages are shown on screen and saved in `output_dir`, in a file named after the time the run started, such as
+`log_2026-12-23-223812.log`. The option `--log-level` sets which messages are shown and saved. If the analysis of a file
+fails, the log gives the reason.
 
 ## Notebooks
 

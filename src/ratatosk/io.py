@@ -482,20 +482,20 @@ def read_neware(
         }
     )
     sheet = sheet if sheet is not None else "record"
-    logger.info(f"  Extracting {name}")
+    logger.info(f"[{name}] : Extracting worksheets.")
     df = _tidy_df(sheets[sheet]).rename(columns=columns)
     for column in _NUMERIC:
         if column in df.columns:
             df[column] = pd.to_numeric(df[column], errors="coerce")
         else:
-            logger.info(f"{path} : Missing column {column}")
+            logger.info(f"[{name}] : Missing column {column}")
 
     df, swapped = _apply_electrode_convention(df, electrode_type)
     n_cyc = int(df["Cycle"].nunique()) if "Cycle" in df else 0
     log_msg = (
-        f"      {len(df):,} records, {n_cyc} cycles [anode: labels swapped]"
+        f"[{name}] : {len(df):,} records, {n_cyc} cycles [anode: labels swapped]"
         if swapped
-        else "Anodes were not swapped."
+        else f"[{name}] : Anodes were not swapped."
     )
     logger.info(log_msg)
     parameters = Parameters() if parameters is None else parameters
@@ -652,7 +652,7 @@ def extract_neware_metadata(
     sheet = sheet if sheet is not None else "record"
     if sheet not in sheets:
         logger.info(
-            f"{filename} : Missing {sheet} worksheet, can not extract metadata."
+            f"[{Path(filename or '').stem}] : Missing {sheet} worksheet, can not extract metadata."
         )
         return metadata
     df = sheets[sheet]

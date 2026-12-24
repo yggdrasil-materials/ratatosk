@@ -733,7 +733,7 @@ def plot_dqdv_all_cycles(
             )
 
         if not plot_cycles:
-            logger.warning(f"  No complete cycles for {name}")
+            logger.warning(f"[{name}] : No complete cycles.")
             continue
 
         fig, ax = plt.subplots(figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height))
@@ -883,7 +883,7 @@ def plot_dqdv_key_cycles_combined(
         key_cycles = [c for c in key_cycles if c in available_cycles]
 
         if not key_cycles:
-            logger.warning(f"  No key cycles found for {name}")
+            logger.warning(f"[{name}] : No key cycles found.")
             continue
 
         fig, ax = plt.subplots(figsize=(FIGURE_SIZE.width, FIGURE_SIZE.height))
@@ -1173,7 +1173,7 @@ def plot_dqdv_waterfall(
             )
 
         if not cycles_to_plot:
-            logger.warning(f"  No {step} data found for {name}.")
+            logger.warning(f"[{name}] : No {step} data found.")
             continue
 
         n_cycles = len(cycles_to_plot)
@@ -1457,7 +1457,7 @@ def plot_dqdv_heatmap(
         # rather than a repeated endpoint, and `nanpercentile` raises on one.
         if not np.isfinite(plot_data).any():
             logger.warning(
-                f"  {name}: no {step.lower()} data in the analysed window, "
+                f"[{name}] : no {step.lower()} data in the analysed window, "
                 f"heatmap skipped"
             )
             plt.close(fig)

@@ -11,11 +11,6 @@ from pathlib import Path
 from pkgutil import get_data
 from typing import TYPE_CHECKING, Any
 
-if TYPE_CHECKING:
-    import argparse
-
-    import pandas as pd
-
 import matplotlib.pyplot as plt
 from art import tprint
 from loguru import logger
@@ -31,11 +26,18 @@ from ratatosk import (
     detection,
     integrity,
     io,
+    logs,
     peak_fitting,
     plotting,
     preprocess,
     tracking,
 )
+
+if TYPE_CHECKING:
+    import argparse
+
+    import pandas as pd
+    from loguru import Logger
 
 
 def _log_setup(_config: dict[str, Any]) -> None:
@@ -49,8 +51,8 @@ def _log_setup(_config: dict[str, Any]) -> None:
     """
     logger.info(f"Base directory                      : {_config['base_dir']}")
     logger.info(f"Output directory                    : {_config['output_dir']}")
-    logger.info(f"Cores                               : {_config['log_level']}")
-    logger.info(f"Log-level                           : {_config['cores']}")
+    logger.info(f"Cores                               : {_config['cores']}")
+    logger.info(f"Log-level                           : {_config['log_level']}")
     logger.info(f"File Extension                      : {_config['file_ext']}")
 
 
@@ -64,7 +66,22 @@ def _set_logging(log_level: str = "info") -> None:
         Logging level.
     """
     logger.remove()
-    logger.add(sys.stderr, level=log_level.upper())
+    # Queued, so that a worker process can be given the logger and have its messages shown by this one.
+    logger.add(sys.stderr, level=log_level.upper(), enqueue=True)
+
+
+def _start_worker(worker_logger: Logger) -> None:
+    """
+    Set up a worker process, which does not always inherit the settings of the process that starts it.
+
+    Parameters
+    ----------
+    worker_logger : Logger
+        The logger of the process that starts it, which shows and saves the messages of both.
+    """
+    worker_logger.reinstall()
+    # A worker has no screen to draw on, so its figures are only ever saved.
+    plt.switch_backend("agg")
 
 
 def _parse_configuration(
@@ -84,6 +101,9 @@ def _parse_configuration(
         The configuration, the defaults updated with the configuration file and command line options taking
         precedence.
     """
+    # A level given on the command line applies from the start, one in the configuration once that has been read.
+    if log_level := getattr(args, "log_level", None):
+        _set_logging(log_level)
     # Parse command line options, load config (or default) and update with command line options
     config_file = args.config_file if args is not None else None
     yaml = YAML(typ="safe")
@@ -101,7 +121,6 @@ def _parse_configuration(
     # Create base output directory
     _config["output_dir"] = Path(_config["output_dir"])
     _config["output_dir"].mkdir(parents=True, exist_ok=True)
-    _log_setup(_config=_config)
     return classes.Parameters(**_config)
 
 
@@ -136,7 +155,8 @@ def analysis(
     The stages act on the `Dataset` in turn, each taking the results of those before it: preprocessing, cycle
     integrity, peak detection, peak fitting (when ``run_peak_fitting`` is set), the quality of the fit, and peak
     tracking. Tables are then written to a directory named after the file within ``output_dir``, and the figures are
-    drawn last of all, to the same directory.
+    drawn last of all, to the same directory. Every message logged on the way starts with ``[name] :``, where ``name``
+    is the file's stem.
 
     Parameters
     ----------
@@ -146,6 +166,37 @@ def analysis(
         `Parameters` configuration object.
     file_structures : classes.FileStructures, optional
         `FileStructures` configuration object.
+
+    Returns
+    -------
+    tuple[str, dict[str, pd.DataFrame]]
+        The file's stem, and every table written for it keyed by its file suffix.
+
+    Raises
+    ------
+    ValueError
+        When the file holds no Neware record worksheet.
+    """
+    with logs.file_context(Path(filename).stem):
+        return _analyse_file(filename, parameters, file_structures)
+
+
+def _analyse_file(
+    filename: str | Path,
+    parameters: classes.Parameters,
+    file_structures: classes.FileStructures | None,
+) -> tuple[str, dict[str, pd.DataFrame]]:
+    """
+    Run every stage on a file, for `analysis`, which names the file in the messages logged here.
+
+    Parameters
+    ----------
+    filename : str | Path
+        Filename of file to be processed.
+    parameters : classes.Parameters
+        `Parameters` configuration object.
+    file_structures : classes.FileStructures | None
+        `FileStructures` configuration object, or None for the default one.
 
     Returns
     -------
@@ -201,7 +252,7 @@ def analysis(
         table.to_csv(output_dir / f"{table_name}.csv", index=False)
     if not checked.early_terminations.empty:
         logger.warning(
-            "These are excluded from the fit and capacity tables but kept in every figure and listed in "
+            f"[{filename_stem}] : The early terminations are excluded from the fit and capacity tables but kept in every figure and listed in "
             f"{output_dir}/early_terminations.csv"
         )
     # The early terminations are returned whether or not any were found, so a caller can always read them.
@@ -233,9 +284,23 @@ def process(args: argparse.Namespace | None = None) -> None:
     args : argparse.Namespace | None
         Command line arguments for modifying configuration.
     """
+    config_parameters = _parse_configuration(args=args)
+    with logs.save_log(config_parameters.output_dir, config_parameters.log_level):
+        _process_files(config_parameters)
+
+
+def _process_files(config_parameters: classes.Parameters) -> None:
+    """
+    Process all files for `process`, which saves the messages logged here.
+
+    Parameters
+    ----------
+    config_parameters : classes.Parameters
+        The configuration.
+    """
     start_time: datetime = datetime.now(UTC)
 
-    config_parameters = _parse_configuration(args=args)
+    _log_setup(vars(config_parameters))
     input_files = io.find_files(
         base_dir=config_parameters.base_dir, file_ext=config_parameters.file_ext
     )
@@ -249,11 +314,10 @@ def process(args: argparse.Namespace | None = None) -> None:
     )
     results = {}
     with (
-        # A worker has no screen to draw on, so its figures are only ever saved.
         Pool(
             processes=config_parameters.cores,
-            initializer=plt.switch_backend,
-            initargs=("agg",),
+            initializer=_start_worker,
+            initargs=(logger,),
         ) as pool,
         tqdm(
             total=len(input_files),
@@ -267,7 +331,7 @@ def process(args: argparse.Namespace | None = None) -> None:
         for filename, counter in pool.imap_unordered(processing_function, input_files):
             results[str(filename)] = counter
             pbar.update()
-            logger.info(f"Finished processing file : {filename}")
+            logger.info(f"[{filename}] : Finished processing.")
     # Write the current configuration to the output directory
     io.write_config(config_parameters)
     logger.debug(f"Files processed : {len(results)}")
