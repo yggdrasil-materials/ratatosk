@@ -1,7 +1,7 @@
 # Classes
 
-As well as the [API](../api2/summary.md) reference for these classes further details are given below on the various classes
-implemented in Ratatosk.
+As well as the [API](../api2/ratatosk/index.md) reference for these classes further details are given below on the
+various classes implemented in Ratatosk.
 
 ## Dataclasses
 
