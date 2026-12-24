@@ -762,7 +762,7 @@ class Dataset(BaseModel):
         self.source_sha256 = file_sha256(self.source_path)
         self.clean_df = clean(df=self.df, required_cols=self._required_cols)
         self._half_cycle_cache = half_cycles(self.clean_df)
-        logger.info(f"[{self.name}] Dataset cleaned.")
+        logger.info(f"[{self.name}] : Dataset cleaned.")
         self.theoretical_capacity = self.parameters.theoretical_capacity
         self.theoretical_charge = self.parameters.theoretical_charge
         self.active.material_mass_mg = self.meta.get("active_material_mass_mg")

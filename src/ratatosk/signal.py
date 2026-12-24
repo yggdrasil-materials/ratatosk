@@ -251,7 +251,7 @@ def classify_dqdv_profile(df: pd.DataFrame, filename: str = "") -> DqDvProfile:
         )
 
     logger.debug(
-        f"\n[{filename}]\n"
+        f"[{filename}] :\n"
         f"profile          : {profile_class}\n"
         f"IQR/range        : {mean_iqr_frac:.3f}\n"
         f"plateau fraction : {mean_plat_frac:.2f}\n"

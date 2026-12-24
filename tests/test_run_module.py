@@ -1,6 +1,10 @@
 """Test end-to-end running of ratatosk."""
 
 import contextlib
+import re
+import shutil
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -8,7 +12,7 @@ import pytest
 from loguru import logger
 from ruamel.yaml import YAML
 
-from ratatosk import RATATOSK_BASE_VERSION, classes, run_module
+from ratatosk import RATATOSK_BASE_VERSION, classes, io, logs, run_module
 from ratatosk.entry_point import entry_point
 
 BASE_DIR = Path.cwd()
@@ -59,6 +63,51 @@ def test_set_logging(log_level: str, effective_level: int) -> None:
     assert logger.level(name=log_level).no == effective_level
 
 
+def test_log_setup(caplog: pytest.LogCaptureFixture) -> None:
+    """Each setting is logged beside its own name."""
+    configuration = {
+        "base_dir": "data",
+        "output_dir": "results",
+        "cores": 3,
+        "log_level": "warning",
+        "file_ext": "xlsx",
+    }
+    run_module._log_setup(configuration)  # pylint: disable=protected-access
+    logged = dict(message.split(" : ") for message in caplog.messages)
+    assert {name.strip(): value for name, value in logged.items()} == {
+        "Base directory": "data",
+        "Output directory": "results",
+        "Cores": "3",
+        "Log-level": "warning",
+        "File Extension": "xlsx",
+    }
+
+
+def test_log_level_workers(unfitted_config: Path, file_path_mnc111_xlsx: Path) -> None:
+    """The log level asked for applies to the worker processes, where the files are analysed."""
+    # Run on its own, because the output of a worker process does not pass through pytest.
+    command = [
+        sys.executable,
+        "-c",
+        "from ratatosk.entry_point import entry_point; entry_point()",
+        *("--config", unfitted_config, "--log-level", "error"),
+        *("--base-dir", unfitted_config.parent / "data", "--file-ext", "xlsx"),
+        "process",
+    ]
+    (unfitted_config.parent / "data").mkdir()
+    shutil.copy(file_path_mnc111_xlsx, unfitted_config.parent / "data")
+    result = subprocess.run(
+        [str(part) for part in command],
+        capture_output=True,
+        check=True,
+        encoding="utf-8",
+    )
+    assert "1/1" in result.stderr
+    assert not re.findall("DEBUG|INFO|WARNING", result.stderr)
+    (log,) = (unfitted_config.parent / "output").glob("log_*.log")
+    assert not log.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("option", [("-h"), ("--help")])
 def test_run_ratatosk_main_help(capsys, option) -> None:
     """Test the -h/--help flag to run_ratatosk."""
@@ -86,16 +135,25 @@ def test_run_ratatosk_process_all(capsys, unfitted_config: Path) -> None:
     output = capsys.readouterr().err
     assert "~~~~~~~~~~~~~~~~~~~~ COMPLETE ~~~~~~~~~~~~~~~~~~~~" in output
     assert "Files Processed             : 2 (100.0%)" in output
-    # Each file has its own directory, and only the configuration is beside them.
+    # Each file has its own directory, and only the configuration and the log are beside them.
     output_dir = unfitted_config.parent / "output"
     directories = {path.name for path in output_dir.iterdir() if path.is_dir()}
-    files = [path.name for path in output_dir.iterdir() if path.is_file()]
+    files = sorted(path.name for path in output_dir.iterdir() if path.is_file())
     assert directories == {
         path.stem for path in Path("./tests/resources/xls/").glob("*.xlsx")
     }
     assert all(list(output_dir.glob(f"{name}/*.png")) for name in directories)
-    assert len(files) == 1
-    assert files[0].startswith("config")
+    assert [name.split("_")[0] for name in files] == ["config", "log"]
+    # An incomplete configuration is still a file, so read it.
+    configuration = io.read_yaml(output_dir / files[0])
+    assert configuration["output_dir"] == str(output_dir)
+    # The log has the messages of the worker processes as well as those of this one, as they were shown but without the
+    # colour that loguru adds in a terminal or in CI.
+    log = (output_dir / files[1]).read_text(encoding="utf-8")
+    assert all(f"[{name}] : figures saved to" in log for name in directories)
+    assert "Files Processed             : 2 (100.0%)" in log
+    shown = logs.COLOUR.sub("", output)
+    assert all(line in shown for line in log.splitlines())
 
 
 def test_run_ratatosk_process_debug(capsys, unfitted_config: Path) -> None:
@@ -137,7 +195,6 @@ def test_run_ratatosk_process_fitted(capsys, tmp_path: Path) -> None:
     )
     output = capsys.readouterr().err
     assert "Files Processed             : 2 (100.0%)" in output
-    # Each file is processed in a worker, whose log is not captured here: what it wrote is the evidence.
     assert len(list(tmp_path.glob("*/fit_coherence.csv"))) == 2
 
 
@@ -234,6 +291,8 @@ def test_analysis(
     assert log_cycle1_charge in caplog.text
     assert log_cycle1_discharge in caplog.text
     assert log_half_cycles in caplog.text
+    # Files are analysed side by side, so every message has to say which one it is about.
+    assert all(text.startswith(f"[{filename.stem}] :") for text in caplog.messages)
     output_dir = tmp_path / "output"
     assert [path.name for path in output_dir.iterdir()] == [filename.stem]
     assert (output_dir / filename.stem / "cycle_integrity.csv").exists()
@@ -242,7 +301,10 @@ def test_analysis(
 
 @pytest.mark.e2e
 def test_analysis_fitted(
-    file_path_mnc111_xlsx: Path, default_parameters: classes.Parameters, tmp_path: Path
+    file_path_mnc111_xlsx: Path,
+    default_parameters: classes.Parameters,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Every stage runs in turn and the fitted tables are written last."""
     default_parameters.theoretical_capacity.mah_g = 278.0
@@ -267,6 +329,7 @@ def test_analysis_fitted(
         "early_terminations.csv"
     }
     assert (tmp_path / name / "peak_fits.png").exists()
+    assert all(text.startswith(f"[{name}] :") for text in caplog.messages)
 
 
 def test_parse_configuration_without_arguments(tmp_path: Path, monkeypatch) -> None:

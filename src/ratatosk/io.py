@@ -8,7 +8,7 @@ from argparse import Namespace
 from dataclasses import replace
 from datetime import datetime
 from importlib.resources import files
-from pathlib import Path, PosixPath
+from pathlib import Path, PurePath
 from pprint import pformat
 from types import NoneType
 from typing import Any
@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 from pydantic import RootModel
-from ruamel.yaml import YAML
+from ruamel.yaml import YAML, YAMLError
 
 import ratatosk
 from ratatosk import (
@@ -96,6 +96,9 @@ def dict_to_yaml(obj: Any) -> Any:
     Any
         `obj` as `str`, `int`, `float`, `bool`, `list` or `dict`.
     """
+    # Convert Path -> string, whichever operating system the path is for
+    if isinstance(obj, PurePath):
+        return str(obj)
     # @ns-rse : we have introduced custom dataclasses to the configuration dictionary, such classes now need converting
     # to dictionaries so they can be correctly parsed
     if type(obj) not in (
@@ -107,7 +110,6 @@ def dict_to_yaml(obj: Any) -> Any:
         int,
         float,
         bool,
-        PosixPath,
         np.ndarray,
         np.generic,
         NoneType,
@@ -131,9 +133,6 @@ def dict_to_yaml(obj: Any) -> Any:
     # Safe types return as is
     if isinstance(obj, (str, int, float, bool)) or obj is None:
         return obj
-    # Convert Path -> string
-    if isinstance(obj, Path):
-        return str(obj)
     # Convert numpy array -> nested lists
     if isinstance(obj, np.ndarray):
         return obj.tolist()
@@ -210,8 +209,10 @@ def write_config(args: Namespace | dict[str, Any] | Parameters | None) -> None:
             yaml_out.indent(sequence=4, offset=2)
             yaml_out.dump(dict_to_yaml(config), f)  # pylint: disable=possibly-used-before-assignment
             logger.info(f"{logger_msg} : {config_path!s}")
-        except:  # noqa: E722, pylint: disable=W0702
-            logger.error(f"Failed to write config to : {config_path}")
+        except (AttributeError, OSError, TypeError, ValueError, YAMLError) as error:
+            logger.error(
+                f"Failed to write config to : {config_path} ({type(error).__name__}: {error})"
+            )
 
 
 def get_date_time(strftime: str = "%Y-%m-%d %H:%M:%S") -> str:
@@ -482,20 +483,20 @@ def read_neware(
         }
     )
     sheet = sheet if sheet is not None else "record"
-    logger.info(f"  Extracting {name}")
+    logger.info(f"[{name}] : Extracting worksheets.")
     df = _tidy_df(sheets[sheet]).rename(columns=columns)
     for column in _NUMERIC:
         if column in df.columns:
             df[column] = pd.to_numeric(df[column], errors="coerce")
         else:
-            logger.info(f"{path} : Missing column {column}")
+            logger.info(f"[{name}] : Missing column {column}")
 
     df, swapped = _apply_electrode_convention(df, electrode_type)
     n_cyc = int(df["Cycle"].nunique()) if "Cycle" in df else 0
     log_msg = (
-        f"      {len(df):,} records, {n_cyc} cycles [anode: labels swapped]"
+        f"[{name}] : {len(df):,} records, {n_cyc} cycles [anode: labels swapped]"
         if swapped
-        else "Anodes were not swapped."
+        else f"[{name}] : Anodes were not swapped."
     )
     logger.info(log_msg)
     parameters = Parameters() if parameters is None else parameters
@@ -652,7 +653,7 @@ def extract_neware_metadata(
     sheet = sheet if sheet is not None else "record"
     if sheet not in sheets:
         logger.info(
-            f"{filename} : Missing {sheet} worksheet, can not extract metadata."
+            f"[{Path(filename or '').stem}] : Missing {sheet} worksheet, can not extract metadata."
         )
         return metadata
     df = sheets[sheet]

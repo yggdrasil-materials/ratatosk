@@ -2398,7 +2398,7 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
                 spec.setdefault("theoretical_capacity_source", "library")
                 if verbose:
                     logger.info(
-                        f"  {name}: theoretical capacity {_lib_cap} mAh/g "
+                        f"[{name}] : theoretical capacity {_lib_cap} mAh/g "
                         f"from the library ({_lib_formula}, {_lib_note})"
                     )
         missing = [k for k in _REQUIRED if spec.get(k) in (None, "")]
@@ -2553,7 +2553,7 @@ def parameters_from_dict(specs, cycler_metadata=None, verbose=True):
         if verbose:
             src = "file" if meta.get("active_material_mass_mg") else "given"
             logger.info(
-                f"  {name}: {rec['composition']} cell {rec['cell_id']}, "
+                f"[{name}] : {rec['composition']} cell {rec['cell_id']}, "
                 f"{mass:.2f} mg [{src}], {rec['electrode_type'].lower()} "
                 f"electrode, {rec['active_loading_mg_cm2']:.2f} mg/cm2"
             )

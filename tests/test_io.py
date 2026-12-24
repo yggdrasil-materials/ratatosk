@@ -3,7 +3,7 @@
 import argparse
 import os
 import sys
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from pkgutil import get_data
 from typing import Any
 
@@ -108,6 +108,36 @@ def test_write_config(args: argparse.Namespace, tmp_path: Path) -> None:
         assert Path(tmp_path / "default_dictionary.yaml").exists()
     else:
         assert Path(tmp_path / args.filename).exists()
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        pytest.param(PurePosixPath("/data/output"), "/data/output", id="posix"),
+        pytest.param(
+            PureWindowsPath("C:/data/output"), r"C:\data\output", id="windows"
+        ),
+    ],
+)
+def test_dict_to_yaml_paths(path: PurePath, expected: str) -> None:
+    """A path is written as text, whichever operating system it is for."""
+    assert io.dict_to_yaml({"output_dir": path}) == {"output_dir": expected}
+
+
+def test_write_config_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The reason is logged when a configuration can not be written."""
+
+    def fail(_: object) -> None:
+        """Fail to convert a configuration."""
+        msg = "broken"
+        raise TypeError(msg)
+
+    monkeypatch.setattr(io, "dict_to_yaml", fail)
+    io.write_config(classes.Parameters(output_dir=tmp_path))
+    assert "Failed to write config to" in caplog.text
+    assert "(TypeError: broken)" in caplog.text
 
 
 def test_dataset() -> None:
