@@ -12,7 +12,7 @@ import pytest
 from loguru import logger
 from ruamel.yaml import YAML
 
-from ratatosk import RATATOSK_BASE_VERSION, classes, run_module
+from ratatosk import RATATOSK_BASE_VERSION, classes, logs, run_module
 from ratatosk.entry_point import entry_point
 
 BASE_DIR = Path.cwd()
@@ -144,11 +144,13 @@ def test_run_ratatosk_process_all(capsys, unfitted_config: Path) -> None:
     }
     assert all(list(output_dir.glob(f"{name}/*.png")) for name in directories)
     assert [name.split("_")[0] for name in files] == ["config", "log"]
-    # The log has the messages of the worker processes as well as those of this one, as they were shown.
+    # The log has the messages of the worker processes as well as those of this one, as they were shown but without the
+    # colour that loguru adds in a terminal or in CI.
     log = (output_dir / files[1]).read_text(encoding="utf-8")
     assert all(f"[{name}] : figures saved to" in log for name in directories)
     assert "Files Processed             : 2 (100.0%)" in log
-    assert all(line in output for line in log.splitlines())
+    shown = logs.COLOUR.sub("", output)
+    assert all(line in shown for line in log.splitlines())
 
 
 def test_run_ratatosk_process_debug(capsys, unfitted_config: Path) -> None:
