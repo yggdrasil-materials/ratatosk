@@ -149,11 +149,10 @@ def test_run_ratatosk_process_fitted(capsys, tmp_path: Path) -> None:
 )
 def test_warn_shared_names(paths: list[str], messages: int, caplog) -> None:
     """Files that would share an output directory are reported."""
-    run_module._warn_shared_names(  # pylint: disable=protected-access
-        [Path(path) for path in paths]
-    )
+    input_files = [Path(path) for path in paths]
+    run_module._warn_shared_names(input_files)  # pylint: disable=protected-access
     assert len(caplog.messages) == messages
-    assert all(path in caplog.text for path in paths) == bool(messages)
+    assert all(str(path) in caplog.text for path in input_files) == bool(messages)
 
 
 @pytest.mark.parametrize(
