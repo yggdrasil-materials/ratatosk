@@ -74,6 +74,26 @@ Once you have change the parameter(s) you wish to modify you should save the fil
 
 **TODO** write this once we have `ratatosk analysis` working.
 
+### Output
+
+Everything produced from a data file is saved in a directory named after that file, inside `output_dir`. The
+configuration that was used is saved beside these directories.
+
+```text
+output/
+├── config_2026-12-23-223857.yaml
+├── cell_a/
+│   ├── cycle_integrity.csv
+│   ├── fitted_parameters.csv
+│   └── ...
+└── cell_b/
+    ├── cycle_integrity.csv
+    └── ...
+```
+
+Give each data file a different name. Files that share a name share a directory, even if they come from different
+directories, and `ratatosk` warns that they will overwrite each other's results.
+
 ## Notebooks
 
 **NB** Whilst you can use either [Jupyter][jupyter] or [Marimo][marimo] notebooks it is recommended to use the later as
