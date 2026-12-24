@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
     import pandas as pd
 
+import matplotlib.pyplot as plt
 from art import tprint
 from loguru import logger
 from ruamel.yaml import YAML
@@ -31,6 +32,7 @@ from ratatosk import (
     integrity,
     io,
     peak_fitting,
+    plotting,
     preprocess,
     tracking,
 )
@@ -133,7 +135,8 @@ def analysis(
 
     The stages act on the `Dataset` in turn, each taking the results of those before it: preprocessing, cycle
     integrity, peak detection, peak fitting (when ``run_peak_fitting`` is set), the quality of the fit, and peak
-    tracking. Tables are written last, to a directory named after the file within ``output_dir``; figures are deferred.
+    tracking. Tables are then written to a directory named after the file within ``output_dir``, and the figures are
+    drawn last of all, to the same directory.
 
     Parameters
     ----------
@@ -207,7 +210,16 @@ def analysis(
     ###############################################################################
     ## Figures                                                                   ##
     ###############################################################################
-    # Deferred: plotting comes after every stage above, and across files once all have been processed.
+    # Last of all, once every calculation is done and its results are saved.
+    plotting.run(
+        dataset,
+        preprocessed,
+        checked,
+        found,
+        fitted,
+        tracked,
+        output_dir=output_dir,
+    )
 
     return str(Path(filename).stem), tables
 
@@ -237,7 +249,12 @@ def process(args: argparse.Namespace | None = None) -> None:
     )
     results = {}
     with (
-        Pool(processes=config_parameters.cores) as pool,
+        # A worker has no screen to draw on, so its figures are only ever saved.
+        Pool(
+            processes=config_parameters.cores,
+            initializer=plt.switch_backend,
+            initargs=("agg",),
+        ) as pool,
         tqdm(
             total=len(input_files),
             desc=f"Processing files from {config_parameters.base_dir}, results are under {config_parameters.output_dir}",

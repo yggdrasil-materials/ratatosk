@@ -2,11 +2,19 @@
 
 # pylint: disable=protected-access
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
 
 from ratatosk import plots
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_set_figure_size(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -16,6 +24,18 @@ def test_set_figure_size(monkeypatch: pytest.MonkeyPatch) -> None:
     plots.set_figure_size(height_inches=3)
     assert pytest.approx(6.73) == plots.FIGURE_SIZE.width
     assert pytest.approx(3.0) == plots.FIGURE_SIZE.height
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_finish_figure(interactive: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A figure is shown only in an interactive session, and is closed in either."""
+    shown = []
+    monkeypatch.setattr(plt, "isinteractive", lambda: interactive)
+    monkeypatch.setattr(plt, "show", lambda: shown.append(plt.get_fignums()))
+    figure = plt.figure()
+    plots.finish_figure(figure)
+    assert shown == ([[figure.number]] if interactive else [])
+    assert not plt.fignum_exists(figure.number)
 
 
 def test_height_on_curve() -> None:
@@ -105,3 +125,19 @@ def test_stderr_band(
     np.testing.assert_allclose(result[0], lower, atol=1e-12)
     np.testing.assert_allclose(result[1], upper, atol=1e-12)
     assert result[2] == clipped
+
+
+@pytest.mark.parametrize(
+    ("datasets", "expected"),
+    [
+        pytest.param(["cell_a"], "cycle_life.png", id="one dataset"),
+        pytest.param(
+            ["cell_a", "cell_b"], "cell_a/cycle_life.png", id="several datasets"
+        ),
+    ],
+)
+def test_output_path(datasets: list[str], expected: str, tmp_path: Path) -> None:
+    """A file is not named after its dataset, and datasets drawn together do not overwrite each other."""
+    path = plots.output_path(tmp_path / "new", "cycle_life.png", "cell_a", datasets)
+    assert path == tmp_path / "new" / expected
+    assert path.parent.is_dir()

@@ -99,12 +99,14 @@ dev = [
 
 [tool.pytest]
 minversion = "9.1"
-addopts = ["-ra", "--showlocals", "--cov", "--cov-branch", "-m", "not e2e"]
+addopts = ["-ra", "--showlocals", "--cov", "--cov-branch", "--mpl", "-m", "not e2e"]
 strict = true
 filterwarnings = [
   "error",
 ]
 log_level = "INFO"
+mpl-baseline-path = "tests/resources/images"
+mpl-default-tolerance = "5"
 testpaths = [
   "tests",
 ]
