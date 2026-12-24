@@ -12,7 +12,7 @@ import pytest
 from loguru import logger
 from ruamel.yaml import YAML
 
-from ratatosk import RATATOSK_BASE_VERSION, classes, logs, run_module
+from ratatosk import RATATOSK_BASE_VERSION, classes, io, logs, run_module
 from ratatosk.entry_point import entry_point
 
 BASE_DIR = Path.cwd()
@@ -144,6 +144,9 @@ def test_run_ratatosk_process_all(capsys, unfitted_config: Path) -> None:
     }
     assert all(list(output_dir.glob(f"{name}/*.png")) for name in directories)
     assert [name.split("_")[0] for name in files] == ["config", "log"]
+    # An incomplete configuration is still a file, so read it.
+    configuration = io.read_yaml(output_dir / files[0])
+    assert configuration["output_dir"] == str(output_dir)
     # The log has the messages of the worker processes as well as those of this one, as they were shown but without the
     # colour that loguru adds in a terminal or in CI.
     log = (output_dir / files[1]).read_text(encoding="utf-8")

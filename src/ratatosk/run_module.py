@@ -253,7 +253,7 @@ def _analyse_file(
     if not checked.early_terminations.empty:
         logger.warning(
             f"[{filename_stem}] : The early terminations are excluded from the fit and capacity tables but kept in every figure and listed in "
-            f"{output_dir}/early_terminations.csv"
+            f"{output_dir / 'early_terminations.csv'}"
         )
     # The early terminations are returned whether or not any were found, so a caller can always read them.
     tables.setdefault("early_terminations", checked.early_terminations)
